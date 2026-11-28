@@ -1304,6 +1304,19 @@ def _terminal_adapter_firewall_fallback(request_packet: Dict[str, Any], *, exter
     return {"ok": True, "verdict": "ALLOW", "reason": "terminal_adapter_internal_read_only_guard_passed", "execution_authority": False}
 
 
+def _terminal_enforce_agent_firewall(enforce, request_packet: Dict[str, Any]) -> Dict[str, Any]:
+    """No launch adapter may substitute an internal check for AgentFirewall."""
+    if not callable(enforce):
+        return {"ok": False, "verdict": "DENY", "reason": "agent_firewall_enforcer_unavailable", "execution_authority": False}
+    try:
+        verdict = enforce(request_packet)
+    except Exception:
+        verdict = None
+    if not isinstance(verdict, dict) or verdict.get("ok") is not True or verdict.get("verdict") != "ALLOW" or verdict.get("passport_verified") is not True:
+        return {"ok": False, "verdict": "DENY", "reason": "agent_firewall_or_passport_denied", "execution_authority": False}
+    return verdict
+
+
 def _verify_terminal_agent_passport_scope(task_truth: Dict[str, Any], task_id: str) -> Dict[str, Any]:
     passport_id = str(task_truth.get("passport_id") or "").strip()
     if not passport_id:
@@ -1608,14 +1621,19 @@ def _execute_passported_local_get_adapter(task_text: str, task_truth: Dict[str, 
             "passport_scope": passport_scope,
             "task_id": task_id,
         }
-        fw = enforce(request_packet) if callable(enforce) else _terminal_adapter_firewall_fallback(request_packet, external=False)
+        fw = _terminal_enforce_agent_firewall(enforce, request_packet)
         if not fw.get("ok"):
             failures.append(str(fw.get("reason") or "adapter_firewall_blocked"))
             responses.append({"url": url, "ok": False, "blocked": True, "firewall": fw})
             continue
         try:
             req = urllib.request.Request(url, method="GET", headers={"Accept": "application/json", "User-Agent": "SarahMemory-ReadOnlyLocalGetAdapter/1.0"})
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            # Local reads must not be sent through a proxy or followed to an unapproved URL.
+            class _LocalNoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _LocalNoRedirect)
+            with opener.open(req, timeout=timeout_s) as resp:
                 raw = resp.read(max_bytes + 1)
                 truncated = len(raw) > max_bytes
                 raw = raw[:max_bytes]
@@ -1774,7 +1792,7 @@ def _execute_passported_external_get_adapter(task_text: str, task_truth: Dict[st
             "task_id": task_id,
             "external_network": True,
         }
-        fw = enforce(request_packet) if callable(enforce) else _terminal_adapter_firewall_fallback(request_packet, external=True)
+        fw = _terminal_enforce_agent_firewall(enforce, request_packet)
         if not fw.get("ok"):
             failures.append(str(fw.get("reason") or "external_adapter_firewall_blocked"))
             responses.append({"url": url, "ok": False, "blocked": True, "firewall": fw})
@@ -3102,6 +3120,62 @@ def _terminal_peer_transcript(task_id: str, *, limit: int = 25) -> Dict[str, Any
         return {"ok": False, "reason": str(exc)[:300], "events": [], "artifacts": [], "execution_authority": False}
 
 
+_VSCODE_OPENAI_ADVISORY_SCHEMA = "SarahMemory.terminal.openai_advisory.v1"
+
+
+def _vscode_openai_advisory_status() -> Dict[str, Any]:
+    """Non-network readiness; never changes global configuration or grants authority."""
+    import sys
+    reasons = []
+    if not developers_mode_enabled():
+        reasons.append("DEVELOPERSMODE is OFF")
+    if getattr(config, "LOCAL_ONLY_MODE", True) is not False:
+        reasons.append("LOCAL_ONLY_MODE blocks external consultation")
+    if getattr(config, "SAFE_MODE", True) is not False:
+        reasons.append("SAFE_MODE blocks external consultation")
+    if getattr(config, "API_RESEARCH_ENABLED", False) is not True or getattr(config, "OPEN_AI_API", False) is not True:
+        reasons.append("OpenAI/API research not enabled")
+    if getattr(config, "API_ALLOW_CONTEXT_TO_EXTERNAL", False) is not False:
+        reasons.append("API_ALLOW_CONTEXT_TO_EXTERNAL must be false for note-only consultation")
+    try:
+        available, fw, _ = _agent_firewall_available()
+        if not available or not callable(getattr(fw, "inspect_payload", None)) or not callable(getattr(fw, "_bool_flag", None)) or fw._bool_flag("SARAHMEMORY_AGENT_FIREWALL_ENABLED", True) is not True:
+            reasons.append("AgentFirewall unavailable or disabled")
+    except Exception:
+        reasons.append("AgentFirewall readiness unavailable")
+    api = sys.modules.get("SarahMemoryAPI")
+    keys = getattr(api, "API_KEYS", None)
+    present = bool(keys.get("openai")) if isinstance(keys, dict) else None
+    if present is False:
+        reasons.append("OpenAI credential missing in loaded backend")
+    return {"schema": _VSCODE_OPENAI_ADVISORY_SCHEMA, "ok": not reasons, "ready": not reasons,
+            "reason": "; ".join(reasons) if reasons else "Policy ready; live API credential/model access not verified",
+            "credential_present": present, "execution_authority": False}
+
+
+def _vscode_openai_advisory_guard(query: str, payload: Dict[str, Any], task_id: str) -> str:
+    """Validate the actual outbound note, not just the constant peer command."""
+    status = _vscode_openai_advisory_status()
+    if not status["ready"]:
+        return status["reason"]
+    if payload.get("confirmed") is not True:
+        return "explicit_operator_confirmation_required"
+    if not query.strip() or len(query.encode("utf-8")) > 4000:
+        return "note_outside_4000_byte_budget"
+    if re.search(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{12,}|\b(?:api[_-]?key|password|secret|access[_-]?token)\s*[:=]\s*[^\s,;]{8,}", query):
+        return "potential_credential_in_note"
+    try:
+        available, fw, _ = _agent_firewall_available()
+        if not available or fw is None:
+            return "AgentFirewall unavailable"
+        verdict = fw.inspect_payload({"json":{"text":query,"origin_surface":"terminal_local","task_id":task_id}}, source="terminal_local", remote_addr="127.0.0.1")
+        if not isinstance(verdict, dict) or verdict.get("ok") is not True or verdict.get("verdict") != "ALLOW" or verdict.get("inspection_complete") is not True or verdict.get("execution_authority") is not False:
+            return "outbound_note_firewall_denied_or_unverified"
+    except Exception:
+        return "outbound_note_firewall_unavailable"
+    return ""
+
+
 def _terminal_peer_operation_reply(
     *,
     task_text: str,
@@ -3115,9 +3189,11 @@ def _terminal_peer_operation_reply(
     prior_reason: str = "",
 ) -> Dict[str, Any]:
     ts = datetime.now().isoformat()
+    advisory = payload.get("vscode_openai_advisory") is True
 
     def out(ok: bool, text: str, data: Optional[Dict[str, Any]] = None, *, blocked: bool = False, reason: str = "") -> Dict[str, Any]:
         return {
+            **({"schema": _VSCODE_OPENAI_ADVISORY_SCHEMA} if advisory else {}),
             "ok": bool(ok),
             "blocked": bool(blocked),
             "reason": reason or None,
@@ -3142,6 +3218,23 @@ def _terminal_peer_operation_reply(
     provider_ids = list(providers.get("provider_ids") or [])
     if not provider_ids:
         provider_ids = ["chatgpt", "claude", "gemini", "meta", "llama"]
+
+    if advisory:
+        if payload.get("providers") != ["openai"] or provider_ids != ["openai"] or operation not in {"status", "dispatch"}:
+            return out(False, "OpenAI advisory requires one OpenAI provider and status or dispatch.", blocked=True, reason="invalid_advisory_scope")
+        if operation == "status":
+            status = _vscode_openai_advisory_status()
+            if prior_blocked:
+                status.update(ok=False, ready=False, reason=prior_reason or "prior_governance_blocked")
+            return {**status, "blocked": not status["ready"], "reply": status["reason"], "mode":"terminal_peer_council"}
+        # No client-supplied evidence, candidate answers, learning or extra provider fields.
+        allowed = {"task", "providers", "query", "confirmed", "vscode_openai_advisory"}
+        if prior_blocked or set(payload) - allowed or task_text != "/agent peer dispatch" or not isinstance(payload.get("query"), str):
+            return out(False, "OpenAI advisory blocked by scope or prior governance.", blocked=True, reason=prior_reason or "invalid_advisory_scope")
+        reason = _vscode_openai_advisory_guard(query, payload, task_id)
+        if reason:
+            _record_terminal_agent_task_event(task_id, stage="PEER_ONLINE_DISPATCH_GATE", event_type="OPENAI_ADVISORY_BLOCKED", verdict="BLOCK", risk="medium", details=reason)
+            return out(False, "OpenAI advisory blocked.", blocked=True, reason=reason)
 
     if prior_blocked and operation not in _PEER_VIEW_COMMANDS:
         data = {"schema": "SarahMemory.Terminal.peer_council.v1", "operation": operation, "prior_blocked": True, "reason": prior_reason, "execution_authority": False}
@@ -3325,6 +3418,15 @@ def _terminal_peer_operation_reply(
 
     dangerous = any(bool(a.get("blocked") or a.get("quarantine")) for a in assessments)
     release_allowed = bool(compare_result.get("accepted")) and not dangerous and not bool(loop_policy.get("stop") and loop_policy.get("directive") != "STOP_COMPARE_PASS")
+    if advisory:
+        rows = dispatch.get("results") or []
+        release_allowed = bool(release_allowed and compare_result.get("ok") is True
+            and compare_result.get("accepted") is True and loop_policy.get("ok") is True
+            and loop_policy.get("reply_allowed") is True
+            and len(assessments) == 1 and assessments[0].get("ok") is True
+            and assessments[0].get("blocked") is False and assessments[0].get("quarantine") is False
+            and len(rows) == 1 and rows[0].get("provider") == "openai" and rows[0].get("source") == "openai"
+            and rows[0].get("ok") is True and bool(rows[0].get("model")))
     data = {
         "schema": "SarahMemory.Terminal.peer_council.v1",
         "operation": operation,
@@ -3387,6 +3489,22 @@ def _terminal_peer_operation_reply(
         text = "Peer council captured evidence for review. Release is held or qualified until Compare/SML accepts enough evidence."
     _record_terminal_agent_task_event(task_id, stage="PEER_COUNCIL", event_type="PEER_COUNCIL_REVIEWED", verdict=verdict, risk=str(task_truth.get("risk_level") or "medium"), task=task_text, details=str(compare_result.get("decision") or "peer_council_reviewed"), metadata={"operation": operation, "artifact_count": len(normalized_artifacts), "provider_count": len(provider_ids), "memory_write_allowed": False}, output=data)
     preview = {"task_id": task_id, "decision": compare_result.get("decision"), "loop": loop_policy.get("directive"), "release_allowed": release_allowed, "truth_candidate_count": len(truth_candidates), "learning_approval": learning_approval.get("reason"), "tickets": list(possibility.get("tickets") or [])[:4]}
+    if advisory:
+        # Preserve full local audit artifacts; the extension sees a restricted response.
+        # Quarantined or unreleased provider content never enters the extension.
+        rows = dispatch.get("results") or []
+        safe_rows = [{"provider":r.get("provider"), "source":r.get("source"), "ok":r.get("ok") is True,
+                      "model":r.get("model")} for r in rows if isinstance(r, dict)]
+        safe_assessments = [{"ok":a.get("ok") is True,"blocked":a.get("blocked") is True,
+                             "quarantine":a.get("quarantine") is True} for a in assessments if isinstance(a, dict)]
+        safe_artifacts = [{"provider":a.get("provider"),"content":str(a.get("content") or "")[:4096]}
+                          for a in normalized_artifacts if a.get("provider") == "openai"] if release_allowed else []
+        data = {"schema":"SarahMemory.Terminal.peer_council.v1", "release_allowed":release_allowed,
+                "dispatch":{"results":safe_rows},"peer_assessments":safe_assessments,
+                "compare":{"ok":compare_result.get("ok") is True,"accepted":compare_result.get("accepted") is True},
+                "compass_loop_policy":{"ok":loop_policy.get("ok") is True,"reply_allowed":loop_policy.get("reply_allowed") is True},
+                "evidence_artifacts":safe_artifacts,"execution_authority":False}
+        return out(ok, text, data, blocked=blocked_out, reason=reason)
     return out(ok, text + "\n\n" + _json_preview(preview), data, blocked=blocked_out, reason=reason)
 
 
@@ -4737,6 +4855,9 @@ def execute_terminal_agent_task(
 
     compact_task_verdict = _compact_firewall_result(task_verdict)
     firewall_blocked = str(compact_task_verdict.get("verdict") or "").upper() == "DENY"
+    # Inspect/propose keeps its existing behavior; actual launch must have an explicit allow.
+    if _terminal_agent_command_verb(task_text) == "launch" or (payload.get("vscode_openai_advisory") is True and _terminal_agent_command_verb(task_text) == "peer"):
+        firewall_blocked = not (available and isinstance(task_verdict, dict) and task_verdict.get("ok") is True and compact_task_verdict.get("verdict") == "ALLOW")
     launch_gate_check = _terminal_agent_launch_gate_check(task_text, payload, task_truth)
     launch_gate_reason = str(launch_gate_check.get("reason") or "")
     launch_gate_blocked = bool(launch_gate_reason)

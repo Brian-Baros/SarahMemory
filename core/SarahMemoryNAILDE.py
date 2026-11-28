@@ -492,6 +492,7 @@ class SarahMemoryNAILDERuntime:
         self.exports_dir = os.path.join(self.nailde_dir, "exports")
         self.addons_dir = self._addons_root()
         self._last_status: Dict[str, Any] = {}
+        self._bridge_items: Dict[str, Dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Audit / proof helpers
@@ -1500,6 +1501,7 @@ class SarahMemoryNAILDERuntime:
                 "id": "tools",
                 "label": "Tools",
                 "items": [
+                    {"id": "tools.development", "label": "Development Tools / Exchange", "command": "show_development_tools"},
                     {"id": "tools.toolbox", "label": "Visual Object Toolbox", "command": "show_toolbox"},
                     {"id": "tools.form_designer", "label": "VB-Style Form Designer", "command": "show_form_designer"},
                     {"id": "tools.database_builder", "label": "Access-Style Table/Form/Report Builder", "command": "show_database_builder"},
@@ -3333,6 +3335,10 @@ def run_game(context=None):
             "goal": goal,
             "target_files": target_files,
             "agent_lane": "terminal_agent_proposal_only",
+            "launch_owner": "SarahMemoryTerminal",
+            "launch_requires_agent_firewall": True,
+            "launch_requires_verified_passport": True,
+            "launch_requires_explicit_operator_approval": True,
             "passport_required": True,
             "roachmotel_required": True,
             "compare_required": True,
@@ -3821,6 +3827,106 @@ def run_game(context=None):
                 os.unlink(temp_path)
         return {"ok": True, "trial": trial, "capsule": capsule, "execution_authority": False}
 
+    # Shared development bridge: proposals/evidence only; no execution or launch.
+    _BRIDGE_HOSTS = ("nailde", "vscode", "visual_studio", "powershell")
+    _BRIDGE_SCHEMA = "SarahMemory.nailde.development_bridge.v1"
+
+    def development_tools(self) -> Dict[str, Any]:
+        """On-demand bounded discovery on the API host, never execute a probe."""
+        names = {
+            "vscode": ("code", "code.cmd", "code-insiders"),
+            "powershell": ("pwsh", "powershell.exe", "powershell"),
+            "visual_studio": ("devenv.exe", "devenv", "MSBuild.exe"),
+            "git": ("git",), "python": ("python", "python3"),
+            "node": ("node",), "dotnet": ("dotnet",),
+        }
+        found = {key: any(shutil.which(name) for name in choices) for key, choices in names.items()}
+        if os.name == "nt":
+            # Fixed known locations only; custom installations may not be detected.
+            roots = [os.environ.get(k, "") for k in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")]
+            for root in filter(None, roots):
+                for rel in ("Microsoft VS Code/Code.exe", "Programs/Microsoft VS Code/Code.exe"):
+                    found["vscode"] |= os.path.isfile(os.path.join(root, rel))
+                for year in ("2019", "2022", "2026", "18"):
+                    for edition in ("Community", "Professional", "Enterprise", "BuildTools"):
+                        for binary in ("Common7/IDE/devenv.exe", "MSBuild/Current/Bin/MSBuild.exe"):
+                            found["visual_studio"] |= os.path.isfile(os.path.join(root, "Microsoft Visual Studio", year, edition, binary))
+        tools = [{"id": "nailde", "available": True, "required": True, "adapter": "native", "execution_verified": False}]
+        for key, value in found.items():
+            tools.append({"id": key, "available": bool(value), "required": False,
+                          "adapter": "proposal_bridge" if key in self._BRIDGE_HOSTS else "discovery_only",
+                          "execution_verified": False})
+        return {"ok": True, "schema": self._BRIDGE_SCHEMA, "tools": tools,
+                "discovery_scope": "api_host_path_and_fixed_locations", "execution_authority": False,
+                "bridge_configured": len(os.environ.get("SARAH_NAILDE_BRIDGE_TOKEN", "")) >= 32,
+                "queue_persistence": "process_local", "queue_limit": 64, "ttl_seconds": 3600}
+
+    def development_bridge(self, command: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Non-executing, expiring proposal exchange; API authenticates callers.
+
+        Host labels are asserted, not separate identities. External results are
+        unverified evidence, never approval. No file paths, code or shell inputs
+        are acted upon by this method. No client can grant execution authority.
+        """
+        def fail(reason: str) -> Dict[str, Any]:
+            return {"ok": False, "error": reason, "execution_authority": False}
+        def text_field(key: str, limit: int) -> str:
+            value = args.get(key, "")
+            if not isinstance(value, str) or len(value) > limit or "\x00" in value:
+                raise ValueError("invalid_" + key)
+            return value.strip()
+        with self._lock:
+            now = time.time()
+            for key in list(self._bridge_items):
+                if self._bridge_items[key]["expires_at"] <= now:
+                    del self._bridge_items[key]
+            if command == "bridge.list":
+                return {"ok": True, "schema": self._BRIDGE_SCHEMA,
+                        "items": _json_clone(list(self._bridge_items.values())), "execution_authority": False}
+            if command == "bridge.submit":
+                if len(self._bridge_items) >= 64:
+                    return fail("bridge_capacity_reached")
+                source, target = text_field("source", 32), text_field("target", 32)
+                objective = text_field("objective", 1200)
+                if source not in self._BRIDGE_HOSTS or target not in self._BRIDGE_HOSTS or source == target or not objective:
+                    return fail("invalid_bridge_proposal")
+                if (source != "nailde" and target != "nailde"):
+                    return fail("nailde_must_be_exchange_endpoint")
+                item_id = "handoff-" + uuid.uuid4().hex
+                item = {"id": item_id, "source": source, "target": target, "objective": objective,
+                        "workspace_id": text_field("workspace_id", 140), "status": "proposal_only",
+                        "created_at": _now_iso(), "expires_at": now + 3600, "execution_authority": False}
+                event = "NAILDE_BRIDGE_PROPOSED"
+            elif command in {"bridge.return", "bridge.dismiss"}:
+                item_id = text_field("id", 64)
+                old = self._bridge_items.get(item_id)
+                if not old or old["status"] != "proposal_only":
+                    return fail("proposal_not_pending")
+                item = _json_clone(old)
+                if command == "bridge.return":
+                    if text_field("source", 32) != item["target"]:
+                        return fail("return_target_mismatch")
+                    evidence = text_field("evidence", 4000)
+                    if not evidence:
+                        return fail("evidence_required")
+                    item.update(status="returned_unverified", evidence=evidence)
+                    event = "NAILDE_BRIDGE_EVIDENCE_RETURNED"
+                else:
+                    if text_field("source", 32) != "nailde":
+                        return fail("nailde_review_required")
+                    item["status"] = "dismissed"
+                    event = "NAILDE_BRIDGE_DISMISSED"
+            else:
+                return fail("unknown_bridge_command")
+            receipt = self._record_receipt(event, item_id, "Development bridge proposal/evidence only.",
+                {"risk": "low", "verdict": "OBSERVED", "source": item["source"], "target": item["target"],
+                 "workspace_id": item.get("workspace_id", ""), "packet_hash": _sha256_text(item)})
+            if not isinstance(receipt, dict) or receipt.get("ok") is not True or not receipt.get("receipt_id"):
+                return fail("bridge_ledger_receipt_required")
+            item["receipt_id"] = receipt["receipt_id"]
+            self._bridge_items[item_id] = item
+            return {"ok": True, "schema": self._BRIDGE_SCHEMA, "item": _json_clone(item), "execution_authority": False}
+
     def command_dispatch(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Dispatch a NAILDE UI command through a safe command router.
 
@@ -3839,10 +3945,14 @@ def run_game(context=None):
             "show_validation", "show_problems", "show_diff", "show_sdk",
             "show_model_bay", "show_properties", "show_governance", "show_doctrine",
             "show_shortcuts", "show_boundaries", "show_research_notes",
-            "show_settings", "show_github_settings", "show_filesystem", "show_diagnostics",
+            "show_settings", "show_github_settings", "show_filesystem", "show_diagnostics", "show_development_tools",
         }
         blocked_apply_commands = {"stage_devbridge_proposal", "create_backup_zip", "prepare_rollback", "package_addon_pending_review", "assurance_review"}
         try:
+            if command == "bridge.tools":
+                return self.development_tools()
+            if command in {"bridge.list", "bridge.submit", "bridge.return", "bridge.dismiss"}:
+                return self.development_bridge(command, args)
             if command in {"forge.seal", "forge.status", "forge.evaluate"}:
                 return self.forge_command(command, args)
             if command in {"create_workspace", "workspace.new"}:

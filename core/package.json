@@ -1,0 +1,446 @@
+{
+  "name": "sarahmemory-aios",
+  "displayName": "SarahMemory AiOS",
+  "description": "Offline-first SarahMemory VS Code chat, governed workspace/filesystem bridge, runtime diagnostics, and AIOS agent-preflight integration.",
+  "version": "0.6.0",
+  "publisher": "softdev0-local",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "sarahmemory",
+    "aios",
+    "local-ai",
+    "chat",
+    "assistant",
+    "python",
+    "sidebar",
+    "webview",
+    "workspace",
+    "agent",
+    "participant",
+    "copilot-chat",
+    "filesystem",
+    "governance",
+    "preflight",
+    "sel",
+    "qist",
+    "agent-firewall",
+    "workspace-map"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:sarahMemory.chatView",
+    "onChatParticipant:softdev0-local.sarahmemory",
+    "onCommand:sarahMemory.focusChat",
+    "onCommand:sarahMemory.openPanel",
+    "onCommand:sarahMemory.openVsCodeChat",
+    "onCommand:sarahMemory.ask",
+    "onCommand:sarahMemory.sendSelection",
+    "onCommand:sarahMemory.checkHealth",
+    "onCommand:sarahMemory.startAiOS",
+    "onCommand:sarahMemory.stopAiOS",
+    "onCommand:sarahMemory.restartAiOS",
+    "onCommand:sarahMemory.startApi",
+    "onCommand:sarahMemory.insertLastReply",
+    "onCommand:sarahMemory.setApiBaseUrl",
+    "onCommand:sarahMemory.refreshModels",
+    "onCommand:sarahMemory.runTerminalTask",
+    "onCommand:sarahMemory.launchAgentTask",
+    "onCommand:sarahMemory.refreshWorkspaceMap",
+    "onCommand:sarahMemory.showRuntimeCapabilities",
+    "onCommand:sarahMemory.proposePatch",
+    "onCommand:sarahMemory.agentPreflight",
+    "onCommand:sarahMemory.openProjectRoot"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "sarahMemory.focusChat",
+        "title": "SarahMemory: Focus Sidebar Chat"
+      },
+      {
+        "command": "sarahMemory.openPanel",
+        "title": "SarahMemory: Open Full Chat Panel"
+      },
+      {
+        "command": "sarahMemory.openVsCodeChat",
+        "title": "SarahMemory: Open VS Code Chat"
+      },
+      {
+        "command": "sarahMemory.ask",
+        "title": "SarahMemory: Ask"
+      },
+      {
+        "command": "sarahMemory.sendSelection",
+        "title": "SarahMemory: Send Selection"
+      },
+      {
+        "command": "sarahMemory.checkHealth",
+        "title": "SarahMemory: Check Health"
+      },
+      {
+        "command": "sarahMemory.startAiOS",
+        "title": "SarahMemory: Start AiOS Main"
+      },
+      {
+        "command": "sarahMemory.stopAiOS",
+        "title": "SarahMemory: Stop AiOS Main"
+      },
+      {
+        "command": "sarahMemory.restartAiOS",
+        "title": "SarahMemory: Restart AiOS Main"
+      },
+      {
+        "command": "sarahMemory.startApi",
+        "title": "SarahMemory: Start Flask API"
+      },
+      {
+        "command": "sarahMemory.insertLastReply",
+        "title": "SarahMemory: Insert Last Reply"
+      },
+      {
+        "command": "sarahMemory.setApiBaseUrl",
+        "title": "SarahMemory: Set API Base URL"
+      },
+      {
+        "command": "sarahMemory.refreshModels",
+        "title": "SarahMemory: Refresh Local Models"
+      },
+      {
+        "command": "sarahMemory.runTerminalTask",
+        "title": "SarahMemory: Run Terminal Task"
+      },
+      {
+        "command": "sarahMemory.launchAgentTask",
+        "title": "SarahMemory: Launch Agent Task"
+      },
+      {
+        "command": "sarahMemory.refreshWorkspaceMap",
+        "title": "SarahMemory: Refresh Workspace Map"
+      },
+      {
+        "command": "sarahMemory.showRuntimeCapabilities",
+        "title": "SarahMemory: Show Runtime Capabilities"
+      },
+      {
+        "command": "sarahMemory.proposePatch",
+        "title": "SarahMemory: Propose Governed Patch For Active File"
+      },
+      {
+        "command": "sarahMemory.agentPreflight",
+        "title": "SarahMemory: Agent Preflight"
+      },
+      {
+        "command": "sarahMemory.openProjectRoot",
+        "title": "SarahMemory: Open Project Root"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "softdev0-local.sarahmemory",
+        "name": "sarahmemory",
+        "fullName": "SarahMemory AiOS",
+        "description": "Use your running local SarahMemory AiOS instance for governed coding, workspace-aware chat, diagnostics, and model-aware assistance.",
+        "isSticky": true,
+        "commands": [
+          {
+            "name": "health",
+            "description": "Show SarahMemory runtime and routing health"
+          },
+          {
+            "name": "models",
+            "description": "List discovered local models and the selected model"
+          },
+          {
+            "name": "agent",
+            "description": "Send the prompt to SarahMemory as an agent task"
+          },
+          {
+            "name": "terminal",
+            "description": "Run a terminal task through the SarahMemory workspace terminal"
+          },
+          {
+            "name": "workspace",
+            "description": "Show cached SarahMemory workspace/filesystem map"
+          },
+          {
+            "name": "patch",
+            "description": "Prepare a governed patch proposal for the active file"
+          },
+          {
+            "name": "preflight",
+            "description": "Run SarahMemory agent preflight without executing tools"
+          }
+        ],
+        "disambiguation": [
+          {
+            "category": "sarahmemory_runtime",
+            "description": "The user wants to use a locally running SarahMemory AiOS instance for governed coding help, model-aware chat, workspace-aware assistance, runtime diagnostics, or SarahMemory project operations.",
+            "examples": [
+              "Use SarahMemory to inspect this workspace and explain the boot flow",
+              "Ask SarahMemory to review the active Python file and suggest a governed fix",
+              "Show me SarahMemory runtime health and routing details",
+              "Use my local SarahMemory model instead of a cloud model",
+              "Have SarahMemory analyze the workspace and prepare an agent task",
+              "Use SarahMemory to build a governed workspace map without scanning data folders",
+              "Run agent preflight before allowing a file mutation",
+              "Prepare a rollback-safe patch proposal for this active file"
+            ]
+          }
+        ]
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "sarahMemorySidebar",
+          "title": "SarahMemory",
+          "icon": "resources/sarahmemory.svg"
+        }
+      ]
+    },
+    "views": {
+      "sarahMemorySidebar": [
+        {
+          "type": "webview",
+          "id": "sarahMemory.chatView",
+          "name": "Chat"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "SarahMemory AiOS",
+      "properties": {
+        "sarahMemory.apiBaseUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8000",
+          "description": "Base URL for the running SarahMemory API. The extension seeds this to http://127.0.0.1:8000 by default."
+        },
+        "sarahMemory.requestTimeoutMs": {
+          "type": "number",
+          "default": 45000,
+          "minimum": 1000,
+          "description": "HTTP timeout in milliseconds for SarahMemory API requests."
+        },
+        "sarahMemory.launchConfigMain": {
+          "type": "string",
+          "default": "SarahMemory AiOS Main",
+          "description": "Name of the launch.json configuration used when debug-launching SarahMemoryMain.py."
+        },
+        "sarahMemory.launchConfigApi": {
+          "type": "string",
+          "default": "SarahMemory Flask API",
+          "description": "Name of the launch.json configuration used to start app.py."
+        },
+        "sarahMemory.autoHealthCheck": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run recurring health checks against SarahMemory when the extension activates."
+        },
+        "sarahMemory.autoFocusSidebarOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically reveal the SarahMemory sidebar when VS Code starts."
+        },
+        "sarahMemory.autoOpenVsCodeChatOnStartup": {
+          "type": "boolean",
+          "default": false,
+          "description": "Open the built-in VS Code Chat view on startup so @sarahmemory is immediately available."
+        },
+        "sarahMemory.autoStartAiOSOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically create a SarahMemory terminal and run python SarahMemoryMain.py when VS Code starts."
+        },
+        "sarahMemory.autoStartDelayMs": {
+          "type": "number",
+          "default": 1200,
+          "minimum": 0,
+          "description": "Delay before auto-launching SarahMemoryMain.py on startup."
+        },
+        "sarahMemory.healthPollMs": {
+          "type": "number",
+          "default": 15000,
+          "minimum": 5000,
+          "description": "Polling interval in milliseconds for SarahMemory diagnostics."
+        },
+        "sarahMemory.modelsRoot": {
+          "type": "string",
+          "default": "C:\\SarahMemory\\data\\models",
+          "description": "Root folder used to discover installed local models for quick swapping."
+        },
+        "sarahMemory.autoInjectActiveFile": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically attach the active file content and selection to SarahMemory chat requests."
+        },
+        "sarahMemory.autoInjectWorkspaceContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically attach the workspace file list to SarahMemory chat requests."
+        },
+        "sarahMemory.workspaceFileListLimit": {
+          "type": "number",
+          "default": 120,
+          "minimum": 1,
+          "description": "Maximum number of workspace files to attach as lightweight context per request. Keep bounded to avoid scan pressure."
+        },
+        "sarahMemory.maxActiveFileChars": {
+          "type": "number",
+          "default": 40000,
+          "minimum": 1000,
+          "description": "Maximum number of characters of the active file or selected text to include in request context."
+        },
+        "sarahMemory.autoDiscoverApiKeys": {
+          "type": "boolean",
+          "default": true,
+          "description": "Discover API key presence from .env and process environment and surface key availability in the chat UI."
+        },
+        "sarahMemory.selectedProvider": {
+          "type": "string",
+          "default": "local_llm",
+          "description": "Preferred SarahMemory provider hint for chat requests."
+        },
+        "sarahMemory.selectedModel": {
+          "type": "string",
+          "default": "",
+          "description": "Preferred model override to attach to chat requests and startup environment."
+        },
+        "sarahMemory.aiosTerminalName": {
+          "type": "string",
+          "default": "SarahMemory AiOS",
+          "description": "Name of the integrated terminal that runs SarahMemoryMain.py."
+        },
+        "sarahMemory.projectRoot": {
+          "type": "string",
+          "default": "C:\\SarahMemory",
+          "description": "SarahMemory project root. Used as the preferred cwd when launching SarahMemoryMain.py and as the filesystem authority root sent in request metadata."
+        },
+        "sarahMemory.mainEntrypoint": {
+          "type": "string",
+          "default": "SarahMemoryMain.py",
+          "description": "SarahMemory main entrypoint relative to the project root. Keep this aligned with the v9 boot contract unless explicitly changed."
+        },
+        "sarahMemory.workspaceContextCacheTtlMs": {
+          "type": "number",
+          "default": 30000,
+          "minimum": 1000,
+          "description": "Time in milliseconds to reuse the bounded workspace file map before running another VS Code findFiles pass."
+        },
+        "sarahMemory.workspaceFileExcludeGlob": {
+          "type": "string",
+          "default": "{**/node_modules/**,**/.git/**,**/.venv/**,**/venv/**,**/__pycache__/**,**/.next/**,**/dist/**,**/build/**,**/data/memory/datasets/**,**/*.db,**/*.db-wal,**/*.db-shm,**/*.zip,**/*.vsix,**/*.png,**/*.jpg,**/*.jpeg,**/*.webp,**/*.mp4,**/*.mov,**/*.onnx,**/*.safetensors,**/*.gguf}",
+          "description": "Glob used to exclude heavy/generated/dataset/model files from automatic workspace context injection."
+        },
+        "sarahMemory.sendOnlySelectionWhenAvailable": {
+          "type": "boolean",
+          "default": true,
+          "description": "When text is selected, send only that selection as active-file content instead of the full document."
+        },
+        "sarahMemory.includeWorkspaceManifest": {
+          "type": "boolean",
+          "default": true,
+          "description": "Attach a bounded workspace manifest to SarahMemory requests. The manifest is read-only context, not filesystem authority."
+        },
+        "sarahMemory.agentRequiresConfirmation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mark VS Code agent tasks as requiring SarahMemory/user confirmation before mutation or execution."
+        },
+        "sarahMemory.terminalRequiresConfirmation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require a VS Code confirmation prompt before running direct terminal tasks when direct terminal tasks are enabled."
+        },
+        "sarahMemory.enableDirectTerminalTasks": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow the extension to run arbitrary terminal tasks directly. Disabled by default; governed terminal proposals are routed to SarahMemory instead."
+        },
+        "sarahMemory.offlineOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enterprise offline mode. Restricts the API bridge to loopback URLs and local model providers only."
+        },
+        "sarahMemory.allowLoopbackOnly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reject non-loopback SarahMemory API URLs, preventing accidental cloud or LAN routing."
+        },
+        "sarahMemory.runtimeCapabilitiesPollMs": {
+          "type": "number",
+          "default": 60000,
+          "minimum": 10000,
+          "description": "Minimum interval for refreshing extended SarahMemory capability/model/forensics metadata."
+        }
+      }
+    },
+    "menus": {
+      "editor/context": [
+        {
+          "command": "sarahMemory.sendSelection",
+          "group": "navigation@99",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "sarahMemory.proposePatch",
+          "group": "navigation@98",
+          "when": "editorTextFocus"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "sarahMemory.checkHealth",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "sarahMemory.startAiOS",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "sarahMemory.restartAiOS",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "sarahMemory.refreshModels",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@4"
+        },
+        {
+          "command": "sarahMemory.openVsCodeChat",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@5"
+        },
+        {
+          "command": "sarahMemory.openPanel",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@6"
+        },
+        {
+          "command": "sarahMemory.refreshWorkspaceMap",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@4.5"
+        },
+        {
+          "command": "sarahMemory.showRuntimeCapabilities",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@4.6"
+        },
+        {
+          "command": "sarahMemory.agentPreflight",
+          "when": "view == sarahMemory.chatView",
+          "group": "navigation@4.7"
+        }
+      ]
+    }
+  }
+}
