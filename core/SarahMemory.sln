@@ -1,0 +1,32 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.5.2.0
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "resources", "resources", "{7F74F24B-7313-8368-FB46-4872DBD77787}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "desktophost", "desktophost", "{BB28E946-32BF-D359-A074-711507665B27}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SarahMemoryDesktopHost", "resources\desktophost\SarahMemoryDesktopHost.csproj", "{C7015E1C-D790-94F4-1C02-B71BDB350833}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{C7015E1C-D790-94F4-1C02-B71BDB350833}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{C7015E1C-D790-94F4-1C02-B71BDB350833}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{C7015E1C-D790-94F4-1C02-B71BDB350833}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{C7015E1C-D790-94F4-1C02-B71BDB350833}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{BB28E946-32BF-D359-A074-711507665B27} = {7F74F24B-7313-8368-FB46-4872DBD77787}
+		{C7015E1C-D790-94F4-1C02-B71BDB350833} = {BB28E946-32BF-D359-A074-711507665B27}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {FDF36B58-F350-40E3-8909-1A1BB7E8DAEC}
+	EndGlobalSection
+EndGlobal

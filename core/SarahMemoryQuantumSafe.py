@@ -332,6 +332,20 @@ def grover_bounded_search(items: Sequence[Any], predicate: Callable[[Any], bool]
     return out
 
 
+def annealing_temperature(start: float, stop: float, progress: float) -> float:
+    """Pure bounded mathematical primitive; no audit, I/O or hardware authority.
+
+    Audited operations such as annealing_cooldown_schedule retain their existing
+    audit boundary. This primitive is also safe for read-only visualization.
+    """
+    if any(isinstance(v, bool) for v in (start, stop, progress)):
+        raise ValueError("boolean_temperature")
+    start, stop, progress = map(float, (start, stop, progress))
+    if not all(math.isfinite(v) for v in (start, stop, progress)) or not 0 <= progress <= 1 or not 0 < stop <= start:
+        raise ValueError("invalid_annealing_parameters")
+    return start * (stop / start) ** progress
+
+
 def annealing_cooldown_schedule(start_temp: float = 1.0, stop_temp: float = 0.05, steps: int = 16) -> Dict[str, Any]:
     """Generate a small simulated-annealing cooldown schedule for pacing decisions.
 
@@ -362,8 +376,7 @@ def annealing_cooldown_schedule(start_temp: float = 1.0, stop_temp: float = 0.05
         out = {"ok": False, "error": "invalid_annealing_parameters", "hardware_control": False}
         _audit("annealing_cooldown_schedule", "DENY", {"error": out["error"]})
         return out
-    ratio = (stop / start) ** (1.0 / (steps - 1))
-    values = [float(start * (ratio ** i)) for i in range(steps)]
+    values = [annealing_temperature(start, stop, i / (steps - 1)) for i in range(steps)]
     out = {"ok": True, "steps": steps, "schedule": values, "hardware_control": False}
     _audit("annealing_cooldown_schedule", "ALLOW", {"steps": steps})
     return out

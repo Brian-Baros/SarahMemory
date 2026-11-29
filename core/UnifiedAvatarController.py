@@ -1336,10 +1336,10 @@ class UnifiedAvatarController:
             if cognitive_services_module and hasattr(cognitive_services_module, "govern_rem_candidate"):
                 result["governance"] = cognitive_services_module.govern_rem_candidate(dream, snapshot=snapshot)
             else:
-                result["governance"] = {"decision": "ALLOW", "allow": True, "risk_tier": dream.get("risk_tier", "low")}
+                result["governance"] = {"decision": "DENY", "allow": False, "reason": "CognitiveServices unavailable"}
         except Exception as e:
             result["governance"] = {"decision": "DENY", "allow": False, "error": str(e)}
-        if not bool(result["governance"].get("allow")):
+        if not isinstance(result["governance"], dict) or result["governance"].get("allow") is not True:
             result["decision"] = "DENY"
             return result
         try:
@@ -1347,7 +1347,7 @@ class UnifiedAvatarController:
                 self._set_rem_avatar_state("rem_sandbox", "pondering", "sandbox_trial")
                 result["sandbox"] = synapes_module.run_rem_sandbox_trial(dream, snapshot=snapshot)
             else:
-                result["sandbox"] = {"passed": True, "sandboxed": False, "notes": ["Synapes unavailable; metadata-only trial."]}
+                result["sandbox"] = {"passed": False, "sandboxed": False, "notes": ["Synapes unavailable; no trial performed."]}
         except Exception as e:
             result["sandbox"] = {"passed": False, "error": str(e)}
         try:
@@ -1359,9 +1359,14 @@ class UnifiedAvatarController:
                     governance=result.get("governance"),
                 )
             else:
-                result["assurance"] = {"decision": "ALLOW", "allow": bool(result.get("sandbox", {}).get("passed")), "assurance_score": 0.8}
+                result["assurance"] = {"decision": "DENY", "allow": False, "reason": "AssuranceGate unavailable"}
         except Exception as e:
             result["assurance"] = {"decision": "DENY", "allow": False, "error": str(e)}
+        if (not isinstance(result["sandbox"], dict) or result["sandbox"].get("passed") is not True
+                or result["sandbox"].get("sandboxed") is not True
+                or not isinstance(result["assurance"], dict) or result["assurance"].get("allow") is not True):
+            result["decision"] = "DENY"
+            return result
         if not self._neoskymatrix_enabled():
             result["promotion"] = {
                 "decision": "STAGE_FOR_REVIEW_OBSERVATION_ONLY",
@@ -1383,14 +1388,11 @@ class UnifiedAvatarController:
                     assurance=result.get("assurance"),
                 )
             else:
-                risk = str(dream.get("risk_tier") or result.get("governance", {}).get("risk_tier") or "low").lower()
-                if risk in ("low", "tier_0_info", "tier_1_harmless_local_ui") and bool(result.get("assurance", {}).get("allow", True)):
-                    result["promotion"] = {"decision": "AUTO_APPLY_METADATA_ONLY", "reason": "Low-risk metadata-only REM learning."}
-                else:
-                    result["promotion"] = {"decision": "STAGE_FOR_REVIEW", "reason": "Evolution module unavailable or non-low risk."}
+                result["promotion"] = {"decision": "DENY", "reason": "Evolution module unavailable; no promotion authority", "writes": False}
         except Exception as e:
             result["promotion"] = {"decision": "REJECT", "error": str(e)}
-        result["decision"] = result.get("promotion", {}).get("decision", "COMPLETE")
+        promotion = result.get("promotion")
+        result["decision"] = str(promotion.get("decision") or "DENY") if isinstance(promotion, dict) else "DENY"
         return result
 
     def _build_compact_rem_summary(self, reports: List[Dict[str, Any]]) -> Dict[str, Any]:

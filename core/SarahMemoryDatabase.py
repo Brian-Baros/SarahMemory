@@ -46,6 +46,23 @@ from __future__ import annotations
 # --- SARAHMETA END ---
 
 import logging
+import threading
+
+_THEME_MEMORY_LOCK = threading.Lock()
+_THEME_MEMORY_COUNTS = {"QA reads": 0, "QA writes": 0, "History writes": 0}
+
+def _theme_memory_mark(kind):
+    with _THEME_MEMORY_LOCK:
+        _THEME_MEMORY_COUNTS[kind] = min(2**53-1, _THEME_MEMORY_COUNTS[kind]+1)
+
+def theme_memory_activity():
+    if not _THEME_MEMORY_LOCK.acquire(blocking=False):
+        return None
+    try:
+        return dict(_THEME_MEMORY_COUNTS)
+    finally:
+        _THEME_MEMORY_LOCK.release()
+
 import math
 import sqlite3
 import time
@@ -1026,6 +1043,7 @@ def search_answers(query, *, include_unverified: bool = False, return_records: b
                 cursor.execute("SELECT query, ai_answer, COALESCE(hit_score, 0), COALESCE(source,''), COALESCE(source_type,''), COALESCE(verification_state,'UNVERIFIED'), COALESCE(verified,0) FROM qa_cache WHERE (" + where + ")" + verified_filter + " LIMIT 50", params)
                 rows = cursor.fetchall()
         conn.close()
+        _theme_memory_mark("QA reads")
         for qrow, answer, hit_score, source, source_type, verification_state, verified in rows:
             if _sm_is_low_quality_cached_answer(answer):
                 continue
@@ -1103,7 +1121,9 @@ def store_answer(
                 _json_dumps_safe(provenance_json or {}), 1 if volatile else 0, 1 if do_not_learn else 0,
             )
         )
-        conn.commit(); conn.close()
+        conn.commit()
+        _theme_memory_mark("QA writes")
+        conn.close()
         logger.info(f"Stored QA cache for query: '{query}' (local, state={state})")
         return True
     except Exception as e:
@@ -2927,6 +2947,7 @@ def store_response_history(*args, **kwargs):
                     ),
                 )
                 conn.commit()
+                _theme_memory_mark("History writes")
         except Exception:
             pass
 
@@ -2960,6 +2981,7 @@ def store_response_history(*args, **kwargs):
                     ),
                 )
                 conn.commit()
+                _theme_memory_mark("History writes")
         except Exception:
             pass
 

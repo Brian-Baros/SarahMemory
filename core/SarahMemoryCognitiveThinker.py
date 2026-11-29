@@ -1597,6 +1597,36 @@ if __name__ == "__main__":
 # Governed REM Sleep dream/possibility generator. Produces bounded, sandboxable
 # possibility tickets only; it never patches runtime code directly.
 # -----------------------------------------------------------------------------
+def derive_rem_observation_candidates(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Turn bounded, actually supplied runtime observations into hypotheses.
+
+    No discovery scans, new database entries or action authority. A hypothesis is
+    not a measured improvement. Existing REM governance owns further evaluation.
+    """
+    out: List[Dict[str, Any]] = []
+    if not isinstance(snapshot, dict):
+        return out
+    hardware = snapshot.get("hardware")
+    disk = hardware.get("disk") if isinstance(hardware, dict) else None
+    if isinstance(disk, dict):
+        total, free = disk.get("total"), disk.get("free")
+        if (type(total) is int and type(free) is int and 0 <= free <= total and total > 0
+                and free / total < 0.10):
+            out.append({"category":"learning_hygiene", "title":"Investigate observed storage pressure",
+                        "rationale":"The supplied runtime snapshot reports less than 10% free storage; investigate bounded retention options without deleting data.",
+                        "risk_tier":"low", "proposed_action":{"type":"metadata_only","operation":"storage_pressure_hypothesis","writes_core_files":False,"deletes_user_data":False},
+                        "target_files":[], "evidence":{"source":"rem_snapshot.hardware.disk","free_bytes":free,"total_bytes":total,"free_fraction":round(free/total,6),"hypothesis_only":True}})
+    modules = snapshot.get("modules")
+    if isinstance(modules, dict):
+        missing = [name for name in ("cognitive_thinker","cognitive_services","assurance_gate","synapes","dl","evolution") if modules.get(name) is False]
+        if missing:
+            out.append({"category":"self_study", "title":"Investigate unavailable cognitive organs",
+                        "rationale":"The supplied REM snapshot marks cognitive organs unavailable. Diagnose prerequisites rather than assuming learning is operational.",
+                        "risk_tier":"low", "proposed_action":{"type":"metadata_only","operation":"cognitive_availability_hypothesis","writes_core_files":False},
+                        "target_files":[], "evidence":{"source":"rem_snapshot.modules","unavailable":missing,"hypothesis_only":True}})
+    return out
+
+
 def generate_rem_dreams(*, snapshot: Optional[Dict[str, Any]] = None, max_dreams: int = 5) -> List[Dict[str, Any]]:
     snapshot = snapshot or {}
     max_dreams = max(1, min(int(max_dreams or 5), 12))
@@ -1612,11 +1642,12 @@ def generate_rem_dreams(*, snapshot: Optional[Dict[str, Any]] = None, max_dreams
         {"category":"research","title":"Research a missing local capability safely","rationale":"Use allowed research paths to understand how to improve without downloading the internet.","risk_tier":"medium","proposed_action":{"type":"research_only","operation":"bounded_research","writes_core_files":False,"network_budget_required":True},"target_files":[]},
     ]
     rng.shuffle(templates)
+    observations = derive_rem_observation_candidates(snapshot)
     dreams: List[Dict[str, Any]] = []
-    for i, base in enumerate(templates[:max_dreams], start=1):
+    for i, base in enumerate((observations + templates)[:max_dreams], start=1):
         ticket_id = "remdream-" + uuid.uuid4().hex[:12]
         dream = dict(base)
-        dream.update({"dream_id":ticket_id,"ticket_id":ticket_id,"cycle_id":cycle_id,"ts":datetime.now().isoformat(),"state":"PROPOSED","priority":i,"random_seeded":True,"requires_user":dream.get("risk_tier") not in ("low","LOW"),"safeguards":{"sandbox_only":True,"no_globals_patch":True,"no_attachment_opening":True,"no_unknown_execution":True,"rollback_required_before_promotion":True},"evidence":{"snapshot_keys":sorted(list(snapshot.keys()))[:24]}})
+        dream.update({"dream_id":ticket_id,"ticket_id":ticket_id,"cycle_id":cycle_id,"ts":datetime.now().isoformat(),"state":"PROPOSED","priority":i,"random_seeded":not bool(base.get("evidence")),"requires_user":dream.get("risk_tier") not in ("low","LOW"),"safeguards":{"sandbox_only":True,"no_globals_patch":True,"no_attachment_opening":True,"no_unknown_execution":True,"rollback_required_before_promotion":True},"evidence":{**base.get("evidence", {}),"snapshot_keys":sorted(list(snapshot.keys()))[:24]}})
         dreams.append(dream)
         try: log_thinker_event("REM_DREAM_PROPOSED", dream.get("title", ""), cycle_id=cycle_id, ticket_id=ticket_id, meta=dream)
         except Exception: pass
@@ -2002,3 +2033,54 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
         return packet
 # --- SML ORGAN ADAPTER END ---
 
+
+
+# R5: bounded synthetic experiment; pure RAM-only diagnostic, not a tool or agent.
+def evaluate_synthetic_sha_curriculum(*, user_consented: bool = False, seed: Optional[int] = None) -> Dict[str, Any]:
+    """Compare search-order policies on internally generated short SHA prefixes.
+
+    The workload is deliberately limited to synthetic 4, 6, 8 and 10-bit
+    prefixes. It never accepts a hash, password, credential, file, network
+    location, target string or external data. It does not invert full SHA or
+    modify learning weights. It is an explicitly requested local diagnostic;
+    results are candidate observations, not approval or execution authority.
+    """
+    if user_consented is not True:
+        return {"ok": False, "status": "consent_required", "execution_authority": False}
+    if seed is not None and (type(seed) is not int or not 0 <= seed <= 0xffffffff):
+        return {"ok": False, "status": "invalid_seed", "execution_authority": False}
+    import hashlib as _hashlib
+    import random as _random
+    random = _random.Random(seed)
+    algorithms = ("sha256", "sha384", "sha512")
+    levels = (4, 6, 8, 10)
+    policies = ("sequential", "odd_sequence", "permuted_sequence")
+    budget = 2048
+    trials = 4
+    rows = []
+    # Fixed bounded workload. Same synthetic challenge per policy, disjoint salts
+    # per trial, no external inputs or retained candidate history.
+    for algorithm in algorithms:
+        for bits in levels:
+            counts = [[0, 0] for _ in policies]
+            for _ in range(trials):
+                salt = random.getrandbits(32)
+                hidden = random.randrange(65536)
+                def prefix(number: int) -> int:
+                    value = _hashlib.new(algorithm, f"SM-R5-ARTWORK:{salt}:{number}".encode("ascii")).digest()
+                    return int.from_bytes(value[:2], "big") >> (16 - bits)
+                target = prefix(hidden)
+                for index in range(len(policies)):
+                    for attempt in range(budget):
+                        number = attempt if index == 0 else attempt * 2 + 1 if index == 1 else (attempt * 40503 + 17) % 65536
+                        counts[index][1] += 1
+                        if prefix(number) == target:
+                            counts[index][0] += 1
+                            break
+            rows.append({"algorithm": algorithm, "prefix_bits": bits,
+                         "trials_per_policy": trials, "attempt_limit_per_trial": budget,
+                         "policies": [{"policy": name, "matches": counts[i][0], "attempts": counts[i][1]} for i, name in enumerate(policies)]})
+    return {"ok": True, "status": "synthetic_benchmark_complete", "schema": "SarahMemory.Thinker.synthetic_sha.v1",
+            "results": rows, "max_candidate_attempts": len(algorithms) * len(levels) * len(policies) * trials * budget,
+            "execution_authority": False, "promotion_authority": False, "weights_modified": False,
+            "note": "Short-prefix matches are not SHA inversion. A policy winning a small random trial does not establish cryptographic predictability or cognitive improvement."}

@@ -81,6 +81,13 @@ import datetime
 import json
 import hashlib
 import threading
+
+_THEME_SAMPLE_COMMITS = 0
+
+def theme_sample_commits():
+    # Monotonic count of new dataset-ledger rows, not dedupe hits or training.
+    return _THEME_SAMPLE_COMMITS
+
 import time
 import re
 import platform
@@ -588,6 +595,7 @@ def log_dataset_sample(
       - Blocks empty/low-signal samples unless verified or scored
       - Dedupes on (dataset_id, sample_type, source_ref, content_sha256)
     """
+    global _THEME_SAMPLE_COMMITS
     ensure_sarahmemory_model_dirs()
 
     # Normalize payload deterministically
@@ -657,7 +665,10 @@ def log_dataset_sample(
                         _now_iso(),
                     ),
                 )
+                inserted = cur.rowcount == 1
                 conn.commit()
+                if inserted:
+                    _THEME_SAMPLE_COMMITS = min(2**53-1, _THEME_SAMPLE_COMMITS + 1)
                 _close_quietly(conn)
                 return content_hash
         except Exception as e:
@@ -1422,15 +1433,30 @@ def _try_run_adapter_trainer(job: Dict[str, Any]) -> Tuple[bool, Dict[str, Any],
 
     if callable(trainer):
         try:
+            config = json.loads(job.get("config_json") or "{}")
+            if not isinstance(config, dict):
+                return False, {}, "invalid_training_config"
+            # Queue metadata is intent, not an authorization receipt. Until an
+            # independently verified approval path is wired, the dispatcher cannot arm training.
             metrics = trainer(
-                job.get("base_model_id"),
-                job.get("adapter_model_id"),
-                job.get("dataset_id"),
-                json.loads(job.get("config_json") or "{}"),
+                dataset_path=str(config.get("dataset_path") or ""),
+                base_model_path=str(config.get("base_model_path") or ""),
+                output_dir=str(config.get("output_dir") or ""),
+                strategy=str(config.get("strategy") or "qlora_adapter_microtrain"),
+                approved=False,
+                max_steps=max(1, min(int(config.get("max_steps") or 64), 512)),
+                base_model_id=job.get("base_model_id"),
+                adapter_model_id=job.get("adapter_model_id"),
+                dataset_id=job.get("dataset_id"),
             )
             if not isinstance(metrics, dict):
-                metrics = {"metrics": metrics}
-            return True, metrics, ""
+                return False, {}, "invalid_trainer_result"
+            # A successful validation/deferral is not a successful training run.
+            if (metrics.get("ok") is not True or metrics.get("training_started") is not True
+                    or metrics.get("training_completed") is not True):
+                return False, metrics, "trainer_not_completed:" + str(metrics.get("status") or "unknown")[:120]
+            # An unarmed dispatch must never report real training as authorized.
+            return False, metrics, "trainer_reported_unarmed_execution"
         except Exception as e:
             return False, {}, f"trainer_error: {type(e).__name__}: {e}"
 
@@ -1489,7 +1515,7 @@ def run_training_dispatcher_once(worker_id: str = "synapses") -> str:
         logger.warning(f"[LivingModel][P3] Training job deferred (no trainer): {job_id}")
         return "deferred"
 
-    complete_training_job(job_id, status="failed", metrics={}, error_message=err)
+    complete_training_job(job_id, status="failed", metrics=metrics, error_message=err)
     try:
         log_training_run(
             run_id=f"job::{job_id}",
@@ -1497,7 +1523,7 @@ def run_training_dispatcher_once(worker_id: str = "synapses") -> str:
             adapter_model_id=str(job.get("adapter_model_id")),
             dataset_id=str(job.get("dataset_id")),
             config=json.loads(job.get("config_json") or "{}"),
-            metrics={},
+            metrics=metrics,
             status="failed",
             started_at=str(job.get("started_at") or _now_iso()),
             finished_at=_now_iso(),
@@ -3039,7 +3065,7 @@ def run_rem_sandbox_trial(candidate: Dict[str, Any], *, snapshot: Optional[Dict[
         if isinstance(code, str) and code.strip():
             try: ast.parse(code)
             except Exception as e: syntax_ok = False; syntax_error = str(e)
-        result = {"trial_id":trial_id,"sandboxed":True,"passed":bool(syntax_ok),"syntax_ok":bool(syntax_ok),"syntax_error":syntax_error,"rollback_ready":proposed.get("type") in ("metadata_only", "research_only", "analysis_only", None) or bool(proposed.get("rollback_plan")),"artifact_path":os.path.join(rem_dir, f"{trial_id}.json"),"notes":["Sandbox trial is isolated; no core files were changed."],"protected_files":["SarahMemoryGlobals.py", "SarahMemoryARILE.py"]}
+        result = {"trial_id":trial_id,"sandboxed":True,"passed":False,"validation_level":"syntax_only","reason":"behavioral_trial_not_performed","syntax_ok":bool(syntax_ok),"syntax_error":syntax_error,"rollback_ready":proposed.get("type") in ("metadata_only", "research_only", "analysis_only", None) or bool(proposed.get("rollback_plan")),"artifact_path":os.path.join(rem_dir, f"{trial_id}.json"),"notes":["Sandbox trial is isolated; no core files were changed."],"protected_files":["SarahMemoryGlobals.py", "SarahMemoryARILE.py"]}
     try:
         with open(result.get("artifact_path") or os.path.join(rem_dir, f"{trial_id}.json"), "w", encoding="utf-8") as f: json.dump({"candidate":candidate,"snapshot":snapshot,"result":result}, f, indent=2, ensure_ascii=False, default=str)
     except Exception as e: result.setdefault("notes", []).append(f"artifact_write_failed:{e}")
