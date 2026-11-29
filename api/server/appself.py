@@ -4409,6 +4409,65 @@ def self_status():
 import time as _theme_time
 _THEME_ACTIVITY_EPOCH = str(_theme_time.monotonic_ns())
 
+# R12: explicit, same-origin, local-only simulation learning. No background writes.
+import threading as _simulation_threading
+_SIMULATION_LEARNING_LOCK = _simulation_threading.Lock()
+_SIMULATION_LAST_SUBMIT = 0.0
+
+
+def _simulation_learning_local(write=False):
+    from urllib.parse import urlsplit
+    try:
+        host=urlsplit('//'+request.host).hostname
+        origin=request.headers.get('Origin')
+        if (request.remote_addr not in {'127.0.0.1','::1','::ffff:127.0.0.1'} or host not in {'localhost','127.0.0.1','::1'}
+            or any(request.headers.get(h) for h in ('Forwarded','X-Forwarded-For','X-Forwarded-Host','X-Forwarded-Proto'))
+            or (origin is not None and origin!=request.host_url.rstrip('/'))
+            or request.headers.get('Sec-Fetch-Site','same-origin') not in {'same-origin','none'}): return False
+        if write and (origin!=request.host_url.rstrip('/') or request.headers.get('X-Sarah-Simulation-Consent')!='retain-v1'
+                      or request.mimetype!='application/json' or request.content_length is None or not 1<=request.content_length<=4096): return False
+        if write and (config is None or not getattr(config,'NEOSKYMATRIX',False) or not getattr(config,'LOCAL_ONLY_MODE',False) or getattr(config,'SAFE_MODE',True)): return False
+        if write and (not callable(arile_endpoint_guard) or arile_endpoint_guard('simulation_learning', {'method':'POST','content_length':request.content_length,'remote_addr':request.remote_addr}, risk='medium')!='allow'): return False
+        # Require the application's injected authentication contract; no standalone fallback.
+        if not callable(_API_KEY_AUTH_OK) and not (callable(_SIGN_OK) and request.headers.get('X-Sarah-Signature')): return False
+        return _verify_auth(request.get_data(cache=True) if write else b'')
+    except Exception: return False
+
+
+@bp.get('/api/self/simulation-learning')
+def self_simulation_learning_status():
+    if not _simulation_learning_local(): return jsonify({'ok':False,'error':'local_authorization_required'}),403
+    try:
+        from SarahMemoryCompare import simulation_ttt_challenges
+        from SarahMemoryCognitiveThinker import get_simulation_learning_context
+        fixtures=[{k:v for k,v in f.items() if k!='values'} for f in simulation_ttt_challenges()]
+        knowledge=get_simulation_learning_context()
+        response=jsonify({'ok':True,'fixtures':fixtures,'knowledge':knowledge,'execution_authority':False})
+        response.headers['Cache-Control']='no-store'
+        return response
+    except Exception: return jsonify({'ok':False,'error':'learning_unavailable'}),503
+
+
+@bp.post('/api/self/simulation-learning')
+def self_simulation_learning_submit():
+    global _SIMULATION_LAST_SUBMIT
+    if not _simulation_learning_local(write=True): return jsonify({'ok':False,'error':'local_learning_authorization_required'}),403
+    data=request.get_json(silent=True)
+    if type(data) is not dict or set(data)!={'summary','actions','consent'} or data.get('consent') is not True:
+        return jsonify({'ok':False,'error':'explicit_consent_and_candidate_required'}),400
+    if not _SIMULATION_LEARNING_LOCK.acquire(blocking=False): return jsonify({'ok':False,'error':'learning_busy'}),429
+    try:
+        now=_theme_time.monotonic()
+        if _SIMULATION_LAST_SUBMIT and now-_SIMULATION_LAST_SUBMIT<30: return jsonify({'ok':False,'error':'learning_rate_limit_30_seconds'}),429
+        _SIMULATION_LAST_SUBMIT=now
+        from SarahMemoryOperatorCore import retain_verified_simulation_ttt
+        result=retain_verified_simulation_ttt(data['summary'],data['actions'],user_consented=True)
+        # Never expose full contracts, path details or governance internals to the UI.
+        return jsonify(result)
+    except Exception: return jsonify({'ok':False,'error':'learning_unavailable'}),503
+    finally: _SIMULATION_LEARNING_LOCK.release()
+
+
 @bp.get("/api/self/theme-activity")
 def self_theme_activity():
     """Read-only, loopback-only, bounded in-process status. No training or authority."""
@@ -4435,7 +4494,8 @@ def self_theme_activity():
              "QuantumSafe": "SarahMemoryQuantumSafe", "Ledger": "SarahMemoryLedger",
              "Security": "SarahMemorySecurityGovernor", "Assurance": "SarahMemoryAssuranceGate",
              "Operator": "SarahMemoryOperatorCore", "Identity": "SarahMemoryCognitiveIdentityLayer",
-             "Avatar": "UnifiedAvatarController", "Research": "SarahMemoryResearch"}
+             "Avatar": "UnifiedAvatarController", "Research": "SarahMemoryResearch",
+             "AgentX": "SarahMemoryAgentFirewall"}
     modules = {name: sys.modules.get(module) for name, module in names.items()}
     def running(module, attr):
         if module is None or not hasattr(module, attr):
