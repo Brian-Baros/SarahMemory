@@ -46,6 +46,8 @@ from __future__ import annotations
 # --- SARAHMETA END ---
 
 import os
+import hmac
+import ipaddress
 import sys
 import re
 import threading
@@ -559,7 +561,25 @@ def api_nailde_command():
     if rt is None:
         return _runtime_unavailable("api.appsdk.nailde.command")
     try:
-        result = rt.command_dispatch(_payload())
+        payload = _payload()
+        # New bridge commands are strictly local even if legacy remote NAILDE is enabled.
+        command = str(payload.get("command") or payload.get("id") or "").strip()
+        if command.startswith("bridge."):
+            try:
+                peer = ipaddress.ip_address(str(request.remote_addr or ""))
+                loopback = peer.is_loopback or bool(getattr(peer, "ipv4_mapped", None) and peer.ipv4_mapped.is_loopback)
+            except ValueError:
+                loopback = False
+            if not loopback or any(request.headers.get(h) for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host")):
+                return jsonify({"ok": False, "error": "bridge_local_only", "execution_authority": False}), 403
+            if command != "bridge.tools":
+                expected = os.environ.get("SARAH_NAILDE_BRIDGE_TOKEN", "")
+                supplied = request.headers.get("X-Sarah-NAILDE-Token", "")
+                if len(expected) < 32 or len(supplied) > 512 or not hmac.compare_digest(expected.encode(), supplied.encode()):
+                    return jsonify({"ok": False, "error": "bridge_token_required", "execution_authority": False}), 403
+            if request.content_length is None or request.content_length > 16384:
+                return jsonify({"ok": False, "error": "bridge_body_limit", "execution_authority": False}), 413
+        result = rt.command_dispatch(payload)
         return jsonify(result), 200 if result.get("ok") else 409
     except Exception as exc:
         return _exception_response("api.appsdk.nailde.command", exc)

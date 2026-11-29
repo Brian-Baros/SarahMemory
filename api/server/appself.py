@@ -4406,6 +4406,128 @@ def self_status():
     })
 
 
+import time as _theme_time
+_THEME_ACTIVITY_EPOCH = str(_theme_time.monotonic_ns())
+
+@bp.get("/api/self/theme-activity")
+def self_theme_activity():
+    """Read-only, loopback-only, bounded in-process status. No training or authority."""
+    import sys
+    from urllib.parse import urlsplit
+    # Reject forwarded/public and cross-origin requests. No CORS on this response.
+    try:
+        host = urlsplit("//" + request.host).hostname
+        origin = request.headers.get("Origin")
+        local = (request.remote_addr in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+                 and host in {"127.0.0.1", "localhost", "::1"}
+                 and not any(request.headers.get(h) for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host"))
+                 and (not origin or origin == request.host_url.rstrip("/"))
+                 and request.headers.get("Sec-Fetch-Site", "same-origin") in {"same-origin", "none"})
+    except Exception:
+        local = False
+    if not local or not _verify_auth(b""):
+        return jsonify({"ok": False, "error": "local_authorization_required"}), 403
+    names = {"Neuron": "SarahMemoryNeuron", "Synapes": "SarahMemorySynapes",
+             "Thinker": "SarahMemoryCognitiveThinker", "AdvCU": "SarahMemoryAdvCU",
+             "DL": "SarahMemoryDL", "SelfAware": "SarahMemorySelfAware",
+             "Compare": "SarahMemoryCompare", "Compass": "SarahMemoryCognitiveCompass",
+             "Database": "SarahMemoryDatabase", "LogicCalc": "SarahMemoryLogicCalc",
+             "QuantumSafe": "SarahMemoryQuantumSafe", "Ledger": "SarahMemoryLedger",
+             "Security": "SarahMemorySecurityGovernor", "Assurance": "SarahMemoryAssuranceGate",
+             "Operator": "SarahMemoryOperatorCore", "Identity": "SarahMemoryCognitiveIdentityLayer",
+             "Avatar": "UnifiedAvatarController", "Research": "SarahMemoryResearch"}
+    modules = {name: sys.modules.get(module) for name, module in names.items()}
+    def running(module, attr):
+        if module is None or not hasattr(module, attr):
+            return None
+        thread = getattr(module, attr)
+        return bool(thread and thread.is_alive())
+    neuron, synapes = modules["Neuron"], modules["Synapes"]
+    queue_size = in_flight = None
+    memory = {}
+    synapes_cache = None
+    math_profile = None
+    circuits = None
+    memory_ops = None
+    sample_commits = None
+    try:
+        if neuron is not None:
+            queue_size = int(neuron._NEURON_Q.qsize())
+            # Nonblocking lock and bounded copy: no DB, no profile probe, no status refresh.
+            if neuron._CIRCUIT_LOCK.acquire(blocking=False):
+                try:
+                    if len(neuron._CIRCUITS) <= 256:
+                        in_flight = sum(int(rec.in_flight) for rec in neuron._CIRCUITS.values())
+                        groups = {"Research": {"research_local", "research_web"}, "Compare": {"compare_qa"},
+                                  "API": {"api_generation"}, "Vision": {"appvision_frame_helper"},
+                                  "AdvCU": {"advcu"}, "Governance": {"cognitive_governor"}, "Thought": set()}
+                        circuits = {label: {"calls": 0, "active": 0, "lastMs": None} for label in groups}
+                        for key, rec in neuron._CIRCUITS.items():
+                            label = next((label for label, keys in groups.items() if key in keys), None)
+                            if label is None and key.startswith("thought_agent:"):
+                                label = "Thought"
+                            if label is None:
+                                continue
+                            entry = circuits[label]
+                            entry["calls"] = min(2**53-1, entry["calls"] + int(getattr(rec, "generation", 0)))
+                            entry["active"] += int(rec.in_flight)
+                            duration = getattr(rec, "last_duration_s", 0)
+                            if duration > 0:
+                                ms = min(3600000, round(duration * 1000, 2))
+                                entry["lastMs"] = max(entry["lastMs"] or 0, ms)
+                finally:
+                    neuron._CIRCUIT_LOCK.release()
+    except Exception:
+        pass
+    # Fixed known database paths only; no directory traversal or SQL, no record contents.
+    try:
+        import os
+        cfg = sys.modules.get("SarahMemoryGlobals")
+        if cfg is not None:
+            for label, attr in (("Meta", "META_DB_PATH"), ("User", "USER_DATA_DB_PATH"),
+                                ("Context", "CONTEXT_HISTORY_DB_PATH"), ("Ledger", "LEDGER_DB_PATH"),
+                                ("Trust", "TRUST_REGISTRY_DB_PATH")):
+                path = getattr(cfg, attr, None)
+                if isinstance(path, str) and path:
+                    memory[label] = os.path.isfile(path)
+    except Exception:
+        pass
+    # Only already-loaded in-memory cache size. This is not total database rows.
+    try:
+        cache = getattr(synapes, "_DATASET_LEDGER_DEDUPE_CACHE", None)
+        if isinstance(cache, dict):
+            synapes_cache = len(cache)
+    except Exception:
+        pass
+    try:
+        logic, quantum = modules["LogicCalc"], modules["QuantumSafe"]
+        if logic is not None and quantum is not None:
+            # Mathematical results only, not a hardware or intelligence rating.
+            math_profile = {"activity": logic.sml_smoothstep((queue_size or 0) + (in_flight or 0), 0, 12)
+                            if queue_size is not None and in_flight is not None else None,
+                            "exploration": [quantum.annealing_temperature(.12, .025, i / 7) for i in range(8)]}
+    except Exception:
+        math_profile = None
+    try:
+        fn = getattr(modules["Database"], "theme_memory_activity", None)
+        if callable(fn):
+            memory_ops = fn()
+        fn = getattr(synapes, "theme_sample_commits", None)
+        if callable(fn):
+            sample_commits = fn()
+    except Exception:
+        pass
+    result = {"ok": True, "activityEpoch": _THEME_ACTIVITY_EPOCH, "circuits": circuits,
+              "memoryOps": memory_ops, "sampleCommits": sample_commits, "organs": {name: module is not None for name, module in modules.items()},
+              "neuronRunning": running(neuron, "_NEURON_THREAD"), "neuronQueue": queue_size,
+              "neuronInFlight": in_flight, "synapesRunning": running(synapes, "_BACKGROUND_SERVICES_THREAD"),
+              "memory": memory, "synapesCache": synapes_cache, "mathProfile": math_profile,
+              "execution_authority": False}
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.route("/api/self/body", methods=["GET", "OPTIONS"])
 def self_body():
     if request.method == "OPTIONS":
