@@ -779,6 +779,34 @@ def record_eval_result(
     return eval_id
 
 
+def review_simulation_learning_candidate(
+    summary: Dict[str, Any], *, user_consented: bool = False
+) -> Dict[str, Any]:
+    """Inspect a bounded candidate without writing a dataset or model checkpoint.
+
+    This is a staging contract only. The caller must independently evaluate
+    the candidate, then use existing governed training/promotion procedures.
+    """
+    result = {"ok": False, "status": "DENIED", "verified": False,
+              "training_started": False, "model_modified": False,
+              "database_written": False, "promotion_authority": False}
+    if user_consented is not True:
+        return result
+    try:
+        from SarahMemoryAgentFirewall import smagentx_review_simulation_summary
+        review = smagentx_review_simulation_summary(summary)
+    except Exception:
+        return result
+    if not isinstance(review, dict) or review.get("ok") is not True:
+        return result
+    # Hash identifies a candidate, not an independently verified learning result.
+    candidate_hash = hashlib.sha256(json.dumps(summary, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {**result, "ok": True, "status": "CANDIDATE_REVIEW_ONLY",
+            "candidate_sha256": candidate_hash,
+            "requires_independent_evaluation": True}
+
+
 def promote_adapter(*, adapter_model_id: str, lane: str = "default", require_canary_pass: bool = True) -> bool:
     """Restricted: legacy signature cannot carry an OperatorCore promotion receipt."""
     logger.warning('Adapter promotion staged only; verified OperatorCore approval and canary required')
@@ -3363,3 +3391,120 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
         return packet
 # --- SML ORGAN ADAPTER END ---
 
+
+
+# R12: independent simulation evidence, isolated from semantic answers and trainers.
+_SIM_TTT_DATASET = 'sm_simulation_ttt_v1'
+_SIM_TTT_TYPE = 'verified_simulation_strategy'
+_SIM_TTT_LIMIT = 90  # ten fixed fixtures, nine possible actions; no replay history.
+
+
+def evaluate_simulation_ttt_candidate(summary, actions, *, user_consented=False):
+    """Agent X structure review, exact Compare benchmark, Compass domain check."""
+    if user_consented is not True or not isinstance(summary,dict) or summary.get('game') != 'TIC-TAC-TOE':
+        return {'ok':False,'reason':'consent_or_scope_required'}
+    review = review_simulation_learning_candidate(summary,user_consented=True)
+    if review.get('ok') is not True:
+        return {'ok':False,'reason':'agentx_rejected'}
+    from SarahMemoryCompare import compare_simulation_ttt_policy
+    from SarahMemoryCognitiveCompass import review_simulation_learning_bearing
+    evidence = compare_simulation_ttt_policy(actions)
+    compass = review_simulation_learning_bearing(evidence)
+    return {'ok':compass.get('allow') is True and compass.get('decision')=='ALLOW',
+            'evidence':evidence,'compass':compass,'execution_authority':False}
+
+
+def _simulation_ttt_rows(evidence):
+    rows = []
+    for item in evidence['improvements']:
+        payload = json.dumps(item,sort_keys=True,ensure_ascii=False)
+        digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+        rows.append((f"simulation://ttt/v1/{item['fixture']}/{item['action']}",payload,digest))
+    return rows
+
+
+def _simulation_ttt_read_connection():
+    # Do not create an empty database or run schema migration on read.
+    path = Path(DATASETS_DIR).resolve() / 'synapses.db'
+    return sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=2)
+
+
+def get_verified_simulation_knowledge():
+    """Bounded read-only consumer contract for CORE; no execution or weight authority."""
+    from SarahMemoryCompare import simulation_ttt_challenges
+    fixtures = {f['id']:f for f in simulation_ttt_challenges()}
+    result = []
+    try:
+        con = _simulation_ttt_read_connection()
+        try:
+            rows = con.execute('SELECT source_ref,content_json,content_sha256 FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND verified=1 ORDER BY id LIMIT ?',(_SIM_TTT_DATASET,_SIM_TTT_TYPE,_SIM_TTT_LIMIT+1)).fetchall()
+        finally: con.close()
+        if len(rows)>_SIM_TTT_LIMIT: return {'ok':False,'reason':'dataset_bound_exceeded','records':[],'execution_authority':False}
+        for ref,payload,digest in rows:
+            if not isinstance(payload,str) or len(payload)>2048 or hashlib.sha256(payload.encode('utf-8')).hexdigest()!=digest: continue
+            try:
+                item=json.loads(payload); fixture=fixtures[item['fixture']]; action=item['action']; values=fixture['values']
+                if type(action) is not int or action not in values or values[action]!=max(values.values()) or values[action]<=values[min(values)]: continue
+                expected={'schema':'SarahMemory.simulation.ttt.v1','game':'TIC-TAC-TOE','fixture':fixture['id'],'board':fixture['board'],'turn':fixture['turn'],'action':action,'minimax_value':values[action],'baseline_value':values[min(values)],'scope':'tic_tac_toe_only','execution_authority':False}
+                if payload!=json.dumps(expected,sort_keys=True,ensure_ascii=False) or ref!=f"simulation://ttt/v1/{fixture['id']}/{action}": continue
+                result.append({**item,'sha256':digest})
+            except (KeyError,TypeError,ValueError): continue
+        return {'ok':True,'records':result,'execution_authority':False,'promotion_authority':False}
+    except (OSError,sqlite3.Error):
+        return {'ok':False,'reason':'dataset_unavailable','records':[],'execution_authority':False}
+
+
+def _commit_simulation_ttt_evidence(evidence, contract_id):
+    """Private domain writer, called only by the dedicated OperatorCore executor.
+    Existing dataset schema only. Audit receipt precedes commit; no success is
+    returned until OperatorCore independently reads and verifies the rows.
+    """
+    global _THEME_SAMPLE_COMMITS
+    from SarahMemoryLedger import record_governance_receipt
+    rows=_simulation_ttt_rows(evidence)
+    con=None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            # Existing DB and schema required; no implicit schema migration.
+            if not (Path(DATASETS_DIR)/'synapses.db').is_file(): return {'ok':False,'reason':'synapses_database_not_initialized'}
+            con=connect_db('synapses.db'); con.execute('BEGIN IMMEDIATE')
+            count=con.execute('SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?',(_SIM_TTT_DATASET,)).fetchone()[0]
+            existing=[]; inserted=[]
+            for ref,payload,digest in rows:
+                old=con.execute('SELECT id,content_json,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND source_ref=?',(_SIM_TTT_DATASET,_SIM_TTT_TYPE,ref)).fetchall()
+                if old:
+                    if len(old)!=1 or tuple(old[0][1:])!=(payload,digest,1): raise ValueError('conflicting_existing_evidence')
+                    existing.append(digest); continue
+                if count+len(inserted)>=_SIM_TTT_LIMIT: raise ValueError('dataset_bound_exceeded')
+                cur=con.execute('INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)',(_SIM_TTT_DATASET,_SIM_TTT_TYPE,ref,payload,digest,1.0,1,_now_iso()))
+                inserted.append([cur.lastrowid,digest])
+            if inserted:
+                receipt=record_governance_receipt('simulation_learning','VALIDATED_FOR_RETENTION',subject_id=contract_id,verdict='VALIDATED',payload={'dataset':_SIM_TTT_DATASET,'hashes':[r[1] for r in inserted]},summary='Exact minimax evidence; transaction pending; no model promotion')
+                if receipt.get('ok') is not True or not receipt.get('receipt_id'): raise ValueError('audit_unavailable')
+            else: receipt={}
+            con.commit()
+            _THEME_SAMPLE_COMMITS=min(2**53-1,_THEME_SAMPLE_COMMITS+len(inserted))
+            return {'ok':True,'executed':True,'inserted':inserted,'hashes':existing+[r[1] for r in inserted],'receipt_id':receipt.get('receipt_id'),'execution_authority':False}
+        except Exception:
+            if con is not None: con.rollback()
+            return {'ok':False,'executed':False,'reason':'retention_failed'}
+        finally:
+            if con is not None: con.close()
+
+
+def _rollback_simulation_ttt_evidence(inserted):
+    """Remove only rows inserted by this failed operation; never delete earlier evidence."""
+    if not inserted: return {'ok':True,'rolled_back':True,'removed':0}
+    con=None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            if not (Path(DATASETS_DIR)/'synapses.db').is_file(): return {'ok':False,'rolled_back':False,'reason':'database_unavailable'}
+            con=connect_db('synapses.db'); con.execute('BEGIN IMMEDIATE')
+            for rowid,digest in inserted:
+                con.execute('DELETE FROM dataset_ledger WHERE id=? AND dataset_id=? AND sample_type=? AND content_sha256=?',(rowid,_SIM_TTT_DATASET,_SIM_TTT_TYPE,digest))
+            con.commit(); return {'ok':True,'rolled_back':True}
+        except Exception:
+            if con is not None: con.rollback()
+            return {'ok':False,'rolled_back':False,'reason':'rollback_failed'}
+        finally:
+            if con is not None: con.close()

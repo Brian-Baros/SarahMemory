@@ -819,8 +819,56 @@ class RoboticBodyStagingExecutor(BaseExecutor):
 
 
 _EXECUTOR_LOCK = threading.RLock()
+class SimulationLearningExecutor(BaseExecutor):
+    name = 'simulation_learning_executor'
+    capability = 'simulation_learning_retention'
+
+    def preflight_check(self, contract):
+        try:
+            from SarahMemorySynapes import evaluate_simulation_ttt_candidate
+            p=contract.metadata.get('simulation_candidate',{})
+            if (contract.execution_mode!=MODE_APPLY or contract.action_type!='retain_simulation_evidence'
+                    or contract.origin!='api.server.appself.simulation_learning' or contract.requires_confirmation
+                    or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only() or p.get('consent') is not True):
+                return False, {'ok':False,'reason':'scope_or_consent_denied'}
+            review=evaluate_simulation_ttt_candidate(p.get('summary'),p.get('actions'),user_consented=True)
+            return review.get('ok') is True, {'ok':review.get('ok') is True,'reason':'independent_comparison_and_scope'}
+        except Exception:
+            return False, {'ok':False,'reason':'verification_unavailable'}
+
+    def execute(self, contract):
+        from SarahMemorySynapes import evaluate_simulation_ttt_candidate, _commit_simulation_ttt_evidence
+        p=contract.metadata['simulation_candidate']
+        review=evaluate_simulation_ttt_candidate(p['summary'],p['actions'],user_consented=p['consent'])
+        if not review.get('ok') or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
+        return _commit_simulation_ttt_evidence(review['evidence'],contract.contract_id)
+
+    def verify(self, contract, execution_result):
+        try:
+            from SarahMemorySynapes import get_verified_simulation_knowledge, evaluate_simulation_ttt_candidate, _simulation_ttt_rows
+            from SarahMemoryLedger import record_governance_receipt
+            p=contract.metadata['simulation_candidate']
+            review=evaluate_simulation_ttt_candidate(p['summary'],p['actions'],user_consented=p['consent'])
+            if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
+            expected={r[2] for r in _simulation_ttt_rows(review['evidence'])}
+            read=get_verified_simulation_knowledge()
+            if not read.get('ok') or set(execution_result.get('hashes',[]))!=expected or not expected.issubset({r['sha256'] for r in read['records']}):
+                return False, {'reason':'readback_failed'}
+            if execution_result.get('inserted'):
+                receipt=record_governance_receipt('simulation_learning','RETENTION_VERIFIED',subject_id=contract.contract_id,verdict='VERIFIED',payload={'hashes':sorted(expected),'precommit_receipt':execution_result.get('receipt_id')},summary='Readback and exact minimax verification; simulation scope only')
+                if receipt.get('ok') is not True or not receipt.get('receipt_id'): return False, {'reason':'audit_failed'}
+            return True, {'ok':True,'verified':True,'records':len(expected),'new_records':len(execution_result.get('inserted',[])),'execution_authority':False}
+        except Exception:
+            return False, {'reason':'verification_unavailable'}
+
+    def rollback(self, contract, execution_result):
+        from SarahMemorySynapes import _rollback_simulation_ttt_evidence
+        return _rollback_simulation_ttt_evidence(execution_result.get('inserted',[]))
+
+
 _EXECUTORS: Dict[str, BaseExecutor] = {
     NoOpExecutor.name: NoOpExecutor(),
+    SimulationLearningExecutor.name: SimulationLearningExecutor(),
     SoftwareControlExecutor.name: SoftwareControlExecutor(),
     EmergencyInstinctExecutor.name: EmergencyInstinctExecutor(),
     RoboticBodyStagingExecutor.name: RoboticBodyStagingExecutor(),
@@ -1285,6 +1333,11 @@ class SarahMemoryOperatorCore:
                         "required_permissions": contract.required_permissions,
                         "target": contract.target,
                         "execution_mode": contract.execution_mode,
+                        **({"paths": [os.path.join(str(config.DATASETS_DIR), "synapses.db")],
+                            "mode": "ingest_learning", "touches_filesystem": True,
+                            "touches_network": False}
+                           if contract.action_type == "retain_simulation_evidence" and
+                           contract.executor_name == "simulation_learning_executor" else {}),
                     },
                 )
         except Exception as exc:
@@ -2346,3 +2399,23 @@ def sml_execution_gate(packet):
     allowed = decision == GovernanceDecision.APPROVED.value and required.issubset(granted | {Authority.READ.value})
     return {"ok": bool(allowed), "decision": decision, "required": sorted(required), "granted": sorted(granted), "packet_id": pkt.packet_id}
 # --- SML OPERATORCORE SPECIALIZATION END ---
+
+
+def retain_verified_simulation_ttt(summary, actions, *, user_consented=False):
+    """Narrow local UI entry; all apply operations use the normal OperatorCore gates."""
+    from SarahMemorySynapes import evaluate_simulation_ttt_candidate
+    if user_consented is not True or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'reason':'consent_or_safe_mode','execution_authority':False}
+    review=evaluate_simulation_ttt_candidate(summary,actions,user_consented=True)
+    if review.get('ok') is not True: return {'ok':False,'reason':'no_independent_improvement','benchmark':review.get('evidence'),'execution_authority':False}
+    core=get_operator_core()
+    contract=core.build_action_contract('Retain independently verified simulation evidence',origin='api.server.appself.simulation_learning',execution_mode=MODE_APPLY,proposed_action={'action_type':'retain_simulation_evidence','target':'synapses.db simulation evidence','deadline_seconds':45})
+    contract.action_type='retain_simulation_evidence'; contract.target='synapses.db'; contract.target_ref='sm_simulation_ttt_v1'; contract.capability_name=SimulationLearningExecutor.capability; contract.executor_name=SimulationLearningExecutor.name
+    contract.risk_level=RISK_TIER_2; contract.required_permissions=['FilesystemWrite']; contract.requires_confirmation=False
+    contract.preconditions=['Explicit user consent; independent Compare benchmark; Compass scope; existing dataset schema']
+    contract.expected_result='Verified simulation rows committed and independently read back'
+    contract.verification_checks=[VerificationCheck('simulation_readback','Exact minimax replay and hash readback')]
+    contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
+    contract.metadata['simulation_candidate']={'summary':summary,'actions':actions,'consent':True}
+    contract.metadata['verification_confidence']=1.0  # from exact proof of retained individual decisions, not overall agent intelligence
+    result=core.process_contract(contract)
+    return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'benchmark':review['evidence'],'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}

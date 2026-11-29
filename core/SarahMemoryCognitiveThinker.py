@@ -2084,3 +2084,9 @@ def evaluate_synthetic_sha_curriculum(*, user_consented: bool = False, seed: Opt
             "results": rows, "max_candidate_attempts": len(algorithms) * len(levels) * len(policies) * trials * budget,
             "execution_authority": False, "promotion_authority": False, "weights_modified": False,
             "note": "Short-prefix matches are not SHA inversion. A policy winning a small random trial does not establish cryptographic predictability or cognitive improvement."}
+
+
+def get_simulation_learning_context():
+    """Shared, scoped evidence retrieval. No prompt injection or action authority."""
+    from SarahMemorySynapes import get_verified_simulation_knowledge
+    return get_verified_simulation_knowledge()

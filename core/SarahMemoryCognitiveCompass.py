@@ -2117,3 +2117,15 @@ def sml_record_trajectory(packet, note="Compass observed SML trajectory"):
     return sml_touch_packet(packet, organ="SarahMemoryCognitiveCompass", action="trajectory", omega="Ω050", note=note)
 # --- SML COMPASS SPECIALIZATION END ---
 
+
+
+def review_simulation_learning_bearing(evidence):
+    """Keep independently checked game knowledge in its exact simulation domain."""
+    valid = (isinstance(evidence,dict) and evidence.get('ok') is True and evidence.get('verified') is True
+             and evidence.get('scope') == 'tic_tac_toe_only' and evidence.get('execution_authority') is False
+             and isinstance(evidence.get('improvements'),list) and 0 < len(evidence['improvements']) <= 10
+             and evidence.get('candidate',-100) > evidence.get('baseline',100)
+             and all(isinstance(r,dict) and r.get('game')=='TIC-TAC-TOE' and r.get('scope')=='tic_tac_toe_only'
+                     and r.get('execution_authority') is False for r in evidence['improvements']))
+    return {'ok':bool(valid),'allow':bool(valid),'decision':'ALLOW' if valid else 'DENY',
+            'scope':'tic_tac_toe_only','execution_authority':False,'promotion_authority':False}

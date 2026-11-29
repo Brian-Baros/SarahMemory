@@ -1423,6 +1423,38 @@ def _smagentx_canary_values(payload: Any) -> List[str]:
     return values[:8]
 
 
+def smagentx_review_simulation_summary(summary: Any) -> Dict[str, Any]:
+    """Read-only numeric referee contract; never authorizes learning or execution.
+
+    Browser claims remain untrusted until independently replayed and evaluated.
+    No prompts, paths, code, arbitrary IDs, or per-move logs are accepted.
+    """
+    names = frozenset((
+        "CHESS", "3D CHESS", "CHECKERS", "BACKGAMMON", "TIC-TAC-TOE",
+        "TRON", "GO", "MAHJONG", "POKER", "BLACKJACK", "BACCARAT",
+        "TEXAS HOLD'EM", "PONG", "PAC-MAN", "TETRIS", "SUDOKU",
+        "RUBIK CUBE", "FALKEN'S MAZE", "SPACE ARCADE", "PATTERN RECOGNITION",
+        "NUMERIC LOGIC", "KLONDIKE SOLITAIRE", "MINESWEEPER", "MASTERMIND",
+        "SOKOBAN", "2048", "CONNECT FOUR", "REVERSI", "NONOGRAM", "KAKURO",
+        "TOWER OF HANOI", "PIPE CONNECTION", "CIRCUIT LOGIC", "SLIDING PUZZLE",
+        "SIMON MEMORY", "BREAKOUT", "TRAFFIC MANAGEMENT", "FACTORY FLOW",
+        "COOPERATIVE ROBOTS", "SHAPE MATCHING", "PROPERTY TRADING", "TANGRAM FIT",
+        "LIGHT CIVILIZATION", "VOYAGER", "MATRIX", "VIBRANT",
+    ))
+    fields = {"game", "rounds", "clears", "best", "level"}
+    valid = type(summary) is dict and set(summary) == fields
+    if valid:
+        valid = type(summary["game"]) is str and summary["game"] in names
+        valid = valid and all(type(summary[k]) is int for k in fields - {"game"})
+        valid = valid and (1 <= summary["rounds"] <= 1_000_000_000 and
+                           0 <= summary["clears"] <= summary["rounds"] and
+                           0 <= summary["best"] <= 1_000_000_000 and
+                           1 <= summary["level"] <= 100)
+    return {"ok": bool(valid), "status": "STRUCTURE_VALID" if valid else "REJECTED",
+            "verified": False, "execution_authority": False,
+            "promotion_authority": False, "requires_independent_evaluation": True}
+
+
 def smagentx_assess(
     payload: Any, *, source: str = "unknown", remote_addr: str = "",
     identity: Optional[Dict[str, Any]] = None, passport_verified: bool = False,

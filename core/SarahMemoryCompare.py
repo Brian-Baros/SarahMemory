@@ -1310,3 +1310,55 @@ def sml_verify_packet(packet, confidence=None, note="Compare verified SML packet
                             note='Compare verification requires independent checked receipt; '+str(note)[:120],updates=None)
 # --- SML COMPARE SPECIALIZATION END ---
 
+
+
+# R12: bounded, independent game-policy evidence. No browser scores are trusted.
+def simulation_ttt_challenges():
+    """Fixed v1 challenge set: legal nonterminal positions where first-legal is suboptimal."""
+    from functools import lru_cache
+    lines = ((0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6))
+    def winner(b):
+        return next((b[a] for a,c,d in lines if b[a] and b[a]==b[c]==b[d]), 0)
+    @lru_cache(maxsize=20000)
+    def value(b, turn):
+        w = winner(b)
+        if w: return 1 if w == turn else -1
+        if 0 not in b: return 0
+        return max(-value(b[:i]+(turn,)+b[i+1:], 3-turn) for i in range(9) if b[i]==0)
+    frontier = {(0,)*9}
+    result = []
+    for ply in range(1,8):
+        turn = 1 if ply%2 else 2
+        frontier = {b[:i]+(turn,)+b[i+1:] for b in frontier if not winner(b) for i in range(9) if not b[i]}
+        if ply < 3: continue
+        found = 0
+        for b in sorted(frontier):
+            if winner(b): continue
+            next_turn = 3-turn
+            actions = {i:-value(b[:i]+(next_turn,)+b[i+1:],turn) for i in range(9) if not b[i]}
+            if actions[min(actions)] >= max(actions.values()): continue
+            result.append({'id':len(result),'board':list(b),'turn':next_turn,'values':actions})
+            found += 1
+            if found == 2: break
+    return result
+
+
+def compare_simulation_ttt_policy(actions):
+    """Score actual candidate decisions against exact minimax; retain only strict improvements."""
+    fixtures = simulation_ttt_challenges()
+    if type(actions) is not list or len(actions)!=len(fixtures) or any(type(a) is not int or not 0<=a<=8 for a in actions):
+        return {'ok':False,'verified':False,'reason':'invalid_policy_shape'}
+    rows = []
+    baseline = candidate = optimal = 0
+    for fixture, action in zip(fixtures,actions):
+        values = fixture['values']
+        if action not in values: return {'ok':False,'verified':False,'reason':'illegal_candidate_move'}
+        first, best, actual = values[min(values)], max(values.values()), values[action]
+        baseline += first; candidate += actual; optimal += best
+        if actual == best and actual > first:
+            rows.append({'schema':'SarahMemory.simulation.ttt.v1','game':'TIC-TAC-TOE',
+                         'fixture':fixture['id'],'board':fixture['board'],'turn':fixture['turn'],
+                         'action':action,'minimax_value':actual,'baseline_value':first,
+                         'scope':'tic_tac_toe_only','execution_authority':False})
+    return {'ok':True,'verified':True,'fixtures':len(fixtures),'baseline':baseline,'candidate':candidate,
+            'optimal':optimal,'improvements':rows,'scope':'tic_tac_toe_only','execution_authority':False}
