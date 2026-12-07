@@ -5,6 +5,7 @@ import {
   ExternalLink,
   Folder,
   Grid3X3,
+  Globe,
   Link2,
   LayoutGrid,
   MessageCircle,
@@ -24,7 +25,12 @@ import {
 } from "lucide-react";
 import { StatusBar } from "@/components/StatusBar";
 import { WindowManager } from "./WindowManager";
+import { ThemeScene } from "./ThemeScene";
+import { HalLiveCockpit, ThemeActivityBridge } from "./ThemeLiveCockpit";
+import { featurePresentation } from "@/lib/featurePresentation";
+import { resolveThemeScene, sceneIntensity, sceneSeed } from "@/lib/themeScenes";
 import { useWindowStore, type WindowId } from "@/stores/useWindowStore";
+import { usePreviewStore } from "@/stores/usePreviewStore";
 import { useSarahStore } from "@/stores/useSarahStore";
 import { api } from "@/lib/api";
 import type { DesktopShortcut } from "@/types/sarah";
@@ -63,11 +69,13 @@ const DEFAULT_DESKTOP_SHORTCUTS: DesktopShortcut[] = [
   { id: "desktop_studio", label: "Creation Bay", kind: "app", windowId: "studio", icon: "studio" },
   { id: "desktop_terminal", label: "Operator Terminal", kind: "app", windowId: "terminal", icon: "terminal" },
   { id: "desktop_settings", label: "System Tuning", kind: "app", windowId: "settings", icon: "settings" },
+  { id: "desktop_world", label: "SarahMemory World", kind: "app", windowId: "avatar", icon: "world" },
 ];
 
 const DESKTOP_ICON_MAP: Record<string, LucideIcon> = {
   chat: MessageCircle,
   avatar: User,
+  world: Globe,
   nailde: MonitorCog,
   files: Folder,
   history: Clock,
@@ -157,6 +165,9 @@ export function DesktopShell() {
   const [newShortcutLabel, setNewShortcutLabel] = useState("");
   const [newShortcutTarget, setNewShortcutTarget] = useState<WindowId | "url">("chat");
   const [newShortcutUrl, setNewShortcutUrl] = useState("");
+  const selectedScene = resolveThemeScene(settings.selectedTheme);
+  const themeScene = settings.themeWallpaperOverride === true ? resolveThemeScene(settings.selectedTheme) : undefined;
+  const pauseThemeScene = sleepModeActive || (settings.themeScenePauseCovered !== false && windows.some(w => w.isMaximized && !w.isMinimized));
   const wallpaperUrl = String((settings as any)?.wallpaperUrl || "").trim();
   const wallpaperMode = String((settings as any)?.wallpaperMode || "cover");
   const panelTransparency = String((settings as any)?.panelTransparency || "glass");
@@ -352,6 +363,11 @@ export function DesktopShell() {
   };
 
   const openDesktopShortcut = (shortcut: DesktopShortcut) => {
+    if (shortcut.id === "desktop_world") {
+      usePreviewStore.getState().requestWorldLaunch();
+      openWindow("avatar");
+      return;
+    }
     if (shortcut.kind === "trash") {
       const action = { type: "files_open_trash", payload: { source: "desktop" } };
       openWindow("files");
@@ -497,8 +513,8 @@ export function DesktopShell() {
   const isVerticalDock = dock === "left" || dock === "right";
   const shellClass = cn(
     isVerticalDock
-      ? "min-h-[100dvh] max-h-[100dvh] flex flex-row overflow-hidden bg-background"
-      : "min-h-[100dvh] max-h-[100dvh] flex flex-col overflow-hidden bg-background",
+      ? "h-full min-h-0 w-full flex flex-row overflow-hidden bg-background"
+      : "h-full min-h-0 w-full flex flex-col overflow-hidden bg-background",
     shellDensity === "compact" && "text-[13px]",
     shellDensity === "operator" && "tracking-wide",
   );
@@ -561,10 +577,22 @@ export function DesktopShell() {
       {commandRailFirst && CommandRailContainer}
 
       {/* Desktop workspace area */}
-      <div ref={workspaceRef} className="sarah-orbit-field flex-1 relative min-h-0 overflow-hidden">
+      <div ref={workspaceRef} className={cn("sarah-orbit-field flex-1 relative min-h-0 overflow-hidden", themeScene && "sarah-live-theme")}>
         {/* Wallpaper/Background pattern */}
         <div className="absolute inset-0 sarah-desktop-ambient" />
-        {wallpaperUrl && (
+        {(themeScene || settings.themeSceneLearning === true) && (
+          <div className="absolute inset-0 pointer-events-none" style={{
+            visibility: themeScene ? undefined : "hidden",
+            filter: "brightness(var(--wallpaper-brightness)) blur(var(--wallpaper-blur))",
+            transform: backgroundBlur > 0 ? "scale(1.02)" : undefined,
+          }}>
+            <ThemeScene scene={themeScene ?? (selectedScene==="hacktheplanet"?"hacktheplanet":"matrix")} visible={!!themeScene} learningPaused={sleepModeActive} seed={sceneSeed(settings.themeSceneSeed)} intensity={sceneIntensity(settings.themeSceneIntensity)}
+              animated={settings.themeSceneAnimated !== false} paused={pauseThemeScene}
+              reduceMotion={settings.themeSceneReduceMotion === true} pauseOnBattery={settings.themeScenePauseOnBattery !== false}
+              learning={selectedScene!=="light" && selectedScene!=="hacktheplanet" && settings.themeSceneLearning === true} rememberLearning={settings.themeSceneRememberLearning === true} sound={themeScene==="light"?settings.worldAmbientEnabled!==false&&settings.soundEffects!==false&&settings.lightWorldRunning!==false:settings.themeSceneSound === true} volume={(settings.themeSceneVolume ?? 35) / 100 * (settings.masterVolume ?? 78) / 100 * (settings.outputVolume ?? 82) / 100} live={selectedScene!=="light" && selectedScene!=="hacktheplanet"} observeLight={themeScene==="light"} />
+          </div>
+        )}
+        {!themeScene && wallpaperUrl && (
           <div
             className="absolute inset-0 sarah-desktop-wallpaper"
             style={{
@@ -582,18 +610,21 @@ export function DesktopShell() {
             }}
           />
         )}
-        <div className="absolute inset-0 sarah-desktop-grid" />
+        {!themeScene && <div className="absolute inset-0 sarah-desktop-grid" />}
         <div
           className="absolute inset-0 bg-background"
           style={{ opacity: "var(--wallpaper-overlay)" }}
         />
 
+        <ThemeActivityBridge enabled={settings.themeSceneLiveActivity === true && !sleepModeActive && ((!!themeScene && !pauseThemeScene && settings.themeSceneAnimated !== false && !settings.themeSceneReduceMotion) || windows.some(w=>w.id==='avatar'&&!w.isMinimized&&(!pauseThemeScene||w.isMaximized)))} />
+        {themeScene === 'hal2000' && !pauseThemeScene && <HalLiveCockpit sound={settings.themeSceneSound === true} volume={(settings.themeSceneVolume ?? 35) / 100 * (settings.masterVolume ?? 78) / 100 * (settings.outputVolume ?? 82) / 100} />}
         <div className="pointer-events-none absolute inset-0 z-10 hidden md:block" aria-label="Desktop shortcuts">
           {desktopShortcuts.map((shortcut, index) => {
             const Icon = DESKTOP_ICON_MAP[shortcut.icon || shortcut.kind] || DESKTOP_ICON_MAP.custom;
             const position = shortcutPosition(shortcut.id, index);
             const isDragging = draggingShortcutId === shortcut.id;
             const canRemove = isUserShortcut(shortcut);
+            const label = shortcut.id === "desktop_world" ? "SarahMemory World" : canRemove ? shortcut.label : shortcut.kind === "trash" && (!settings.uiMode || settings.uiMode === "simple") ? "Recycle bin" : featurePresentation(shortcut.windowId || "", shortcut.label, settings.uiMode);
             const isTrashTarget = shortcut.id === "desktop_trash" && trashDropActive;
 
             return (
@@ -608,6 +639,7 @@ export function DesktopShell() {
                   onPointerMove={onShortcutPointerMove}
                   onPointerUp={(e) => onShortcutPointerUp(e, shortcut)}
                   onPointerCancel={onShortcutPointerCancel}
+                  onClick={(event) => { if (event.detail === 0) openDesktopShortcut(shortcut); }}
                   className={cn(
                     "sarah-focus-ring group flex w-[88px] touch-none select-none flex-col items-center gap-1 rounded-md border border-transparent px-2 py-2 text-center text-xs text-foreground/85 transition",
                     "hover:border-primary/35 hover:bg-card/55 focus:border-primary/60 focus:bg-card/70",
@@ -619,13 +651,13 @@ export function DesktopShell() {
                       ? `${shortcut.label} - drag to move, drop on Recovery Bin to delete`
                       : `${shortcut.label} - drag to move`
                   }
-                  aria-label={`Open ${shortcut.label}`}
+                  aria-label={`Open ${label}`}
                   aria-grabbed={isDragging}
                 >
                   <span className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-border/65 bg-card/70 shadow-lg shadow-black/20 transition group-hover:border-primary/50 group-hover:text-primary">
                     <Icon className="h-5 w-5" />
                   </span>
-                  <span className="line-clamp-2 min-h-[2em] leading-tight drop-shadow">{shortcut.label}</span>
+                  <span className={cn("line-clamp-2 min-h-[2em] leading-tight [overflow-wrap:anywhere]", selectedScene==="light"?"sarah-light-shortcut-label":"drop-shadow")}>{shortcut.id === "desktop_world" ? <><span className="block whitespace-nowrap text-[10px]">SarahMemory</span><span className="block">World</span></> : label}</span>
                 </button>
                 {canRemove && (
                   <button
@@ -784,7 +816,7 @@ export function DesktopShell() {
         {windows.filter((w) => !w.isMinimized).length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center">
             <p className="text-muted-foreground/50 text-sm">
-              Open a surface from the command rail or desktop field.
+              Choose Start or a desktop icon to open an app.
             </p>
           </div>
         )}

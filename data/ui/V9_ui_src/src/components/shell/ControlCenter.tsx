@@ -87,11 +87,11 @@ export function ControlCenter() {
           <div className="space-y-2">
             <h3 className="text-base font-medium">Local-First Lock</h3>
             <div className="flex items-center justify-between px-1 py-2 rounded-md bg-secondary/40">
-              <span className="text-sm">Keep execution local where possible</span>
+              <span className="text-sm">Keep this session offline</span>
               <Switch checked={localOnly} onCheckedChange={toggleLocalOnly} />
             </div>
             <p className="text-xs text-muted-foreground">
-              When enabled, SarahMemory should prefer self-contained local lanes before remote services.
+              When enabled, chat requests cannot use remote sources. Turning this off does not override the backend LOCAL_ONLY_MODE or other governance settings.
             </p>
           </div>
 

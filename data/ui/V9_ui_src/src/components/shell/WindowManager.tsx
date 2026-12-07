@@ -19,11 +19,11 @@ export function WindowManager() {
   useEffect(() => {
     const syncWindowBounds = () => {
       const bounds = workspaceRef.current?.getBoundingClientRect();
-      if (!bounds) return;
+      if (!bounds || bounds.width < 1 || bounds.height < 1) return;
       for (const win of windows) {
         if (win.isMaximized) continue;
-        const nextWidth = Math.max(320, Math.min(win.width, bounds.width));
-        const nextHeight = Math.max(240, Math.min(win.height, bounds.height));
+        const nextWidth = Math.min(Math.max(320, win.width), Math.floor(bounds.width));
+        const nextHeight = Math.min(Math.max(240, win.height), Math.floor(bounds.height));
         const nextX = Math.max(0, Math.min(win.x, Math.max(0, bounds.width - nextWidth)));
         const nextY = Math.max(0, Math.min(win.y, Math.max(0, bounds.height - nextHeight)));
         if (nextWidth !== win.width || nextHeight !== win.height) {
@@ -36,9 +36,12 @@ export function WindowManager() {
     };
 
     syncWindowBounds();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncWindowBounds) : undefined;
+    if (workspaceRef.current) observer?.observe(workspaceRef.current);
     window.addEventListener("resize", syncWindowBounds);
     window.addEventListener("orientationchange", syncWindowBounds);
     return () => {
+      observer?.disconnect();
       window.removeEventListener("resize", syncWindowBounds);
       window.removeEventListener("orientationchange", syncWindowBounds);
     };

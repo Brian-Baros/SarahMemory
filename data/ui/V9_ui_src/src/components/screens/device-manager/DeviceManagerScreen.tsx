@@ -760,6 +760,48 @@ export function DeviceManagerScreen() {
   const [selectedEvidence, setSelectedEvidence] = useState<any>(null);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("Device Manager is waiting for driver inventory.");
+  // CORE-owned, read-only host telemetry. Unavailable on public/cloud clients.
+  const [hostMetrics, setHostMetrics] = useState<{
+    cpu_percent: number | null;
+    memory_percent: number | null;
+    disk_percent: number | null;
+    memory_used_gb: number | null;
+    memory_total_gb: number | null;
+    uptime_seconds: number | null;
+    logical_processors: number | null;
+    processes?: Array<{ pid: number; name: string; memory_mb: number | null }>;
+  } | null>(null);
+  const [hostMetricsReason, setHostMetricsReason] = useState("Checking local CORE...");
+
+  useEffect(() => {
+    let mounted = true;
+    let controller: AbortController | null = null;
+    const pollHost = async () => {
+      // Each probe is independently cancellable; never overlap stale requests.
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        const result = await api.proxy.call("/api/system/operational-snapshot", {
+          method: "GET", timeoutMs: 7000, signal: controller.signal,
+        }) as any;
+        if (!mounted) return;
+        if (result?.ok === true && result?.snapshot?.source === "SarahMemoryHi") {
+          setHostMetrics(result.snapshot);
+          setHostMetricsReason("Verified from local CORE • read-only");
+        } else {
+          setHostMetrics(null);
+          setHostMetricsReason("Host data unavailable on this connection");
+        }
+      } catch {
+        if (!mounted) return;
+        setHostMetrics(null);
+        setHostMetricsReason("Host telemetry unavailable");
+      }
+    };
+    void pollHost();
+    const timer = window.setInterval(() => void pollHost(), 30000);
+    return () => { mounted = false; window.clearInterval(timer); controller?.abort(); };
+  }, []);
   const activeRequestRef = useRef<AbortController | null>(null);
 
   const visibleDrivers = useMemo(() => {
@@ -1033,6 +1075,49 @@ export function DeviceManagerScreen() {
             </Button>
           </div>
         </div>
+      </div>
+
+      <div className="shrink-0 border-b border-border bg-background/70 px-4 py-3" aria-label="Host resource monitor">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5 text-sm font-medium"><Cpu className="h-4 w-4" /> Hosted Runtime Monitor</span>
+          <span className="text-[11px] text-muted-foreground">{hostMetricsReason}</span>
+        </div>
+        <div className="grid grid-cols-3 gap-3">
+          {([
+            ["CPU", hostMetrics?.cpu_percent],
+            ["RAM", hostMetrics?.memory_percent],
+            ["Disk", hostMetrics?.disk_percent],
+          ] as const).map(([label, value]) => (
+            <div key={label} className="rounded-md border border-border/70 bg-card/50 p-2">
+              <div className="mb-1 flex items-center justify-between text-xs">
+                <span>{label}</span>
+                <span className="tabular-nums text-muted-foreground">{typeof value === "number" ? `${value}%` : "Unavailable"}</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-secondary" role="progressbar" aria-label={`${label} usage`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={typeof value === "number" ? value : undefined}>
+                {typeof value === "number" && <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${Math.max(0, Math.min(100, value))}%` }} />}
+              </div>
+            </div>
+          ))}
+        </div>
+        {hostMetrics && (
+          <div className="mt-2 text-[11px] text-muted-foreground">
+            {hostMetrics.memory_used_gb ?? "?"} / {hostMetrics.memory_total_gb ?? "?"} GB RAM · {hostMetrics.logical_processors ?? "?"} logical processors · Uptime {hostMetrics.uptime_seconds === null ? "unknown" : `${Math.floor(hostMetrics.uptime_seconds / 3600)} h`}
+          </div>
+        )}
+        {hostMetrics?.processes && hostMetrics.processes.length > 0 && (
+          <details className="mt-2 rounded border border-border/60 bg-card/40 p-2">
+            <summary className="cursor-pointer text-xs font-medium">Running processes (top {hostMetrics.processes.length} by memory · read-only)</summary>
+            <div className="mt-2 max-h-32 overflow-y-auto text-xs">
+              {hostMetrics.processes.map((proc) => (
+                <div key={proc.pid} className="flex items-center justify-between gap-2 border-b border-border/30 py-1 last:border-0">
+                  <span className="min-w-0 truncate">{proc.name} <span className="text-muted-foreground">PID {proc.pid}</span></span>
+                  <span className="shrink-0 tabular-nums text-muted-foreground">{proc.memory_mb === null ? "Unknown" : `${proc.memory_mb} MB`}</span>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-[10px] text-muted-foreground">Process termination is unavailable here until a verified OperatorCore approval workflow exists.</p>
+          </details>
+        )}
       </div>
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as DeviceTab)} className="flex min-h-0 flex-1 flex-col">

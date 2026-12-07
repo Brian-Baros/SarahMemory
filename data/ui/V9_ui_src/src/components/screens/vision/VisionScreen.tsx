@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertTriangle, Camera, Crosshair, Maximize2, Pause, Play, Radar, Shield, Video } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { api, type VisionHudPacket, type VisionHudTarget } from "@/lib/api";
@@ -102,7 +103,7 @@ function DataTape({ title, rows }: { title: string; rows: Array<[string, unknown
         {rows.map(([k, v]) => (
           <div key={k} className="flex justify-between gap-4 border-b border-red-500/10 pb-1">
             <span className="text-red-400/80">{k}</span>
-            <span className="text-right text-red-100">{compact(v)}</span>
+            <span className="min-w-0 text-right text-red-100 [overflow-wrap:anywhere]">{compact(v)}</span>
           </div>
         ))}
       </div>
@@ -114,6 +115,7 @@ export function VisionScreen() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraRequestRef = useRef(0);
   const busyRef = useRef(false);
   const submitBusyRef = useRef(false);
   const [mode, setMode] = useState<HudMode>("idle");
@@ -129,14 +131,22 @@ export function VisionScreen() {
   const smget = hudPacket?.smget_state || {};
   const vision = hudPacket?.vision || {};
 
-  const stopCamera = useCallback(() => {
+  const releaseCamera = useCallback(() => {
+    cameraRequestRef.current += 1;
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-    setMode("idle");
   }, []);
 
+  const stopCamera = useCallback(() => {
+    releaseCamera();
+    setError("");
+    setMode("idle");
+  }, [releaseCamera]);
+
   const startCamera = useCallback(async () => {
+    releaseCamera();
+    const request = cameraRequestRef.current;
     setError("");
     setMode("starting");
     try {
@@ -144,17 +154,21 @@ export function VisionScreen() {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
         audio: false,
       });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+      if (request !== cameraRequestRef.current || !videoRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
-      setMode("running");
+      streamRef.current = stream;
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play();
+      if (request === cameraRequestRef.current) setMode("running");
     } catch (err: any) {
+      if (request !== cameraRequestRef.current) return;
+      releaseCamera();
       setMode("error");
       setError(String(err?.message || err || "Camera start failed"));
     }
-  }, []);
+  }, [releaseCamera]);
 
   const captureDataUrl = useCallback(() => {
     const video = videoRef.current;
@@ -214,9 +228,7 @@ export function VisionScreen() {
     }
   }, [analyzeEnabled, captureDataUrl, mode]);
 
-  useEffect(() => {
-    return () => stopCamera();
-  }, [stopCamera]);
+  useEffect(() => releaseCamera, [releaseCamera]);
 
   useEffect(() => {
     if (window.location.pathname === "/vr-hud") {
@@ -259,7 +271,7 @@ export function VisionScreen() {
   };
 
   return (
-    <div className="relative h-[100dvh] w-[100dvw] overflow-hidden bg-black text-red-100">
+    <div className="relative h-full min-h-0 w-full overflow-hidden bg-black text-red-100">
       <video
         ref={videoRef}
         className="absolute inset-0 h-full w-full object-cover opacity-85 contrast-125 grayscale"
@@ -281,119 +293,114 @@ export function VisionScreen() {
         <TargetBracket key={target.id || idx} target={target} index={idx} mirrorX={DISPLAY_MIRROR_X} />
       ))}
 
-      {/* Top bar */}
-      <div className="absolute left-2 right-2 top-2 flex flex-col gap-2 rounded border border-red-500/30 bg-black/60 px-3 py-2 font-mono text-[10px] backdrop-blur-sm sm:left-4 sm:right-4 sm:top-3 sm:flex-row sm:items-center sm:justify-between sm:text-xs">
-        <div className="flex items-center gap-2 uppercase tracking-[0.18em] text-red-500 sm:gap-3 sm:tracking-[0.25em]">
-          <Radar className="h-4 w-4" />
-          <span className="truncate">SarahMemory Camera Vision HUD</span>
-        </div>
-        <div className="flex flex-wrap gap-x-3 gap-y-1 text-red-200 sm:gap-4">
-          <span>MODE {hudPacket?.mode || "OBSERVE_ONLY"}</span>
-          <span>FRAME {frameStatus?.frame_id || hudPacket?.frame?.frame_id || "NO_FRAME"}</span>
-          <span>LAT {lastLatencyMs ?? "--"}MS</span>
-          <span>TGT {targets.length}</span>
-        </div>
-      </div>
-
-      {/* Data tapes */}
-      <div className="absolute left-2 right-2 top-24 grid gap-2 sm:left-4 sm:right-auto sm:top-20 sm:w-72 sm:block sm:space-y-3">
-        <DataTape
-          title="Compute Integrity"
-          rows={[
-            ["HUD SCHEMA", hudPacket?.schema || "SMHUD_PACKET_V1"],
-            ["THREADS", (compute as any)?.thread_state?.active_threads],
-            ["MEM MB", (compute as any)?.memory_pool_mb],
-            ["LATENCY", lastLatencyMs === null ? "--" : `${lastLatencyMs}ms`],
-            ["ANALYSIS", analyzeEnabled ? "ACTIVE" : "PAUSED"],
-          ]}
-        />
-        <DataTape
-          title="Vision Feed"
-          rows={[
-            ["CAMERA", mode.toUpperCase()],
-            ["FRAME", frameStatus?.has_frame ? "LOCKED" : "NO FRAME"],
-            ["SOURCE", frameStatus?.source || hudPacket?.frame?.source],
-            ["SIZE", frameStatus?.width && frameStatus?.height ? `${frameStatus.width}x${frameStatus.height}` : "--"],
-            ["CONF", confidenceText((vision as any)?.confidence)],
-          ]}
-        />
-      </div>
-
-      <div className="absolute right-4 top-20 hidden w-80 space-y-3 lg:block">
-        <DataTape
-          title="Kinetic Integrity"
-          rows={[
-            ["BODY", (kinetic as any)?.body_state || "OBSERVE_ONLY"],
-            ["MOVE LOCK", (kinetic as any)?.movement_lock === false ? "OPEN" : "LOCKED"],
-            ["DEVICES", Array.isArray((kinetic as any)?.devices) ? (kinetic as any).devices.length : 0],
-            ["MSDC", (kinetic as any)?.msdc?.ok === false ? "DEGRADED" : "READY"],
-            ["FAULT", "NONE"],
-          ]}
-        />
-        <DataTape
-          title="SMGET Gate"
-          rows={[
-            ["STATE", (smget as any)?.state || "NO_ACTIVE_ACTION_CONTRACT"],
-            ["DECISION", (smget as any)?.decision || "READ_ONLY_WITNESS"],
-            ["ROLLBACK", (smget as any)?.rollback_ready === false ? "NO" : "READY"],
-            ["HOW", (smget as any)?.six_question_loop?.HOW || "STANDBY"],
-            ["AUTHORITY", "USER"],
-          ]}
-        />
-      </div>
-
-      {/* Controls */}
-      <div className="absolute bottom-3 left-2 right-2 flex flex-col gap-3 rounded border border-red-500/30 bg-black/70 px-3 py-3 backdrop-blur-sm sm:bottom-4 sm:left-4 sm:right-4 lg:flex-row lg:items-center lg:justify-between lg:px-4">
-        <div className="flex items-center gap-2">
-          <Shield className="h-4 w-4 text-red-500" />
-          <Label className="font-mono text-[10px] uppercase tracking-[0.16em] text-red-200 sm:text-xs sm:tracking-[0.22em]">
-            OBSERVE_ONLY / MOVEMENT LOCKED / HUD CANNOT AUTHORIZE ACTIONS
-          </Label>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {mode === "running" ? (
-            <Button variant="outline" size="sm" onClick={stopCamera} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
-              <Pause className="mr-2 h-4 w-4" /> Stop Camera
-            </Button>
-          ) : (
-            <Button variant="outline" size="sm" onClick={startCamera} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
-              <Camera className="mr-2 h-4 w-4" /> Start Camera
-            </Button>
-          )}
-          <Button variant="outline" size="sm" onClick={() => setAnalyzeEnabled((v) => !v)} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
-            {analyzeEnabled ? <Pause className="mr-2 h-4 w-4" /> : <Play className="mr-2 h-4 w-4" />}
-            {analyzeEnabled ? "Pause Analysis" : "Resume Analysis"}
+      <div className="sarah-vision-layout">
+        <header className="flex min-w-0 flex-wrap items-center gap-2 rounded border border-red-500/30 bg-black/70 px-2 py-1 font-mono text-[10px] backdrop-blur-sm sm:text-xs">
+          <Button asChild variant="outline" size="sm" className="min-h-11 shrink-0 border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
+            <Link to="/">Back to SarahMemory</Link>
           </Button>
-          <Button variant="outline" size="sm" onClick={() => void analyzeFrame()} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
-            <Video className="mr-2 h-4 w-4" /> Analyze Now
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => void goFullscreen()} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
-            <Maximize2 className="mr-2 h-4 w-4" /> Fullscreen
-          </Button>
-        </div>
-      </div>
-
-      {error && (
-        <div className="absolute bottom-32 left-1/2 flex w-[min(92vw,620px)] -translate-x-1/2 items-start gap-2 rounded border border-yellow-500/50 bg-black/80 px-4 py-3 text-sm text-yellow-200 sm:bottom-24">
-          <AlertTriangle className="mt-0.5 h-4 w-4" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {mode === "idle" && (
-        <div className="absolute left-1/2 top-1/2 w-[min(680px,92vw)] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-red-500/30 bg-black/80 p-5 text-center shadow-2xl backdrop-blur-sm sm:p-6">
-          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full border border-red-500/50">
-            <Radar className="h-6 w-6 text-red-500" />
+          <div className="flex items-center gap-2 uppercase tracking-[0.18em] text-red-500 sm:gap-3 sm:tracking-[0.25em]">
+            <Radar className="h-4 w-4" />
+            <span className="truncate">SarahMemory Camera Vision HUD</span>
           </div>
-          <h1 className="font-mono text-xl uppercase tracking-[0.28em] text-red-300">VR Operator HUD</h1>
-          <p className="mt-3 text-sm text-red-100/80">
-            Browser mirror/debug surface. The native VR renderer is controlled from Settings and can target the headset display while appvision continues SOBJE and FacialRecognition analysis in the background.
-          </p>
-          <Button onClick={startCamera} className="mt-5 bg-red-700 text-white hover:bg-red-800">
-            <Camera className="mr-2 h-4 w-4" /> Start Camera Feed
-          </Button>
-        </div>
-      )}
+          <div className="flex flex-wrap gap-x-3 gap-y-1 text-red-200 sm:gap-4">
+            <span>MODE {hudPacket?.mode || "OBSERVE_ONLY"}</span>
+            <span className="[overflow-wrap:anywhere]">FRAME {frameStatus?.frame_id || hudPacket?.frame?.frame_id || "NO_FRAME"}</span>
+            <span>LAT {lastLatencyMs ?? "--"}MS</span>
+            <span>TGT {targets.length}</span>
+          </div>
+        </header>
+
+        <main className="sarah-vision-body" aria-label="Camera preview diagnostics" tabIndex={0}>
+          <details className="w-full max-w-[40rem] rounded border border-red-500/40 bg-black/75">
+            <summary className="min-h-11 cursor-pointer px-3 py-3 font-mono text-xs text-red-200">Camera and system diagnostics</summary>
+            <div className="grid gap-2 p-2 md:grid-cols-2">
+              <DataTape
+                title="Compute Integrity"
+                rows={[
+                  ["HUD SCHEMA", hudPacket?.schema || "SMHUD_PACKET_V1"],
+                  ["THREADS", (compute as any)?.thread_state?.active_threads],
+                  ["MEM MB", (compute as any)?.memory_pool_mb],
+                  ["LATENCY", lastLatencyMs === null ? "--" : `${lastLatencyMs}ms`],
+                  ["ANALYSIS", analyzeEnabled ? "ACTIVE" : "PAUSED"],
+                ]}
+              />
+              <DataTape
+                title="Vision Feed"
+                rows={[
+                  ["CAMERA", mode.toUpperCase()],
+                  ["FRAME", frameStatus?.has_frame ? "LOCKED" : "NO FRAME"],
+                  ["SOURCE", frameStatus?.source || hudPacket?.frame?.source],
+                  ["SIZE", frameStatus?.width && frameStatus?.height ? `${frameStatus.width}x${frameStatus.height}` : "--"],
+                  ["CONF", confidenceText((vision as any)?.confidence)],
+                ]}
+              />
+              <DataTape
+                title="Kinetic Integrity"
+                rows={[
+                  ["BODY", (kinetic as any)?.body_state || "OBSERVE_ONLY"],
+                  ["MOVE LOCK", (kinetic as any)?.movement_lock === false ? "OPEN" : "LOCKED"],
+                  ["DEVICES", Array.isArray((kinetic as any)?.devices) ? (kinetic as any).devices.length : 0],
+                  ["MSDC", (kinetic as any)?.msdc?.ok === false ? "DEGRADED" : "READY"],
+                  ["FAULT", "NONE"],
+                ]}
+              />
+              <DataTape
+                title="SMGET Gate"
+                rows={[
+                  ["STATE", (smget as any)?.state || "NO_ACTIVE_ACTION_CONTRACT"],
+                  ["DECISION", (smget as any)?.decision || "READ_ONLY_WITNESS"],
+                  ["ROLLBACK", (smget as any)?.rollback_ready === false ? "NO" : "READY"],
+                  ["HOW", (smget as any)?.six_question_loop?.HOW || "STANDBY"],
+                  ["AUTHORITY", "USER"],
+                ]}
+              />
+            </div>
+          </details>
+          {mode === "idle" && (
+            <div className="mt-2 max-w-[40rem] rounded border border-red-500/30 bg-black/80 p-3 text-sm">
+              <h1 className="font-mono text-red-300">VR Operator HUD</h1>
+              <p className="mt-1 text-red-100/80">This browser view mirrors the camera and its observations. Use Settings to select the native VR renderer.</p>
+            </div>
+          )}
+        </main>
+
+        {/* Controls */}
+        <footer className="sarah-vision-controls rounded border border-red-500/30 bg-black/80 px-2 py-2 backdrop-blur-sm" aria-label="Camera controls">
+          <div className="flex items-center gap-2">
+            <Shield className="h-4 w-4 text-red-500" />
+            <Label className="font-mono text-[10px] uppercase tracking-[0.16em] text-red-200 sm:text-xs sm:tracking-[0.22em]">
+              OBSERVE_ONLY / MOVEMENT LOCKED / HUD CANNOT AUTHORIZE ACTIONS
+            </Label>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {mode === "running" || mode === "starting" ? (
+              <Button variant="outline" size="sm" onClick={stopCamera} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
+                <Pause className="mr-2 h-4 w-4" /> {mode === "starting" ? "Cancel Camera" : "Stop Camera"}
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" onClick={startCamera} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
+                <Camera className="mr-2 h-4 w-4" /> Start Camera
+              </Button>
+            )}
+            <Button variant="outline" size="sm" onClick={() => setAnalyzeEnabled((v) => !v)} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
+              {analyzeEnabled ? <Pause className="mr-2 h-4 w-4" /> : <Play className="mr-2 h-4 w-4" />}
+              {analyzeEnabled ? "Pause Analysis" : "Resume Analysis"}
+            </Button>
+            <Button variant="outline" size="sm" disabled={mode !== "running" || !analyzeEnabled} onClick={() => void analyzeFrame()} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
+              <Video className="mr-2 h-4 w-4" /> Analyze Now
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => void goFullscreen()} className="border-red-500/40 bg-black/40 text-red-100 hover:bg-red-950/40">
+              <Maximize2 className="mr-2 h-4 w-4" /> Fullscreen
+            </Button>
+          </div>
+          {error && (
+            <div role="alert" className="mt-2 flex items-start gap-2 rounded border border-yellow-500/50 bg-black/80 p-2 text-sm text-yellow-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
+            </div>
+          )}
+        </footer>
+      </div>
     </div>
   );
 }

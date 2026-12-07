@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ExternalLink,
   Heart,
@@ -33,6 +33,7 @@ import { config } from "@/lib/config";
 import { api } from "@/lib/api";
 import { useSarahStore } from "@/stores/useSarahStore";
 import { useWindowStore } from "@/stores/useWindowStore";
+import { featurePresentation } from "@/lib/featurePresentation";
 import { AiOSShellCenter } from "@/components/shell/AiOSShellCenter";
 import { AudioMixerPanel } from "@/components/panels/audio-mixer/AudioMixerPanel";
 import { SystemClockPanel } from "@/components/panels/system-clock/SystemClockPanel";
@@ -42,6 +43,8 @@ interface SystemStatus {
   web: boolean;
   api: boolean;
   network: boolean;
+  cpuPercent: number | null;
+  memoryPercent: number | null;
 }
 
 const MODE_LABELS: Record<string, { label: string; icon: typeof Zap }> = {
@@ -116,10 +119,12 @@ export function StatusBar() {
     useWindowStore();
 
   const [status, setStatus] = useState<SystemStatus>({
-    local: true,
-    web: true,
+    local: false,
+    web: typeof navigator !== "undefined" ? navigator.onLine : false,
     api: false,
-    network: true,
+    network: typeof navigator !== "undefined" ? navigator.onLine : false,
+    cpuPercent: null,
+    memoryPercent: null,
   });
 
   const [now, setNow] = useState<Date>(() => new Date());
@@ -223,23 +228,40 @@ export function StatusBar() {
   }, [settings]);
 
   useEffect(() => {
+    let mounted = true;
     const checkHealth = async () => {
-      try {
-        const response = await api.proxy.call("/api/health");
-        setStatus((prev) => ({
-          ...prev,
-          api: response && !(response as any).fallback,
-        }));
-      } catch {
-        setStatus((prev) => ({ ...prev, api: false }));
-      }
+      const network = navigator.onLine;
+      const [health, metrics] = await Promise.allSettled([
+        api.proxy.call("/api/health", { method: "GET", timeoutMs: 7000 }),
+        api.proxy.call("/api/system/operational-snapshot", { method: "GET", timeoutMs: 7000 }),
+      ]);
+      if (!mounted) return;
+      const h = health.status === "fulfilled" ? health.value as any : null;
+      const m = metrics.status === "fulfilled" ? metrics.value as any : null;
+      const snapshot = m?.ok === true ? m.snapshot : null;
+      setStatus({
+        api: Boolean(h?.ok === true && !h?.fallback),
+        local: Boolean(snapshot),
+        network,
+        web: network,
+        cpuPercent: typeof snapshot?.cpu_percent === "number" ? snapshot.cpu_percent : null,
+        memoryPercent: typeof snapshot?.memory_percent === "number" ? snapshot.memory_percent : null,
+      });
     };
-
-    checkHealth();
-    const interval = setInterval(checkHealth, 30000);
-    return () => clearInterval(interval);
+    const onlineChange = () => void checkHealth();
+    window.addEventListener("online", onlineChange);
+    window.addEventListener("offline", onlineChange);
+    void checkHealth();
+    const interval = window.setInterval(() => void checkHealth(), 30000);
+    return () => {
+      mounted = false;
+      window.clearInterval(interval);
+      window.removeEventListener("online", onlineChange);
+      window.removeEventListener("offline", onlineChange);
+    };
   }, []);
 
+  const backendLocalLock = (window as any).SARAH_LOCAL_ONLY === true || (window as any).SARAH_UI_BOOT?.localOnly === true;
   const currentModeId = (settings.mode || "any") as keyof typeof MODE_LABELS;
   const currentMode = MODE_LABELS[currentModeId] || MODE_LABELS.any;
   const ModeIcon = currentMode.icon;
@@ -399,8 +421,8 @@ export function StatusBar() {
           isFocused && "bg-primary/30",
           "focus:outline-none focus:ring-1 focus:ring-primary/40",
         )}
-        aria-label={entry.label}
-        title={`${entry.label} - drag to reorder on command rail`}
+        aria-label={featurePresentation(id, entry.label, settings.uiMode)}
+        title={`${featurePresentation(id, entry.label, settings.uiMode)} - drag to reorder on command rail`}
       >
         <entry.Icon
           className={cn(
@@ -425,16 +447,17 @@ export function StatusBar() {
   };
 
   const overall = useMemo(() => {
-    if (status.api) return { label: "Ready", tone: "ok" as const };
-    return { label: "Connecting", tone: "warn" as const };
+    if (status.api) return { label: "Bridge Ready", tone: "ok" as const };
+    return { label: "Bridge Unavailable", tone: "warn" as const };
   }, [status.api]);
 
   const statusTitle = useMemo(() => {
     return [
-      `Local: ${status.local ? "online" : "offline"}`,
-      `Web: ${status.web ? "online" : "offline"}`,
-      `API: ${status.api ? "online" : "offline"}`,
-      `Network: ${status.network ? "online" : "offline"}`,
+      `Host metrics: ${status.local ? "local CORE verified" : "unavailable / remote"}`,
+      `Browser network: ${status.network ? "online" : "offline"}`,
+      `API Bridge health: ${status.api ? "healthy" : "unavailable"}`,
+      `CPU: ${status.cpuPercent === null ? "unknown" : `${status.cpuPercent}%`}`,
+      `Memory: ${status.memoryPercent === null ? "unknown" : `${status.memoryPercent}%`}`,
     ].join("  |  ");
   }, [status]);
 
@@ -462,13 +485,13 @@ export function StatusBar() {
             "bg-secondary/40 hover:bg-secondary/60 transition-colors",
             "text-foreground/80 hover:text-foreground",
           )}
-          title={`Switch execution lane to ${MODE_LABELS[nextModeId].label}`}
+          title={`Requested lane: ${currentMode.label}. ${backendLocalLock ? "Backend started in local-only mode; external research remains blocked. " : ""}Switch request lane to ${MODE_LABELS[nextModeId].label}`}
           aria-label="Toggle execution lane"
         >
           <span className="text-sm text-muted-foreground">LANE:</span>
           <ModeIcon className="h-3.5 w-3.5 text-primary" />
           <span className="text-sm font-medium text-foreground">
-            {currentMode.label}
+            {currentMode.label}{backendLocalLock && currentModeId !== "local" ? " (offline lock)" : ""}
           </span>
         </button>
 
@@ -614,6 +637,11 @@ export function StatusBar() {
           <span className="text-sm text-muted-foreground whitespace-nowrap">
             {overall.label}
           </span>
+          {status.local && (
+            <span className="hidden text-xs tabular-nums text-muted-foreground xl:inline" aria-label="Host resource usage">
+              CPU {status.cpuPercent === null ? "—" : `${status.cpuPercent}%`} · RAM {status.memoryPercent === null ? "—" : `${status.memoryPercent}%`}
+            </span>
+          )}
         </div>
       </div>
     </div>

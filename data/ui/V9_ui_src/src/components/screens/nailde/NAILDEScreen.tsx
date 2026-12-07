@@ -44,7 +44,8 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import { apiFetch } from "@/lib/config";
+import { useNavigationStore } from "@/stores/useNavigationStore";
+import { apiFetch, getApiBase } from "@/lib/config";
 import { cn } from "@/lib/utils";
 
 interface FloatingWindowState {
@@ -100,9 +101,9 @@ type ToolboxItem = {
 
 const TOOLBOX_MIME = "application/x-nailde-toolbox-item";
 
-const DEFAULT_TOP_PROMPT = "Build a Pacman style game";
+const DEFAULT_TOP_PROMPT = "";
 const DEFAULT_DETAILS_PROMPT =
-  "Use keyboard and a game controller if one is found. Build in the sandbox, validate it, and prepare it for Addons after the user approves.";
+  "";
 
 const ACTIVITY_TO_WINDOW: Record<string, string> = {
   explorer: "explorer",
@@ -122,6 +123,7 @@ const ACTIVITY_TO_WINDOW: Record<string, string> = {
   problems: "problems",
   settings: "settings",
   github: "github",
+  development_tools: "development_tools",
   holoforge: "holoforge",
   governance: "governance",
 };
@@ -175,7 +177,7 @@ const DEFAULT_WINDOWS: WindowsMap = {
   search: { id: "search", title: "Workspace Search", x: 188, y: 174, w: 450, h: 300, z: 14, open: false, minimized: false, maximized: false, dock: "float" },
   diff: { id: "diff", title: "Diff Viewer", x: 740, y: 184, w: 600, h: 330, z: 15, open: false, minimized: false, maximized: false, dock: "float" },
   graph: { id: "graph", title: "Flow Graph", x: 500, y: 520, w: 560, h: 360, z: 16, open: false, minimized: false, maximized: false, dock: "float" },
-  blockforge: { id: "blockforge", title: "BlockForge", x: 540, y: 550, w: 560, h: 360, z: 17, open: false, minimized: false, maximized: false, dock: "float" },
+  blockforge: { id: "blockforge", title: "SMAGENT Forge / BlockForge", x: 325, y: 110, w: 970, h: 790, z: 17, open: false, minimized: false, maximized: false, dock: "float" },
   form_designer: { id: "form_designer", title: "Form Designer", x: 580, y: 580, w: 560, h: 360, z: 18, open: false, minimized: false, maximized: false, dock: "float" },
   model_bay: { id: "model_bay", title: "Model Bay", x: 760, y: 230, w: 480, h: 300, z: 19, open: false, minimized: false, maximized: false, dock: "float" },
   governance: { id: "governance", title: "Governance Gates", x: 260, y: 230, w: 520, h: 340, z: 20, open: false, minimized: false, maximized: false, dock: "float" },
@@ -187,6 +189,7 @@ const DEFAULT_WINDOWS: WindowsMap = {
   filesystem: { id: "filesystem", title: "Filesystem Map", x: 70, y: 220, w: 500, h: 420, z: 26, open: false, minimized: false, maximized: false, dock: "float" },
   problems: { id: "problems", title: "Problems / Bugs / Tasks", x: 560, y: 925, w: 640, h: 300, z: 27, open: false, minimized: false, maximized: false, dock: "float" },
   settings: { id: "settings", title: "NAILDE Settings", x: 1220, y: 190, w: 540, h: 420, z: 28, open: false, minimized: false, maximized: false, dock: "float" },
+  development_tools: { id: "development_tools", title: "Development Tools", x: 292, y: 88, w: 720, h: 670, z: 30, open: false, minimized: false, maximized: false, dock: "float" },
   github: { id: "github", title: "GitHub Sandbox Bridge", x: 1220, y: 640, w: 540, h: 360, z: 29, open: false, minimized: false, maximized: false, dock: "float" },
 };
 
@@ -381,6 +384,363 @@ function WindowFrame({
   );
 }
 
+// Agent Forge V1 — visual composition over existing governed NAILDE/Terminal contracts.
+// UI shapes and animations never imply a passport was issued or an agent launched.
+type ForgeKind = "agent" | "harness" | "mission" | "research" | "governance" | "capsule" | "return" | "compare" | "output" | "memory" | "sensor";
+type ForgeNode = { id: string; kind: ForgeKind; label: string; x: number; y: number };
+type ForgeEdge = { source: string; target: string };
+const FORGE_STEPS: { kind: ForgeKind; label: string; x: number; y: number }[] = [
+  { kind: "agent", label: "SMAGENT", x: 78, y: 94 },
+  { kind: "harness", label: "Harness", x: 250, y: 94 },
+  { kind: "mission", label: "Mission", x: 422, y: 94 },
+  { kind: "research", label: "Research", x: 594, y: 94 },
+  { kind: "governance", label: "Governance", x: 768, y: 94 },
+  { kind: "capsule", label: "SEALED SPHERE", x: 768, y: 290 },
+  { kind: "return", label: "Return", x: 594, y: 290 },
+  { kind: "compare", label: "Compare", x: 422, y: 290 },
+  { kind: "output", label: "Output", x: 250, y: 290 },
+];
+const forgeInitialNodes = (): ForgeNode[] => FORGE_STEPS.map((n) => ({ ...n, id: n.kind }));
+const forgeInitialEdges = (): ForgeEdge[] => FORGE_STEPS.slice(1).map((n, i) => ({ source: FORGE_STEPS[i].kind, target: n.kind }));
+const FORGE_FILL: Record<ForgeKind, string> = {
+  agent: "#16c7df", harness: "#537cea", mission: "#f5ab40", research: "#a57afa",
+  governance: "#27c98c", capsule: "#19d2e7", return: "#f4bd58", compare: "#b484ef",
+  output: "#4ade80", memory: "#38bdf8", sensor: "#f472b6",
+};
+function ForgeGlyph({ kind }: { kind: ForgeKind }) {
+  const fill = FORGE_FILL[kind];
+  const poly: Partial<Record<ForgeKind, string>> = {
+    agent: "50,4 62,34 96,35 69,55 79,91 50,70 21,91 31,55 4,35 38,34",
+    mission: "50,10 94,88 6,88", research: "26,8 74,8 96,50 74,92 26,92 4,50",
+    governance: "50,4 96,50 50,96 4,50", return: "50,4 96,40 78,93 22,93 4,40",
+    compare: "34,5 66,5 95,34 95,66 66,95 34,95 5,66 5,34",
+    sensor: "28,8 96,8 72,92 4,92",
+  };
+  return <svg viewBox="0 0 100 100" className={kind === "capsule" ? "h-24 w-24" : "h-16 w-16"} aria-hidden="true">
+    {kind === "capsule" ? <><circle cx="50" cy="50" r="45" fill={fill} fillOpacity=".12" stroke={fill} strokeWidth="3"/><ellipse cx="50" cy="50" rx="22" ry="45" fill="none" stroke={fill} strokeOpacity=".55"/><path d="M5 50h90" stroke={fill} strokeOpacity=".65"/></> :
+      poly[kind] ? <polygon points={poly[kind]} fill={fill} fillOpacity=".16" stroke={fill} strokeWidth="3"/> :
+      kind === "harness" ? <rect x="8" y="8" width="84" height="84" rx="7" fill={fill} fillOpacity=".15" stroke={fill} strokeWidth="3"/> :
+      <circle cx="50" cy="50" r="43" fill={fill} fillOpacity=".16" stroke={fill} strokeWidth="3"/>}
+    {kind === "agent" ? <><circle cx="50" cy="51" r="9" fill={fill}/><path d="M75 74l7 3v7l-7 5-7-5v-7z" stroke="#fff" fill="#0e2538" strokeWidth="2"/></> : null}
+    {kind === "governance" ? <path d="M33 51l12 12 24-28" fill="none" stroke={fill} strokeWidth="5"/> : null}
+  </svg>;
+}
+
+function AgentForgePanel({ workspaceId, defaultObjective, createWorkspace, onLog }: {
+  workspaceId: string; defaultObjective: string; createWorkspace: () => void; onLog: (level: string, text: string) => void;
+}) {
+  const [nodes, setNodes] = useState<ForgeNode[]>(forgeInitialNodes);
+  const [edges, setEdges] = useState<ForgeEdge[]>(forgeInitialEdges);
+  const [objective, setObjective] = useState(defaultObjective);
+  const [destination, setDestination] = useState("local");
+  const [selected, setSelected] = useState("");
+  const [connecting, setConnecting] = useState("");
+  const [sealed, setSealed] = useState<any>(null);
+  const [inspected, setInspected] = useState<any>(null);
+  const [working, setWorking] = useState(false);
+  const [message, setMessage] = useState("Compose blocks, then seal the sandbox mission capsule.");
+  const [terminalTask, setTerminalTask] = useState("");
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const approvedGraphHash = useRef("");
+  const previousObjective = useRef(defaultObjective);
+  useEffect(() => {
+    if (defaultObjective.trim() && defaultObjective !== previousObjective.current) {
+      setObjective(defaultObjective.trim());
+      setSealed(null); setInspected(null); setTerminalTask(""); approvedGraphHash.current = "";
+    }
+    previousObjective.current = defaultObjective;
+  }, [defaultObjective]);
+  const touch = useCallback(() => {
+    setSealed(null); setInspected(null); setTerminalTask(""); approvedGraphHash.current = "";
+  }, []);
+  const addBlock = (kind: ForgeKind) => {
+    const count = nodes.filter((n) => n.kind === kind).length;
+    if (nodes.length >= 32) return;
+    const id = `${kind}_${Date.now().toString(36)}`;
+    setNodes((prev) => [...prev, { id, kind, label: `${kind.toUpperCase()}${count ? ` ${count + 1}` : ""}`, x: 140 + (prev.length % 6) * 110, y: 175 }]);
+    setSelected(id); touch();
+  };
+  const selectBlock = (id: string) => {
+    if (connecting && connecting !== id) {
+      if (!edges.some((e) => e.source === connecting && e.target === id)) {
+        setEdges((prev) => [...prev, { source: connecting, target: id }]); touch();
+      }
+      setConnecting("");
+    }
+    setSelected(id);
+  };
+  const moveNode = (event: React.DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const id = event.dataTransfer.getData("application/x-sarah-forge-node");
+    const bounds = canvasRef.current?.getBoundingClientRect();
+    if (!id || !bounds) return;
+    const x = Math.round(Math.max(65, Math.min(815, (event.clientX - bounds.left) * (920 / bounds.width))));
+    const y = Math.round(Math.max(75, Math.min(310, (event.clientY - bounds.top) * (400 / bounds.height))));
+    setNodes((prev) => prev.map((n) => n.id === id ? { ...n, x, y } : n));
+  };
+  const runCommand = async (command: "forge.seal" | "forge.status" | "forge.evaluate", params: Record<string, unknown> = {}) => {
+    const result: any = await api.nailde.command({ command, workspace_id: workspaceId,
+      args: { workspace_id: workspaceId, objective, destination,
+        graph: { nodes: nodes.map(({ id, kind, label, x, y }) => ({ id, kind, label, x, y })), edges }, ...params } });
+    if (!result?.ok) throw new Error(String(result?.reason || result?.error || "forge_command_blocked"));
+    return result;
+  };
+  const seal = async () => {
+    if (!workspaceId) { setMessage("Create a NAILDE sandbox workspace before sealing."); return; }
+    setWorking(true);
+    try {
+      const result = await runCommand("forge.seal");
+      setSealed(result.capsule); setInspected(result.capsule?.inspection);
+      approvedGraphHash.current = String(result.capsule?.hash || "");
+      setMessage("Sealed in NAILDE sandbox. Passport issuance and external launch have NOT occurred.");
+      onLog("info", "Agent Forge graph sealed with Ledger receipt; launch not authorized.");
+    } catch (err) { setMessage(String(err)); onLog("error", `Agent Forge seal blocked: ${String(err)}`); }
+    finally { setWorking(false); }
+  };
+  const evaluate = async (count: number) => {
+    if (!sealed || !workspaceId) return;
+    setWorking(true);
+    try {
+      let next: any = null;
+      const remaining = Math.min(count, 10 - (Array.isArray(sealed.trials) ? sealed.trials.length : 0));
+      for (let index = 0; index < remaining; index++) {
+        const variant = trialRows.length + index + 1;
+        // Explicitly differentiated bounded policy candidates, not invented test results.
+        const candidate = { source_budget: variant, review_depth: Math.min(5, Math.ceil(variant / 2)), local_fallback: true };
+        next = await runCommand("forge.evaluate", { candidate });
+        setSealed(next.capsule); setInspected(next.trial?.inspection);
+        setMessage(`Structural evaluation ${next.capsule.trials.length}/10 recorded. No live agent execution.`);
+      }
+      if (!next && remaining === 0) setMessage("Trial cap reached (10). Seal a revised graph in a new evaluation series.");
+      else onLog("info", `${remaining} bounded Agent Forge structural evaluation(s) recorded.`);
+    } catch (err) { setMessage(String(err)); onLog("error", `Forge evaluation error: ${String(err)}`); }
+    finally { setWorking(false); }
+  };
+  const loadCapsule = async () => {
+    if (!workspaceId) { setMessage("Create or select a NAILDE workspace first."); return; }
+    setWorking(true);
+    try {
+      const result = await runCommand("forge.status");
+      const capsule = result.capsule;
+      const graph = capsule?.graph;
+      if (!graph || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) throw new Error("Saved graph missing");
+      setNodes(graph.nodes.map((n: ForgeNode) => ({...n, x: Number(n.x ?? 400), y: Number(n.y ?? 180)})));
+      setEdges(graph.edges); setObjective(String(graph.objective || ""));
+      setDestination(String(graph.destination || "local"));
+      setSealed(capsule); setInspected(capsule.inspection);
+      approvedGraphHash.current = String(capsule.hash || "");
+      setMessage("Saved mission capsule loaded from the NAILDE sandbox. No launch occurred.");
+    } catch (err) { setMessage(`No valid saved capsule: ${String(err)}`); }
+    finally { setWorking(false); }
+  };
+
+  const prepareTerminal = async () => {
+    if (!sealed || !workspaceId || !approvedGraphHash.current) return;
+    setWorking(true);
+    try {
+      const mission: any = await api.nailde.agentMission({ workspace_id: workspaceId, goal: objective,
+        mission_type: "agent_forge_review", target_files: ["sandbox/forge/mission.json"] });
+      if (!mission?.ok) throw new Error(String(mission?.reason || "NAILDE mission proposal failed"));
+      const reply: any = await api.terminal.agent({ task: `/agent inspect ${objective}`,
+        source: "nailde_agent_forge", workspace_id: workspaceId, graph_hash: approvedGraphHash.current,
+        passport_required: true, compare_required: true, session_id: `forge_${workspaceId}` });
+      setTerminalTask(String(reply?.task_spine?.task_id || reply?.task_id || ""));
+      setMessage(reply?.blocked ? `Terminal Bay blocked: ${String(reply.reason || "governance")}` :
+        "Mission proposed to Terminal Bay for inspection. No passport issued or external agent launched.");
+      onLog(reply?.blocked ? "warn" : "info", "Agent Forge handed a non-executing proposal to Terminal Bay.");
+    } catch (err) { setMessage(`Terminal handoff failed: ${String(err)}`); onLog("error", `Forge Terminal handoff failed: ${String(err)}`); }
+    finally { setWorking(false); }
+  };
+  const trialRows = Array.isArray(sealed?.trials) ? sealed.trials : [];
+  const sendToChat = () => {
+    const draft = ["Review this governed SMAgent Forge mission proposal. No agent launched.",
+      `Objective: ${objective}`, `Destination: ${destination}`,
+      `Capsule: ${sealed?.hash || "not sealed"}`,
+      `Structural evaluations: ${trialRows.length}/10`,
+      `Average structural score: ${sealed?.average_structural_score_percent ?? "unknown"}%`,
+      `Preferred trial: ${sealed?.preferred_trial ?? "none qualified"}`,
+      "These are static contract results, NOT measured field success rates. Advise on next verification steps."].join("\n");
+    try { window.sessionStorage.setItem("sarah:chat-pending-draft", draft); } catch { /* optional */ }
+    window.dispatchEvent(new CustomEvent("sarah:chat-draft", { detail: { draft } }));
+    useNavigationStore.getState().setCurrentScreen("chat");
+    setMessage("Forge report staged as a Chat draft. Operator must review and send it.");
+  };
+  const best = trialRows.length ? Math.max(...trialRows.map((t: any) => Number(t.inspection?.structural_score_percent || 0))) : null;
+  const selectedNode = nodes.find((n) => n.id === selected);
+  return <div className="flex h-full min-h-0 flex-col gap-2 text-xs">
+    <style>{`@keyframes sarahForgeFlow {to{stroke-dashoffset:-24}} .sarah-forge-flow{animation:sarahForgeFlow 1.5s linear infinite} @media(prefers-reduced-motion:reduce){.sarah-forge-flow{animation:none}}`}</style>
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-cyan-500/30 bg-cyan-950/20 p-2">
+      <span className="font-semibold tracking-wide text-cyan-200">SMAGENT FORGE</span>
+      <span className="text-slate-400">NAILDE × TERMINAL × CHAT</span>
+      <span className="ml-auto text-[10px] text-amber-200">SANDBOX / NO AUTO-LAUNCH</span>
+    </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <Input aria-label="Forge objective" value={objective} onChange={(e) => {setObjective(e.target.value); touch();}} className="h-8 min-w-[230px] flex-1" placeholder="Mission objective" />
+      <select aria-label="Forge destination" value={destination} onChange={(e) => {setDestination(e.target.value); touch();}} className="h-8 rounded border border-slate-600 bg-slate-900 px-2">
+        <option value="local">Local evidence</option><option value="approved_web_proposal">Web access proposal</option>
+      </select>
+      {!workspaceId ? <MiniButton onClick={createWorkspace}>Create Workspace</MiniButton> : <span className="truncate text-[10px] text-slate-400">{workspaceId}</span>}
+    </div>
+    <div className="flex flex-wrap gap-1">
+      {(["memory", "sensor"] as ForgeKind[]).map((kind) =>
+        <button key={kind} className="rounded border border-slate-600 bg-slate-800 px-2 py-1 hover:border-cyan-400" onClick={() => addBlock(kind)}>+ {kind}</button>)}
+      <button className="rounded border border-slate-600 px-2 py-1 disabled:opacity-40" disabled={!selected} onClick={() => setConnecting(selected)}>Connect from selected</button>
+      <button className="rounded border border-slate-600 px-2 py-1 disabled:opacity-40" disabled={!selectedNode || FORGE_STEPS.some((n) => n.kind === selectedNode.kind && n.kind !== "memory" && n.kind !== "sensor")} onClick={() => {
+        setNodes((prev) => prev.filter((n) => n.id !== selected)); setEdges((prev) => prev.filter((e) => e.source !== selected && e.target !== selected)); setSelected(""); touch();
+      }}>Remove optional</button>
+      {connecting ? <span className="text-cyan-300">Select destination block for {connecting}</span> : null}
+    </div>
+    <div ref={canvasRef} className="relative min-h-[340px] flex-1 overflow-hidden rounded-lg border border-slate-700 bg-[#050c17]" onDragOver={(e) => e.preventDefault()} onDrop={moveNode}>
+      <div className="pointer-events-none absolute inset-0 opacity-30" style={{backgroundImage:"radial-gradient(#28647d 1px, transparent 1px)",backgroundSize:"20px 20px"}}/>
+      <svg viewBox="0 0 920 400" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full" aria-label="Forge block connections">
+        <defs><marker id="forgeArrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6" fill="none" stroke="#38bdf8" strokeWidth="1.3"/></marker></defs>
+        {edges.map((edge) => {
+          const a = nodes.find((n) => n.id === edge.source), b = nodes.find((n) => n.id === edge.target);
+          if (!a || !b) return null;
+          return <line key={`${edge.source}-${edge.target}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#38bdf8" strokeOpacity=".8" strokeWidth="2" strokeDasharray="7 6" markerEnd="url(#forgeArrow)" className={working ? "sarah-forge-flow" : undefined}/>;
+        })}
+      </svg>
+      {nodes.map((node) => <button draggable onDragStart={(e) => e.dataTransfer.setData("application/x-sarah-forge-node", node.id)}
+        onClick={() => selectBlock(node.id)} key={node.id} title={`Drag to reposition · ${node.kind}`}
+        className={cn("absolute flex w-[112px] -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1 rounded-lg border px-1 py-1 backdrop-blur-sm transition-shadow", selected === node.id ? "border-cyan-300 bg-slate-800/80 shadow-[0_0_20px_#0e7490]" : "border-transparent bg-slate-900/40 hover:border-cyan-500/60")}
+        style={{left:`${100*node.x/920}%`,top:`${100*node.y/400}%`}}>
+        <ForgeGlyph kind={node.kind}/><span className="max-w-full truncate font-semibold tracking-wide text-slate-100">{node.label}</span>
+        {node.kind === "agent" ? <span className="text-[9px] text-amber-300">passport: pending</span> : null}
+      </button>)}
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={working || !workspaceId} onClick={loadCapsule}>Load Capsule</Button>
+      <Button size="sm" disabled={working || !workspaceId || !objective.trim()} onClick={seal}><ShieldCheck className="mr-1 h-4 w-4"/>Seal Sphere</Button>
+      <Button size="sm" variant="outline" disabled={working || !sealed || trialRows.length >= 10} onClick={() => void evaluate(1)}>Evaluate 1</Button>
+      <Button size="sm" variant="outline" disabled={working || !sealed || trialRows.length >= 10} onClick={() => void evaluate(10)}>{working ? "Evaluating..." : "Evaluate up to 10"}</Button>
+      <Button size="sm" variant="outline" disabled={working || !sealed} onClick={prepareTerminal}><Terminal className="mr-1 h-4 w-4"/>Terminal Proposal</Button>
+      <Button size="sm" variant="outline" disabled={working || !sealed} onClick={sendToChat}><Bot className="mr-1 h-4 w-4"/>Review in Chat</Button>
+    </div>
+    <div className="grid grid-cols-3 gap-2 rounded-md border border-slate-700 p-2 text-center">
+      <div><div className="text-slate-400">Capsule</div><div className="font-semibold">{sealed ? "SEALED" : "DRAFT"}</div></div>
+      <div><div className="text-slate-400">Structural trials</div><div className="font-semibold">{trialRows.length}/10</div></div>
+      <div><div className="text-slate-400">Best qualified score</div><div className="font-semibold">{sealed?.preferred_trial ? `${best}% · #${sealed.preferred_trial}` : "not qualified"}</div></div>
+    </div>
+    {trialRows.length > 0 ? <div className="flex flex-wrap items-center gap-1" aria-label="Trial results">{trialRows.map((t: any) => <span key={t.index} title={`Sources ${t.candidate?.source_budget ?? "?"}, review depth ${t.candidate?.review_depth ?? "?"}`} className={cn("rounded px-2 py-1", t.inspection?.qualified ? "bg-emerald-950/50 text-emerald-200" : "bg-amber-950/50 text-amber-200")}>#{t.index} {t.inspection?.structural_score_percent}%</span>)}</div> : null}
+    <div role="status" className="rounded border border-slate-700 bg-slate-900/70 p-2 text-slate-300">{message}{terminalTask ? ` · Terminal task: ${terminalTask}` : ""}</div>
+    <div className="text-[10px] text-slate-400">Percentages measure deterministic structural checks, not empirical mission success. Each trial changes bounded evaluation parameters but does not perform real-world execution. No external execution or successful return validation is claimed.</div>
+  </div>;
+}
+
+const BRIDGE_TOOL_NAMES: Record<string, string> = { nailde: "NAILDE native", vscode: "VS Code", visual_studio: "Visual Studio / Build Tools", powershell: "PowerShell", git: "Git", python: "Python", node: "Node.js", dotnet: ".NET SDK" };
+function DevelopmentToolsPanel({ workspaceId, onLog }: { workspaceId: string; onLog: (level: string, text: string) => void }) {
+  const [catalog, setCatalog] = useState<any>(null);
+  const [items, setItems] = useState<any[]>([]);
+  const [token, setToken] = useState("");
+  const [target, setTarget] = useState("vscode");
+  const [objective, setObjective] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("Discover tools on demand. No external process starts automatically.");
+  const call = async (command: string, args: Record<string, unknown> = {}) => {
+    const base = new URL(getApiBase(), window.location.origin);
+    const allowed = (u: URL) => ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname) && ["http:", "https:"].includes(u.protocol) && !u.username && !u.password;
+    if (!allowed(base) || !allowed(new URL(window.location.origin)) || base.pathname !== "/" || base.search || base.hash) throw new Error("Development exchange is available only from a local NAILDE UI and API.");
+    if (command !== "bridge.tools" && (token.length < 32 || token.length > 512 || /[^\x21-\x7e]/.test(token))) throw new Error("Enter the local bridge token first.");
+    const result = await apiFetch<any>("/api/nailde/command", {method: "POST", redirect: "error", headers: command === "bridge.tools" ? {} : {"X-Sarah-NAILDE-Token": token}, body: JSON.stringify({command, args})});
+    if (result?.ok !== true || result?.execution_authority !== false || result?.schema !== "SarahMemory.nailde.development_bridge.v1") throw new Error(String(result?.error || "Bridge response not verified"));
+    return result;
+  };
+  const run = async (command: string, args: Record<string, unknown> = {}) => {
+    setBusy(true);
+    try {
+      const result = await call(command, args);
+      if (command === "bridge.tools") setCatalog(result);
+      else if (command === "bridge.list") setItems(Array.isArray(result.items) ? result.items : []);
+      else {
+        setItems(prev => [...prev.filter(i => i.id !== result.item.id), result.item]);
+        setObjective(""); setEvidence("");
+        onLog("info", `Development bridge: ${result.item.status} · ${result.item.receipt_id}`);
+      }
+      setMessage(command === "bridge.tools" ? "Discovery complete; adapter availability is not execution proof." : "Exchange complete. Evidence is unverified; no execution authority.");
+    } catch (err) { setMessage(String(err)); }
+    finally { setBusy(false); }
+  };
+  const pending = items.find(i => i.id === selected && i.status === "proposal_only");
+  return <div className="flex h-full min-h-0 flex-col gap-3 overflow-auto p-1 text-sm">
+    <div className="flex flex-wrap items-center gap-2"><Button disabled={busy} size="sm" onClick={() => void run("bridge.tools")}>Discover tools</Button><span className="text-xs text-muted-foreground">Optional IDEs · API host only</span></div>
+    {catalog && <div className="grid gap-2 sm:grid-cols-2">{(catalog.tools || []).map((tool: any) => <div key={tool.id} className="rounded border border-border p-2"><div className="font-medium">{BRIDGE_TOOL_NAMES[tool.id] || tool.id}</div><div className="text-xs text-muted-foreground">{tool.available ? "Detected" : "Not detected"} · {tool.adapter === "native" ? "Built in" : tool.adapter === "proposal_bridge" ? "Optional bridge" : "Discovery only"}</div></div>)}</div>}
+    <div className="space-y-2 rounded border border-border p-3">
+      <div className="font-semibold">Local development exchange</div>
+      <p className="text-xs text-muted-foreground">Authenticated, temporary proposal mailbox. No source upload, auto-launch, remote control or shell execution. Use the same token in your external adapter; never paste secrets into objectives or evidence.</p>
+      <label className="block text-xs">Bridge token<Input type="password" autoComplete="off" maxLength={512} value={token} onChange={e => {setToken(e.target.value); setItems([]); setSelected("");}} placeholder="Local bridge token (not saved)" /></label>
+      <label className="block text-xs">Destination<select className="block w-full rounded border border-border bg-background p-2" value={target} onChange={e => setTarget(e.target.value)}>{["vscode", "visual_studio", "powershell"].map(id => <option key={id} value={id}>{BRIDGE_TOOL_NAMES[id]}</option>)}</select></label>
+      <Textarea aria-label="Handoff objective" maxLength={1200} value={objective} onChange={e => setObjective(e.target.value)} placeholder="Describe a proposed review or task. Do not include credentials." />
+      <div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy || !objective.trim() || token.length < 32} onClick={() => void run("bridge.submit", {source:"nailde", target, objective, workspace_id:workspaceId})}>Queue proposal</Button><Button size="sm" variant="outline" disabled={busy || token.length < 32} onClick={() => void run("bridge.list")}>Refresh exchange</Button></div>
+    </div>
+    <div className="space-y-2">{items.map(i => <button key={i.id} onClick={() => {setSelected(i.id);setEvidence("");}} className={cn("block w-full rounded border border-border p-2 text-left", selected === i.id && "border-primary")}><div className="font-medium">{BRIDGE_TOOL_NAMES[i.source]} → {BRIDGE_TOOL_NAMES[i.target]} · {i.status}</div><div className="whitespace-pre-wrap break-words text-xs">{i.objective}</div>{i.evidence && <div className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">Unverified return: {i.evidence}</div>}<div className="text-[10px] text-muted-foreground">{i.receipt_id}</div></button>)}</div>
+    {pending && <div className="space-y-2">{pending.target === "nailde" && <><Textarea maxLength={4000} value={evidence} onChange={e => setEvidence(e.target.value)} placeholder="Operator-reviewed evidence (not execution approval)"/><Button size="sm" disabled={busy || !evidence.trim()} onClick={() => void run("bridge.return", {source:"nailde", id:pending.id, evidence})}>Return evidence</Button></>} <Button size="sm" variant="outline" disabled={busy} onClick={() => void run("bridge.dismiss", {source:"nailde", id:pending.id})}>Dismiss proposal</Button></div>}
+    <div role="status" className="text-xs text-muted-foreground">{message}</div>
+  </div>;
+}
+
+// Launch only the existing passported Terminal health adapter. No generic command
+// construction from objectives, bridge messages, or AI-generated content.
+function terminalHealthLaunchPayload(workspaceId: string, healthUrl: string) {
+  return { task: "/agent launch", skill_id: "api.local.health_check", backend: "local_terminal_agent",
+    allowed_sources: [healthUrl], allowed_methods: ["GET"], passport_required: true,
+    compare_required: true, auto_consume_passport: true, confirmed: true,
+    workspace_id: workspaceId, session_id: `nailde_health_${workspaceId}`, caller: "NAILDE.operator",
+    execution_authority: false };
+}
+function terminalHealthVerified(packet: any): boolean {
+  const a = packet?.adapter_execution;
+  const s = packet?.agent_status;
+  return packet?.ok === true && packet?.blocked === false && packet?.execution_authority === false &&
+    s?.agent_firewall_available === true && s?.task_verdict?.verdict === "ALLOW" &&
+    s?.launch_gate?.passport_verified === true && a?.ok === true && a?.adapter_result?.ok === true &&
+    a?.adapter_result?.adapter === "passported_local_get_v1" && a?.compare_result?.accepted === true &&
+    Array.isArray(a?.receipt_ids) && a.receipt_ids.length > 0 && s?.managed_passport_close?.ok === true;
+}
+function GovernedAgentLaunchPanel({ workspaceId, onLog, onPlan }: {
+  workspaceId: string; onLog: (level: string, text: string) => void; onPlan: () => void;
+}) {
+  const [approval, setApproval] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [message, setMessage] = useState("Choose a mission. No launch occurs automatically.");
+  const inFlight = useRef(false);
+  useEffect(() => { setApproval(false); setMessage("Choose a mission. No launch occurs automatically."); }, [workspaceId]);
+  const launch = async () => {
+    if (!approval || !workspaceId || inFlight.current) return;
+    setApproval(false); inFlight.current = true; setWorking(true);
+    try {
+      const base = new URL(getApiBase(), window.location.origin);
+      const origin = new URL(window.location.origin);
+      const local = (u: URL) => ["127.0.0.1", "[::1]"].includes(u.hostname) && !u.username && !u.password;
+      if (!local(base) || !local(origin) || base.protocol !== "http:" || !["http:", "https:"].includes(origin.protocol) || base.pathname !== "/" || base.search || base.hash) throw new Error("Launch requires a numeric loopback HTTP API and local UI.");
+      const packet = await apiFetch<any>("/api/terminal/agent", {method:"POST", redirect:"error", timeoutMs:30000,
+        allowStatuses:[400,403,409,423,500,501,503], body:JSON.stringify(terminalHealthLaunchPayload(workspaceId, `${base.origin}/api/health`))});
+      const verified = terminalHealthVerified(packet);
+      const detail = verified ? "Verified local agent result returned; Compare accepted and managed passport closed." :
+        `No verified completion. ${String(packet?.reason || packet?.error || "Review Terminal Bay evidence and passport policy.").slice(0,240)}`;
+      setMessage(detail); onLog(verified ? "info" : "warn", detail);
+      if (verified) onLog("info", `Terminal receipts: ${packet.adapter_execution.receipt_ids.map((id: unknown)=>String(id).slice(0,100)).slice(0,8).join(", ")}`);
+    } catch (err) { setMessage(`Launch outcome unverified: ${String(err).slice(0,240)}. Inspect Terminal Bay before retrying.`); }
+    finally { inFlight.current=false; setWorking(false); }
+  };
+  const openTerminal = () => {
+    const nav = useNavigationStore.getState();
+    nav.setActiveDesktopApp("terminal"); nav.setCurrentScreen("terminal");
+  };
+  return <div className="flex h-full flex-col gap-3 overflow-auto p-1 text-sm">
+    <div className="font-semibold">Agent missions</div>
+    <div className="flex flex-wrap gap-2"><MiniButton onClick={onPlan} disabled={working || !workspaceId}>Prepare coding mission</MiniButton><MiniButton onClick={openTerminal} disabled={working}>Open Terminal Bay</MiniButton></div>
+    <section className="space-y-2 rounded border border-border p-3">
+      <div className="font-medium">Launch local health agent</div>
+      <p className="text-xs text-muted-foreground">One read-only GET to the local health API. Terminal owns launch, AgentFirewall and TrustRegistry verify the passport, and Compare and Ledger verify the return. Requires existing developer mode and managed-passport policy; these settings are never changed here.</p>
+      {!approval ? <Button size="sm" onClick={()=>setApproval(true)} disabled={working || !workspaceId}>Review launch</Button> : <div className="space-y-2"><p className="text-xs">Approve one local health mission through Terminal and AgentFirewall? No shell, file writes or external network access.</p><div className="flex gap-2"><Button size="sm" onClick={()=>void launch()} disabled={working}>Approve and launch</Button><MiniButton onClick={()=>setApproval(false)}>Cancel</MiniButton></div></div>}
+    </section>
+    <div role="status" className="text-xs text-muted-foreground">{working ? "Awaiting Terminal evidence…" : message}</div>
+    <p className="text-xs text-muted-foreground">Other agent missions and manual passports remain managed in Terminal Bay. No automatic launch, no execution through the development exchange.</p>
+  </div>;
+}
+
 export default function NAILDEScreen() {
   const [status, setStatus] = useState<any>(null);
   const [sdk, setSdk] = useState<any>(null);
@@ -420,6 +780,10 @@ export default function NAILDEScreen() {
   const [postBuildPopup, setPostBuildPopup] = useState<any | null>(null);
   const [recoveryPopup, setRecoveryPopup] = useState<any | null>(null);
   const [noviceMode, setNoviceMode] = useState(true);
+  const [interfaceMode, setInterfaceMode] = useState<"beginner" | "developer" | "engineering">("beginner");
+  const [mainPanel, setMainPanel] = useState("editor");
+  const [bottomPanel, setBottomPanel] = useState("output");
+  const [showAssistant, setShowAssistant] = useState(true);
   const operationAbortRef = useRef<AbortController | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -515,6 +879,9 @@ export default function NAILDEScreen() {
 
   const focusWindow = useCallback((id: string) => {
     setActiveWindow(id);
+    if (["output", "terminal", "validation", "problems", "receipts", "run_debug"].includes(id)) setBottomPanel(id);
+    else if (id === "prompt") setShowAssistant(true);
+    else if (id !== "properties" && id !== "battle_plan") setMainPanel(id);
     setWindows((prev) => {
       const maxZ = Math.max(1, ...Object.values(prev).map((w) => w.z || 1));
       const current = prev[id] || DEFAULT_WINDOWS[id];
@@ -524,6 +891,21 @@ export default function NAILDEScreen() {
   }, []);
 
   const openWindow = useCallback((id: string) => focusWindow(id), [focusWindow]);
+
+  useEffect(() => {
+    const acceptObjective = (value: string) => {
+      const target = String(value || "").trim().slice(0, 1200);
+      if (!target) return;
+      setGoal(target); setPrompt(target); openWindow("blockforge");
+    };
+    try {
+      const pending = window.sessionStorage.getItem("sarah:forge:pending-objective");
+      if (pending) { window.sessionStorage.removeItem("sarah:forge:pending-objective"); acceptObjective(pending); }
+    } catch { /* storage may be unavailable */ }
+    const onForge = (event: Event) => acceptObjective(String((event as CustomEvent<{objective?: string}>).detail?.objective || ""));
+    window.addEventListener("sarah:forge-open", onForge);
+    return () => window.removeEventListener("sarah:forge-open", onForge);
+  }, [openWindow]);
 
   const closeWindow = useCallback((id: string) => {
     setWindows((prev) => ({ ...prev, [id]: { ...prev[id], open: false } }));
@@ -653,6 +1035,7 @@ export default function NAILDEScreen() {
     if (!wid) return;
     try {
       const packet = await api.nailde.files({ action: "list", workspace_id: wid });
+      if ((packet as any)?.ok === false) throw new Error(String((packet as any)?.error || "file_listing_failed"));
       setFiles(Array.isArray((packet as any).files) ? (packet as any).files : []);
       addLog("info", `Workspace files refreshed: ${wid}`);
     } catch (err) {
@@ -677,7 +1060,7 @@ export default function NAILDEScreen() {
     operationAbortRef.current?.abort();
     operationAbortRef.current = null;
     setBusy(false);
-    addLog("warn", "NAILDE operation stopped by user.");
+    addLog("warn", "Stopped waiting for the response. Backend cancellation is not verified.");
   }, [addLog]);
 
   const postNailde = useCallback(async (path: string, body: Record<string, unknown>, options: { allowStatuses?: number[]; signal?: AbortSignal } = {}) => {
@@ -749,6 +1132,7 @@ export default function NAILDEScreen() {
     try {
       const packet = await api.nailde.createWorkspace({ goal, mode: "PLAN" });
       const wid = String((packet as any)?.workspace?.workspace_id || "");
+      if ((packet as any)?.ok === false || !wid) throw new Error(String((packet as any)?.error || "workspace_not_created"));
       setWorkspaceId(wid);
       setOutputText(pretty(packet));
       addLog("info", `Workspace created: ${wid}`);
@@ -763,6 +1147,8 @@ export default function NAILDEScreen() {
 
 
   const runAutoBuild = useCallback(async (promptChangeDecision?: string) => {
+    if (!goal.trim()) { addLog("warn", "Enter a project objective first."); return; }
+    if (!promptChangeDecision && (workspaceDecision || postBuildPopup || recoveryPopup)) { setBottomPanel("approvals"); return; }
     const controller = beginOperation();
     setBusy(true);
     try {
@@ -810,7 +1196,7 @@ export default function NAILDEScreen() {
     } finally {
       if (finishOperation(controller)) setBusy(false);
     }
-  }, [addLog, battlePlan, beginOperation, editorText, filePath, finishOperation, goal, lastTopPrompt, noviceMode, openWindow, postNailde, projectSeedHash, prompt, refreshFiles, workspaceId]);
+  }, [addLog, battlePlan, beginOperation, editorText, filePath, finishOperation, goal, lastTopPrompt, noviceMode, openWindow, postNailde, projectSeedHash, prompt, refreshFiles, workspaceId, workspaceDecision, postBuildPopup, recoveryPopup]);
 
   const resolveWorkspacePromptChange = useCallback(async (decision: string) => {
     setWorkspaceDecision(null);
@@ -869,6 +1255,9 @@ export default function NAILDEScreen() {
     }
     try {
       const packet = await api.nailde.files({ action: "save", workspace_id: workspaceId, path: filePath, content: editorText });
+      if ((packet as any)?.ok === false || (packet as any)?.success === false) {
+        throw new Error(String((packet as any)?.error || "file_save_rejected"));
+      }
       setOutputText(pretty(packet));
       addLog("info", `Saved sandbox file: ${filePath}`);
       await refreshFiles(workspaceId);
@@ -1076,6 +1465,7 @@ export default function NAILDEScreen() {
   const prepareAgentMission = useCallback(async () => {
     try {
       const packet = await api.nailde.agentMission({ workspace_id: workspaceId, goal: prompt, target_files: [filePath], mission_type: "code_generation_review" });
+      if ((packet as any)?.ok === false) throw new Error(String((packet as any)?.error || "agent_mission_not_prepared"));
       setOutputText(pretty(packet));
       addLog("info", "Agent mission prepared; not launched.");
       openWindow("agents");
@@ -1122,6 +1512,7 @@ export default function NAILDEScreen() {
       show_blockforge: "blockforge",
       show_form_designer: "form_designer",
       show_toolbox: "toolbox",
+      show_development_tools: "development_tools",
       show_device_bay: "device_bay",
       show_holoforge: "holoforge",
       show_simulation: "simulation",
@@ -1170,7 +1561,8 @@ export default function NAILDEScreen() {
     }
     if (command === "create_workspace") return createWorkspace();
     if (command === "save_workspace_file") return saveEditor();
-    if (command === "validate_sandbox" || command === "validate_text_artifact" || command === "compare_sandbox") return validateEditor();
+    if (command === "validate_sandbox" || command === "validate_text_artifact") return validateEditor();
+    if (command === "compare_sandbox") { addLog("warn", "Compare is not verified by editor syntax validation. Use the governed backend review path."); openWindow("governance"); return; }
     if (command === "create_application_from_editor") return createApplicationFromEditor();
     if (command === "auto_build" || command === "build_automatically") return runAutoBuild();
     if (command === "github_plan" || command === "github_status") return planGithubOperation();
@@ -1294,6 +1686,7 @@ export default function NAILDEScreen() {
 
   const panelContent = useCallback((id: string) => {
     switch (id) {
+      case "development_tools": return <DevelopmentToolsPanel workspaceId={workspaceId} onLog={addLog} />;
       case "battle_plan":
         return <Textarea value={battlePlan} onChange={(e) => setBattlePlan(e.target.value)} className="h-full resize-none font-mono text-xs" />;
       case "explorer":
@@ -1321,15 +1714,15 @@ export default function NAILDEScreen() {
                 <div className="text-[11px] font-semibold uppercase tracking-wide text-primary">Top Natural Language Prompt — project seed</div>
                 <label className="flex items-center gap-1 text-[10px] text-muted-foreground">
                   <input type="checkbox" checked={noviceMode} onChange={(event) => setNoviceMode(event.target.checked)} />
-                  child-simple mode
+                  Guided build mode
                 </label>
               </div>
-              <Input value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="Example: Build a Pacman style game" className="h-9 text-sm" />
+              <Input value={goal} onChange={(e) => setGoal(e.target.value)} placeholder="What would you like to build?" className="h-9 text-sm" />
               <div className="mt-1 text-[10px] text-muted-foreground">Changing this top prompt creates a new workspace only after NAILDE asks what to do with the previous one.</div>
             </div>
             <div className="min-h-0 flex-1 rounded-lg border border-border bg-background/60 p-2">
               <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Extra instructions for this workspace</div>
-              <Textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} className="h-[calc(100%-1.25rem)] resize-none font-mono text-xs" placeholder="Example: Use keyboard and game controller if found; test it in the sandbox." />
+              <Textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} className="h-[calc(100%-1.25rem)] resize-none font-mono text-xs" placeholder="Optional requirements and test expectations" />
             </div>
             <div className="flex flex-wrap gap-2">
               <MiniButton onClick={() => runAutoBuild()} disabled={busy}><Sparkles className="mr-1 h-3 w-3" />Build Automatically</MiniButton>
@@ -1344,13 +1737,13 @@ export default function NAILDEScreen() {
       case "editor":
         return (
           <div className="flex h-full flex-col gap-2">
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Input value={filePath} onChange={(e) => setFilePath(e.target.value)} className="h-8 font-mono text-xs" />
               <MiniButton onClick={saveEditor}><Save className="mr-1 h-3 w-3" />Save</MiniButton>
               <MiniButton onClick={validateEditor}>Validate</MiniButton>
               <MiniButton onClick={reconcileEditor}>Reconcile</MiniButton>
               <MiniButton onClick={createApplicationFromEditor}>Create App</MiniButton>
-              <MiniButton onClick={installAddonFromSandbox}><PackageCheck className="mr-1 h-3 w-3" />Install Addon</MiniButton>
+              <MiniButton disabled><PackageCheck className="mr-1 h-3 w-3" />Install locked</MiniButton>
               <MiniButton onClick={loadFilesystemMap}>FS Map</MiniButton>
             </div>
             <LineNumberedEditor
@@ -1475,7 +1868,7 @@ export default function NAILDEScreen() {
           </div>
         );
       case "agents":
-        return <Textarea value={"Agent missions are prepared, not launched.\n\n" + pretty({ workspace_id: workspaceId, current_file: filePath, denied: ["shell", "live_file_write", "device_control", "self_approval"] })} readOnly className="h-full resize-none font-mono text-xs" />;
+        return <GovernedAgentLaunchPanel workspaceId={workspaceId} onLog={addLog} onPlan={prepareAgentMission} />;
       case "weightlab":
         return <Textarea value={pretty(status?.weight_isolation || { sandbox_only: true, raw_tensor_edit: false, global_dlpanel_write: false })} readOnly className="h-full resize-none font-mono text-xs" />;
       case "device_bay":
@@ -1497,7 +1890,7 @@ export default function NAILDEScreen() {
       case "graph":
         return <Textarea value={"flowchart LR\n  UserPrompt --> NAILDEPlanner\n  NAILDEPlanner --> AgentMission\n  AgentMission --> SandboxCode\n  SandboxCode --> Validation\n  Validation --> Compare\n  Compare --> Ledger\n  Ledger --> UserApproval\n"} onChange={() => undefined} className="h-full resize-none font-mono text-xs" />;
       case "blockforge":
-        return <Textarea value={"[WHEN Build Sandbox clicked]\n  -> [VALIDATE visible editor content]\n  -> [RUN Compare]\n  -> [RECORD Ledger receipt]\n  -> [REQUIRE user approval]\n\nBlocks are editable model objects; live code is not changed directly."} onChange={() => undefined} className="h-full resize-none font-mono text-xs" />;
+        return <AgentForgePanel workspaceId={workspaceId} defaultObjective={prompt} createWorkspace={createWorkspace} onLog={addLog} />;
       case "form_designer":
         return <Textarea value={"Object: txtGoal\nType: TextArea\nBound Field: project.goal\nRequired: true\n\nObject: btnBuild\nType: Button\nEvent: onClick -> Build Sandbox\n\nObject: gridFiles\nType: Table/Grid\nSource: workspace_files"} onChange={() => undefined} className="h-full resize-none font-mono text-xs" />;
       case "model_bay":
@@ -1513,7 +1906,169 @@ export default function NAILDEScreen() {
       default:
         return <Textarea value={`Panel ${id}`} readOnly className="h-full resize-none font-mono text-xs" />;
     }
-  }, [battlePlan, busy, createWorkspace, diffText, draftFromLanguage, editorText, filePath, files, goal, handleEditorDrop, handleToolboxDragStart, insertSnippetAtCursor, logs, openFile, outputText, prepareAgentMission, prompt, propertiesText, reconcileEditor, refreshFiles, runAutoBuild, runThought, runWeightLab, saveEditor, scaffoldExtreme, sdk, searchQuery, searchText, searchWorkspace, snippetForToolboxItem, status, toolbox, toolboxItems, toolboxSearch, terminalText, validateEditor, validationText, workspaceId, createApplicationFromEditor, installAddonFromSandbox, filesystemText, githubBranch, githubOperation, githubRepo, loadFilesystemMap, planGithubOperation, problemsText, saveSettings, settingsText, noviceMode]);
+  }, [addLog, battlePlan, busy, createWorkspace, diffText, draftFromLanguage, editorText, filePath, files, goal, handleEditorDrop, handleToolboxDragStart, insertSnippetAtCursor, logs, openFile, outputText, prepareAgentMission, prompt, propertiesText, reconcileEditor, refreshFiles, runAutoBuild, runThought, runWeightLab, saveEditor, scaffoldExtreme, sdk, searchQuery, searchText, searchWorkspace, snippetForToolboxItem, status, toolbox, toolboxItems, toolboxSearch, terminalText, validateEditor, validationText, workspaceId, createApplicationFromEditor, installAddonFromSandbox, filesystemText, githubBranch, githubOperation, githubRepo, loadFilesystemMap, planGithubOperation, problemsText, saveSettings, settingsText, noviceMode]);
+
+  useEffect(() => { if (workspaceDecision || postBuildPopup || recoveryPopup) setBottomPanel("approvals"); }, [workspaceDecision, postBuildPopup, recoveryPopup]);
+  const pendingApprovals = Number(Boolean(workspaceDecision)) + Number(Boolean(postBuildPopup)) + Number(Boolean(recoveryPopup));
+  const approvalContent = <>{/* Decisions are inline; approval is never inferred from closing a panel. */}
+      {workspaceDecision ? (
+        <div className="mb-2">
+          <div className="rounded-lg border border-border bg-card p-3">
+            <div className="mb-3 flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-primary" />
+              <h2 className="text-base font-semibold">Project prompt changed</h2>
+            </div>
+            <p className="text-sm text-muted-foreground">NAILDE will create a new sandbox only after you decide what to do with the current workspace.</p>
+            <div className="mt-3 grid gap-2 rounded-lg border border-border bg-background/70 p-3 text-xs">
+              <div><span className="font-semibold">Previous:</span> {workspaceDecision.previous_prompt || lastTopPrompt || "current workspace"}</div>
+              <div><span className="font-semibold">Next:</span> {workspaceDecision.next_prompt || goal}</div>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2">
+              <Button onClick={() => void resolveWorkspacePromptChange("keep_save_current")}>Keep and Save Current</Button>
+              <Button variant="outline" onClick={() => void resolveWorkspacePromptChange("save_as_current")}>Save Current As</Button>
+              <Button variant="outline" onClick={() => void resolveWorkspacePromptChange("discard_current")}>Discard Current</Button>
+              <Button variant="secondary" onClick={() => setWorkspaceDecision(null)}>Cancel Prompt Change</Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {postBuildPopup ? (
+        <div className="mb-2">
+          <div className="rounded-lg border border-border bg-card p-3">
+            <div className="mb-3 flex items-center gap-2">
+              <PackageCheck className="h-5 w-5 text-primary" />
+              <h2 className="text-base font-semibold">{postBuildPopup.title || "Sandbox build completed"}</h2>
+            </div>
+            <p className="text-sm text-muted-foreground">{postBuildPopup.message || "Choose what to do next."}</p>
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3 text-xs">
+              <div className="rounded border border-border p-2"><div className="text-muted-foreground">Application</div><div className="font-semibold">{postBuildPopup.application_name || "NAILDE App"}</div></div>
+              <div className="rounded border border-border p-2"><div className="text-muted-foreground">Validation</div><div className="font-semibold">{postBuildPopup.validation || "UNKNOWN"}</div></div>
+              <div className="rounded border border-border p-2"><div className="text-muted-foreground">Install</div><div className="font-semibold">{postBuildPopup.install_readiness || "UNKNOWN"}</div></div>
+            </div>
+            <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <Button onClick={() => void handlePostBuildDecision("add_to_addons")} disabled title="Verified OperatorCore receipt required">Install locked</Button>
+              <Button variant="outline" onClick={() => void handlePostBuildDecision("save")}>Save</Button>
+              <Button variant="outline" onClick={() => void handlePostBuildDecision("save_as")}>Save As</Button>
+              <Button variant="secondary" onClick={() => void handlePostBuildDecision("cancel")}>Cancel</Button>
+            </div>
+            <p className="mt-3 text-[11px] text-muted-foreground">Cancel keeps the current session active. It does not delete the autosave recovery files.</p>
+          </div>
+        </div>
+      ) : null}
+
+      {recoveryPopup ? (
+        <div className="mb-2">
+          <div className="rounded-lg border border-border bg-card p-3">
+            {(() => {
+              const summary = recoverySummary(recoveryPopup);
+              return (
+                <>
+            <div className="mb-3 flex items-center gap-2">
+              <RotateCw className="h-5 w-5 text-primary" />
+              <h2 className="text-base font-semibold">Restore unfinished NAILDE workspace?</h2>
+            </div>
+            <p className="text-sm text-muted-foreground">Power-loss/session recovery found a sandbox workspace that can be restored.</p>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
+              <div className="rounded border border-border bg-background/70 p-2">
+                <div className="text-muted-foreground">Workspace</div>
+                <div className="break-words font-semibold">{summary.workspaceId}</div>
+              </div>
+              <div className="rounded border border-border bg-background/70 p-2">
+                <div className="text-muted-foreground">Status</div>
+                <div className="font-semibold">{summary.status}</div>
+              </div>
+              <div className="rounded border border-border bg-background/70 p-2">
+                <div className="text-muted-foreground">Saved</div>
+                <div className="font-semibold">{summary.savedAt}</div>
+              </div>
+              <div className="rounded border border-border bg-background/70 p-2">
+                <div className="text-muted-foreground">Authority</div>
+                <div className="font-semibold">{summary.executionAuthority ? "Execution requested" : "Sandbox only"}</div>
+              </div>
+            </div>
+            {summary.files.length ? (
+              <div className="mt-3 rounded border border-border bg-background/70 p-2 text-xs">
+                <div className="text-muted-foreground">Generated sandbox files</div>
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {summary.files.map((file) => (
+                    <span key={file} className="rounded border border-border px-2 py-1 font-mono text-[11px]">{file}</span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <Button onClick={() => void restoreWorkspace()} disabled={!summary.restoreAvailable}>Restore</Button>
+              <Button variant="outline" onClick={() => setRecoveryPopup(null)}>Not Now</Button>
+              <Button variant="secondary" onClick={() => setRecoveryPopup(null)}>Cancel</Button>
+            </div>
+                </>
+              );
+            })()}
+          </div>
+        </div>
+      ) : null}
+    {!pendingApprovals && <p className="p-2 text-sm text-muted-foreground">No pending workspace decisions.</p>}</>;
+  const modeControl = <select aria-label="NAILDE interface mode" className="rounded border border-border bg-background px-2 py-1 text-xs" value={interfaceMode} onChange={e => {const value=e.target.value as typeof interfaceMode; setInterfaceMode(value); setNoviceMode(value === "beginner");}}><option value="beginner">Beginner</option><option value="developer">Developer</option><option value="engineering">Engineering</option></select>;
+  if (interfaceMode === "beginner") return <div className="flex h-full min-h-0 flex-col overflow-auto bg-background text-foreground">
+    <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border p-3">
+      <Code2 className="h-5 w-5 text-primary"/><strong>Build an app</strong><span className="text-xs text-muted-foreground">NAILDE</span>
+      <div className="ml-auto">{modeControl}</div>
+    </header>
+    <main className="mx-auto flex w-full max-w-3xl flex-col gap-4 p-4 sm:p-6">
+      <section className="space-y-3">
+        <h2 className="text-xl font-semibold">What would you like to build?</h2>
+        <p className="text-sm text-muted-foreground">Describe your idea in your own words. Sarah can prepare a draft in a separate project area. Nothing is installed automatically.</p>
+        <label className="block space-y-1 text-sm font-medium">Your idea
+          <Textarea value={goal} onChange={e=>setGoal(e.target.value)} disabled={busy || Boolean(pendingApprovals)} placeholder="For example: Build a lightcycle game with two players." className="min-h-[100px] text-base"/>
+        </label>
+        <label className="block space-y-1 text-sm font-medium">Anything else? (optional)
+          <Textarea value={prompt} onChange={e=>setPrompt(e.target.value)} disabled={busy || Boolean(pendingApprovals)} placeholder="For example: Make it easy to play with a keyboard." className="min-h-[80px]"/>
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={()=>void runAutoBuild()} disabled={busy || !goal.trim() || Boolean(pendingApprovals)} className="min-h-11">{busy ? "Working…" : "Create draft"}</Button>
+          {busy && <Button variant="outline" onClick={stopOperation}>Stop waiting</Button>}
+        </div>
+        <p className="text-xs text-muted-foreground">{pendingApprovals ? "Review the decision below before continuing." : !goal.trim() ? "Enter an idea to enable Create draft." : "You can review the draft and its test results before deciding what to do next."}</p>
+      </section>
+      {pendingApprovals > 0 && <section aria-label="Your approval required" className="rounded-lg border border-primary/50 bg-card p-3">
+        <h2 className="mb-2 text-base font-semibold">Your decision is required ({pendingApprovals})</h2>
+        <p className="mb-3 text-sm text-muted-foreground">Read the options carefully. Sarah will not choose for you.</p>
+        {approvalContent}
+      </section>}
+      <section className="space-y-2 rounded-lg border border-border p-3" role="status" aria-live="polite">
+        <h2 className="text-sm font-semibold">Project status</h2>
+        <p className="text-sm">{busy ? "Waiting for the system to respond." : pendingApprovals ? "Waiting for your decision." : workspaceId ? "Project area available." : "No project area created yet."}</p>
+        <p className="break-words text-xs text-muted-foreground">{logs[0]?.text || "No recent activity."}</p>
+        <p className="text-xs text-muted-foreground">{status?.ok === true ? "Backend available" : "Backend connection not verified"} · Live writes locked</p>
+      </section>
+      {workspaceId && <details className="rounded-lg border border-border p-3">
+        <summary className="cursor-pointer text-sm font-medium">Project files ({files.length})</summary>
+        <div className="mt-2 max-h-48 overflow-auto text-sm">{files.length ? files.map(file=><div key={file.path} className="break-all py-1">{file.path}</div>) : <p className="text-muted-foreground">No project files loaded.</p>}</div>
+        <p className="mt-2 text-xs text-muted-foreground">Switch to Developer mode to inspect or edit files.</p>
+      </details>}
+      <details className="rounded-lg border border-border p-3">
+        <summary className="cursor-pointer text-sm font-medium">Test results and technical details</summary>
+        <div className="mt-2 space-y-2">
+          <h3 className="text-xs font-semibold">Validation</h3><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">{validationText || "No validation result available."}</pre>
+          <h3 className="text-xs font-semibold">Problems</h3><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">{problemsText || "No problem report available."}</pre>
+          <h3 className="text-xs font-semibold">System response</h3><pre className="max-h-48 overflow-auto whitespace-pre-wrap break-all text-xs">{outputText || "No response available."}</pre>
+        </div>
+      </details>
+      <p className="text-xs text-muted-foreground">Developer and Engineering modes expose more tools, not extra execution permissions.</p>
+    </main>
+  </div>;
+  if (interfaceMode !== "engineering") return <div className="flex h-full min-h-0 flex-col overflow-auto bg-background text-foreground">
+    <header className="flex flex-wrap items-center gap-2 border-b border-border p-2"><Code2 className="h-5 w-5 text-primary"/><strong>NAILDE</strong>{modeControl}<span className="text-xs text-muted-foreground">Sandbox · no live apply</span><div className="ml-auto flex flex-wrap gap-2"><MiniButton onClick={createWorkspace} disabled={busy || Boolean(pendingApprovals)}>New project</MiniButton><MiniButton onClick={() => void runAutoBuild()} disabled={busy || !goal.trim() || Boolean(pendingApprovals)}>Build draft</MiniButton><MiniButton onClick={validateEditor} disabled={busy}>Validate</MiniButton>{busy && <MiniButton onClick={stopOperation}>Stop waiting</MiniButton>}<MiniButton onClick={refreshCore} disabled={busy}>Refresh</MiniButton></div></header>
+    <nav className="flex flex-wrap gap-1 border-b border-border p-2" aria-label="Workbench views">{([ ["editor","Editor"],["explorer","Project"],["toolbox","Designer tools"],["agents","Agents"],["development_tools","Tools"],["settings","Settings"], ...(interfaceMode === "developer" ? [["blockforge","Agent Forge"],["search","Search"],["diff","Diff"],["sdk","SDK"],["governance","Governance"],["model_bay","Models"]] : []) ]).map(([id,label]) => <Button key={id} size="sm" variant={mainPanel === id ? "default" : "ghost"} onClick={() => setMainPanel(id)}>{label}</Button>)}<Button size="sm" variant="ghost" onClick={() => setCommandPaletteOpen(v=>!v)}>Commands</Button><Button size="sm" variant="ghost" onClick={() => setShowAssistant(v=>!v)}>{showAssistant ? "Hide assistant" : "Show assistant"}</Button><Button size="sm" variant={bottomPanel === "approvals" ? "default" : "outline"} onClick={() => setBottomPanel("approvals")}>Decisions ({pendingApprovals})</Button></nav>
+    {commandPaletteOpen && <section className="border-b border-border p-2"><Input value={commandFilter} onChange={e=>setCommandFilter(e.target.value)} placeholder="Find a command" aria-label="Find a command"/><div className="max-h-40 overflow-auto">{filteredCommands.map(item=><button key={`${item.id}-${item.command}`} className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-muted" onClick={()=>void runCommand(item)}>{item.label}</button>)}</div></section>}
+    <div className="grid min-h-[420px] flex-1 gap-2 p-2 lg:grid-cols-[minmax(0,1fr)_minmax(250px,30%)]" style={showAssistant ? undefined : {gridTemplateColumns:"minmax(0,1fr)"}}>
+      <section className="flex min-h-[360px] min-w-0 flex-col overflow-hidden rounded border border-border p-2"><div className="mb-2 flex items-center justify-between text-xs font-semibold"><span>{DEFAULT_WINDOWS[mainPanel]?.title || mainPanel}</span><span className="truncate text-muted-foreground">{workspaceId || "No workspace"}</span></div><div className="min-h-0 flex-1 overflow-auto">{panelContent(mainPanel)}</div></section>
+      {showAssistant && <aside className="flex min-h-[280px] min-w-0 flex-col overflow-auto rounded border border-border p-2"><h2 className="mb-2 text-sm font-semibold">SarahMemory assistant</h2><label className="text-xs">Project objective<Input value={goal} onChange={e=>setGoal(e.target.value)} placeholder="What would you like to build?" /></label><label className="mt-2 flex min-h-[120px] flex-1 flex-col text-xs">Requirements<Textarea className="flex-1" value={prompt} onChange={e=>setPrompt(e.target.value)} placeholder="Optional details" /></label><div className="mt-2 flex flex-wrap gap-2"><MiniButton onClick={() => void runAutoBuild()} disabled={busy || !goal.trim() || Boolean(pendingApprovals)}>Build draft</MiniButton><MiniButton onClick={runThought} disabled={busy || !prompt.trim()}>Think</MiniButton><MiniButton onClick={prepareAgentMission} disabled={busy || !workspaceId}>Plan agent</MiniButton></div><p className="mt-2 text-xs text-muted-foreground">Draft, review, or launch supported agents through Terminal Bay. External tools optional.</p></aside>}
+    </div>
+    <section className="min-h-[180px] shrink-0 border-t border-border p-2"><div className="mb-2 flex flex-wrap gap-1">{[["output","Output"],["terminal","Terminal output"],["validation","Validation"],["problems","Problems"],["approvals",`Decisions (${pendingApprovals})`],["receipts","Activity"]].map(([id,label]) => <Button key={id} size="sm" variant={bottomPanel===id?"default":"ghost"} onClick={()=>setBottomPanel(id)}>{label}</Button>)}</div><div className="h-[180px] overflow-auto">{bottomPanel === "approvals" ? approvalContent : panelContent(bottomPanel)}</div></section>
+    <footer className="flex flex-wrap gap-3 border-t border-border p-2 text-xs text-muted-foreground"><span>{status?.ok === true ? "Backend available" : "Backend not verified"}</span><span>Live writes locked</span><span>{busy ? "Working" : "Idle"}</span></footer>
+  </div>;
 
   return (
     <div className="nailde-workbench relative h-full min-h-0 overflow-hidden bg-[#050814] text-foreground">
@@ -1547,6 +2102,7 @@ export default function NAILDEScreen() {
           ))}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {modeControl}
           <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setCommandPaletteOpen(true)}><Command className="mr-1 h-3 w-3" />Command</Button>
           <Button size="sm" variant="outline" className="hidden h-7 text-xs sm:inline-flex" onClick={persistLayout}>Save Layout</Button>
           <Button size="sm" variant="outline" className="hidden h-7 text-xs sm:inline-flex" onClick={resetLayout}>Reset</Button>
@@ -1640,103 +2196,7 @@ export default function NAILDEScreen() {
           </div>
         </div>
       ) : null}
-      {workspaceDecision ? (
-        <div className="absolute inset-0 z-[16000] grid place-items-center bg-background/70 backdrop-blur-sm">
-          <div className="w-[620px] rounded-xl border border-border bg-popover p-5 shadow-2xl">
-            <div className="mb-3 flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-primary" />
-              <h2 className="text-base font-semibold">Project prompt changed</h2>
-            </div>
-            <p className="text-sm text-muted-foreground">NAILDE will create a new sandbox only after you decide what to do with the current workspace.</p>
-            <div className="mt-3 grid gap-2 rounded-lg border border-border bg-background/70 p-3 text-xs">
-              <div><span className="font-semibold">Previous:</span> {workspaceDecision.previous_prompt || lastTopPrompt || "current workspace"}</div>
-              <div><span className="font-semibold">Next:</span> {workspaceDecision.next_prompt || goal}</div>
-            </div>
-            <div className="mt-4 grid grid-cols-2 gap-2">
-              <Button onClick={() => void resolveWorkspacePromptChange("keep_save_current")}>Keep and Save Current</Button>
-              <Button variant="outline" onClick={() => void resolveWorkspacePromptChange("save_as_current")}>Save Current As</Button>
-              <Button variant="outline" onClick={() => void resolveWorkspacePromptChange("discard_current")}>Discard Current</Button>
-              <Button variant="secondary" onClick={() => setWorkspaceDecision(null)}>Cancel Prompt Change</Button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {postBuildPopup ? (
-        <div className="absolute inset-0 z-[15500] grid place-items-center bg-background/70 backdrop-blur-sm">
-          <div className="w-[620px] rounded-xl border border-border bg-popover p-5 shadow-2xl">
-            <div className="mb-3 flex items-center gap-2">
-              <PackageCheck className="h-5 w-5 text-primary" />
-              <h2 className="text-base font-semibold">{postBuildPopup.title || "Sandbox build completed"}</h2>
-            </div>
-            <p className="text-sm text-muted-foreground">{postBuildPopup.message || "Choose what to do next."}</p>
-            <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-              <div className="rounded border border-border p-2"><div className="text-muted-foreground">Application</div><div className="font-semibold">{postBuildPopup.application_name || "NAILDE App"}</div></div>
-              <div className="rounded border border-border p-2"><div className="text-muted-foreground">Validation</div><div className="font-semibold">{postBuildPopup.validation || "UNKNOWN"}</div></div>
-              <div className="rounded border border-border p-2"><div className="text-muted-foreground">Install</div><div className="font-semibold">{postBuildPopup.install_readiness || "UNKNOWN"}</div></div>
-            </div>
-            <div className="mt-4 grid grid-cols-4 gap-2">
-              <Button onClick={() => void handlePostBuildDecision("add_to_addons")} disabled={!Array.isArray(postBuildPopup.options) || !postBuildPopup.options.find((o: any) => o.id === "add_to_addons")?.enabled}>Add to Addons</Button>
-              <Button variant="outline" onClick={() => void handlePostBuildDecision("save")}>Save</Button>
-              <Button variant="outline" onClick={() => void handlePostBuildDecision("save_as")}>Save As</Button>
-              <Button variant="secondary" onClick={() => void handlePostBuildDecision("cancel")}>Cancel</Button>
-            </div>
-            <p className="mt-3 text-[11px] text-muted-foreground">Cancel keeps the current session active. It does not delete the autosave recovery files.</p>
-          </div>
-        </div>
-      ) : null}
-
-      {recoveryPopup ? (
-        <div className="absolute inset-0 z-[15400] grid place-items-center bg-background/70 backdrop-blur-sm">
-          <div className="w-[560px] rounded-xl border border-border bg-popover p-5 shadow-2xl">
-            {(() => {
-              const summary = recoverySummary(recoveryPopup);
-              return (
-                <>
-            <div className="mb-3 flex items-center gap-2">
-              <RotateCw className="h-5 w-5 text-primary" />
-              <h2 className="text-base font-semibold">Restore unfinished NAILDE workspace?</h2>
-            </div>
-            <p className="text-sm text-muted-foreground">Power-loss/session recovery found a sandbox workspace that can be restored.</p>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded border border-border bg-background/70 p-2">
-                <div className="text-muted-foreground">Workspace</div>
-                <div className="break-words font-semibold">{summary.workspaceId}</div>
-              </div>
-              <div className="rounded border border-border bg-background/70 p-2">
-                <div className="text-muted-foreground">Status</div>
-                <div className="font-semibold">{summary.status}</div>
-              </div>
-              <div className="rounded border border-border bg-background/70 p-2">
-                <div className="text-muted-foreground">Saved</div>
-                <div className="font-semibold">{summary.savedAt}</div>
-              </div>
-              <div className="rounded border border-border bg-background/70 p-2">
-                <div className="text-muted-foreground">Authority</div>
-                <div className="font-semibold">{summary.executionAuthority ? "Execution requested" : "Sandbox only"}</div>
-              </div>
-            </div>
-            {summary.files.length ? (
-              <div className="mt-3 rounded border border-border bg-background/70 p-2 text-xs">
-                <div className="text-muted-foreground">Generated sandbox files</div>
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {summary.files.map((file) => (
-                    <span key={file} className="rounded border border-border px-2 py-1 font-mono text-[11px]">{file}</span>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-            <div className="mt-4 grid grid-cols-3 gap-2">
-              <Button onClick={() => void restoreWorkspace()} disabled={!summary.restoreAvailable}>Restore</Button>
-              <Button variant="outline" onClick={() => setRecoveryPopup(null)}>Not Now</Button>
-              <Button variant="secondary" onClick={() => setRecoveryPopup(null)}>Cancel</Button>
-            </div>
-                </>
-              );
-            })()}
-          </div>
-        </div>
-      ) : null}
+      {pendingApprovals > 0 && <div className="absolute bottom-10 right-3 z-[16000] max-h-[80%] w-[min(95%,640px)] overflow-auto rounded-lg border border-border bg-background p-3"><h2 className="mb-2 font-semibold">Approvals / workspace decisions</h2>{approvalContent}</div>}
 
     </div>
   );

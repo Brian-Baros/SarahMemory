@@ -16,7 +16,7 @@ import {
 import { TerminalPanel } from "@/components/panels/terminal/TerminalPanel";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSarahStore } from "@/stores/useSarahStore";
-import { useNavigationStore } from "@/stores/useNavigationStore";
+import { SCREEN_ORDER, useNavigationStore } from "@/stores/useNavigationStore";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "@/components/ui/input";
@@ -145,6 +145,7 @@ export default function TerminalScreen() {
 
   const [command, setCommand] = useState("");
   const [isRunning, setIsRunning] = useState(false);
+  const [pendingShellApproval, setPendingShellApproval] = useState<string | null>(null);
   const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
   const [statusText, setStatusText] = useState("Terminal bridge ready.");
   const [devBridgeGate, setDevBridgeGate] = useState<any>(null);
@@ -256,7 +257,25 @@ export default function TerminalScreen() {
       const [verb, ...rest] = text.slice(1).split(/\s+/);
       const arg = rest.join(" ").trim();
 
+      if (verb === "forge") {
+        if (!arg) {
+          pushLog({ level: "info", source: "terminal", text: "Usage: /forge <mission objective>. Opens visual NAILDE draft; no launch." });
+          return true;
+        }
+        const objective = arg.slice(0, 1200);
+        try { window.sessionStorage.setItem("sarah:forge:pending-objective", objective); } catch { /* optional */ }
+        dispatchSarahUi([{ type: "set_screen", payload: { screen: "nailde" } }]);
+        setCurrentScreen("nailde");
+        window.dispatchEvent(new CustomEvent("sarah:forge-open", { detail: { objective } }));
+        pushLog({ level: "info", source: "terminal", text: "Opened SMAgent Forge mission draft in NAILDE. No execution occurred." });
+        return true;
+      }
+
       if (verb === "screen" && arg) {
+        if (!SCREEN_ORDER.includes(arg as (typeof SCREEN_ORDER)[number])) {
+          pushLog({ level: "warning", source: "terminal", text: `Unknown screen: ${arg}. No navigation occurred.` });
+          return true;
+        }
         dispatchSarahUi([{ type: "set_screen", payload: { screen: arg } }]);
         setCurrentScreen(arg as any);
         pushLog({
@@ -308,11 +327,12 @@ export default function TerminalScreen() {
   );
 
   const handleCommandSubmit = useCallback(
-    async (rawCommand?: string) => {
+    async (rawCommand?: string, explicitlyApproved = false) => {
       const text = (rawCommand ?? command).trim();
       if (!text || isRunning || !enabled) return;
 
       setIsRunning(true);
+      setPendingShellApproval(null);
       setStatusText("Processing terminal request...");
       pushHistory(text);
       pushLog({
@@ -343,11 +363,13 @@ export default function TerminalScreen() {
                 mode: "auto",
                 session_id: "terminal_screen",
                 caller: "WebUI.TerminalScreen",
-                // Explicit local-user confirmation for the backend governance preflight.
-                // This only acknowledges the user's Run action; backend policy still decides.
-                confirmed: true,
-                user_confirmed: true,
-                confirm_phrase: "APPROVE GOVERNED ACTION",
+                // Approval is sent only after a separate operator click, never
+                // as an automatic consequence of typing a command or pressing Run.
+                ...(explicitlyApproved ? {
+                  confirmed: true,
+                  user_confirmed: true,
+                  confirm_phrase: "APPROVE GOVERNED ACTION",
+                } : {}),
               })
             : explicitAgentRequest
               ? await tryBackendCall("/api/terminal/agent", {
@@ -370,8 +392,23 @@ export default function TerminalScreen() {
 
         if (response) {
           setBackendAvailable(true);
+          const requiresConfirmation = terminalRequest.route === "shell" &&
+            !explicitlyApproved &&
+            (response as any)?.error === "requires_user_confirmation";
+          if (requiresConfirmation) {
+            setPendingShellApproval(text);
+            setStatusText("Operator confirmation required. No execution occurred.");
+            pushLog({ level: "warning", source: "governance", text: `Review and approve this command separately: ${terminalRequest.command}` });
+            return;
+          }
 
-          const blocked = Boolean((response as any)?.blocked);
+          const blocked = Boolean(
+            (response as any)?.blocked ||
+            (response as any)?.ok === false ||
+            (response as any)?.success === false ||
+            (response as any)?.requires_approval ||
+            (response as any)?.approval_required
+          );
           const stdout = normalizeText((response as any)?.stdout);
           const stderr = normalizeText((response as any)?.stderr);
           const reason = normalizeText((response as any)?.reason || (response as any)?.error);
@@ -407,7 +444,7 @@ ${reason}` : "",
           });
 
           const actions = (response as any)?.actions;
-          if (Array.isArray(actions) && actions.length > 0) {
+          if (!blocked && Array.isArray(actions) && actions.length > 0) {
             dispatchSarahUi(actions);
             pushLog({
               level: "info",
@@ -416,7 +453,11 @@ ${reason}` : "",
             });
           }
 
-          setStatusText(terminalRequest.route === "shell" ? "Terminal command completed." : "AI/backend task completed.");
+          setStatusText(
+            blocked
+              ? "Request denied, failed, or awaiting approval. No completion is claimed."
+              : terminalRequest.route === "shell" ? "Terminal command completed." : "AI/backend task completed."
+          );
         } else {
           setBackendAvailable(false);
           pushLog({
@@ -462,7 +503,7 @@ ${reason}` : "",
       (await tryBackendCall("/api/health")) ||
       (await tryBackendCall("/api/ui/bootstrap"));
 
-    if (response) {
+    if (response && (response as any)?.ok !== false) {
       setBackendAvailable(true);
       setStatusText("Terminal bridge connected.");
       pushLog({
@@ -559,7 +600,18 @@ ${reason}` : "",
   }
 
   return (
-    <div className="w-full h-full p-3">
+    <div className="relative w-full h-full p-3">
+      {pendingShellApproval && (
+        <div role="dialog" aria-label="Approve terminal command" className="absolute z-30 top-3 inset-x-3 rounded-xl border border-amber-500/60 bg-card p-4 shadow-xl">
+          <p className="text-sm font-semibold">Explicit operator approval required</p>
+          <p className="mt-1 text-xs text-muted-foreground">The backend has not executed this command. Review it before continuing. Server-side governance may still deny execution.</p>
+          <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 font-mono text-xs">{stripTerminalPrefix(pendingShellApproval).command}</pre>
+          <div className="mt-3 flex justify-end gap-2">
+            <Button variant="outline" onClick={() => { setPendingShellApproval(null); setStatusText("Terminal command denied by user."); }} disabled={isRunning}>Deny</Button>
+            <Button onClick={() => { const approved = pendingShellApproval; setPendingShellApproval(null); void handleCommandSubmit(approved, true); }} disabled={isRunning}>Approve and request execution</Button>
+          </div>
+        </div>
+      )}
       <div className="grid grid-cols-1 xl:grid-cols-[360px_minmax(0,1fr)] gap-3 h-full">
         {/* Left Rail */}
         <div className="hidden xl:flex min-h-0 rounded-xl border border-border bg-card overflow-hidden flex-col">

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Volume2, Palette, Bell, Sparkles, Play, Loader2, Zap, Globe, Database, Cpu } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { applyThemeStyles } from '@/lib/themeStyles';
+import { ThemeSceneSettings } from '@/components/shell/ThemeSceneSettings';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -27,6 +29,8 @@ const DEFAULT_THEMES = [
   { id: 'hal2000', name: 'HAL 2000', filename: 'HAL2000_Theme.css' },
   { id: 'skynet', name: 'Skynet', filename: 'Skynet_Theme.css' },
   { id: 'vibrant', name: 'Vibrant', filename: 'Vibrant_Theme.css' },
+  { id: 'wargames', name: 'WarGames', filename: 'WarGames_Theme.css' },
+  { id: 'hacktheplanet', name: 'Hack the Planet', filename: 'HackThePlanet_Theme.css' },
 ];
 
 export function SettingsModal() {
@@ -110,8 +114,9 @@ export function SettingsModal() {
   useEffect(() => {
     const loadSavedTheme = async () => {
       try {
+        const before = useSarahStore.getState().settings.selectedTheme;
         const savedTheme = await api.settings.getSetting('theme');
-        if (savedTheme) {
+        if (!['wargames','hacktheplanet'].includes(before) && savedTheme && useSarahStore.getState().settings.selectedTheme === before) {
           updateSettings({ selectedTheme: savedTheme });
           applyTheme(savedTheme);
         }
@@ -188,7 +193,7 @@ export function SettingsModal() {
       }
 
       // Save theme to backend
-      await api.settings.setTheme(settings.selectedTheme);
+      if (!['wargames','hacktheplanet'].includes(settings.selectedTheme)) await api.settings.setTheme(settings.selectedTheme);
 
       // Save mode to backend using api_mode key (app.py convention)
       await api.settings.setSetting('api_mode', selectedMode);
@@ -220,36 +225,7 @@ export function SettingsModal() {
   };
 
   const applyTheme = (themeId: string) => {
-    // Find theme info
-    const availableThemes = themes.length > 0 ? themes : DEFAULT_THEMES;
-    const theme = availableThemes.find((t: any) => t.id === themeId);
-
-    if (theme) {
-      // Set data-theme attribute
-      document.documentElement.setAttribute('data-theme', themeId);
-
-      // Try to load the CSS file dynamically
-      const existingLink = document.getElementById('sarah-theme-css');
-      if (existingLink) {
-        existingLink.remove();
-      }
-
-      // Create new link for theme CSS
-      // Try backend path first, then local public folder
-      const link = document.createElement('link');
-      link.id = 'sarah-theme-css';
-      link.rel = 'stylesheet';
-
-      // Use the API base URL for backend themes, or local for defaults
-      const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-      if (apiBase && !DEFAULT_THEMES.some((t) => t.id === themeId)) {
-        link.href = `${apiBase}/api/data/mods/themes/${theme.filename}`;
-      } else {
-        link.href = `/themes/${theme.filename}`;
-      }
-
-      document.head.appendChild(link);
-    }
+    applyThemeStyles(themeId, themes.length > 0 ? themes : DEFAULT_THEMES);
   };
 
   // Display themes - prefer loaded themes, fallback to defaults
@@ -410,6 +386,8 @@ export function SettingsModal() {
               </SelectContent>
             </Select>
           </div>
+
+          <ThemeSceneSettings />
 
           {/* Toggle Settings */}
           <div className="space-y-4 pt-2">

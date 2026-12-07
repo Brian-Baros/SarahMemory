@@ -122,14 +122,14 @@ if (a.type === "avatar_toggle_voice") {
         <ScrollArea className="h-full">
           <div className="p-4">
             {/* Main Avatar Display */}
-            <div className="aspect-[3/4] max-h-[60vh] rounded-xl overflow-hidden border border-border bg-card">
-              <PreviewSurface />
+            <div className="sarah-avatar-preview mx-auto h-[clamp(520px,70vh,850px)] w-full max-w-[960px] rounded-xl overflow-hidden border border-border bg-card">
+              <PreviewSurface acceptWorldLaunch />
             </div>
 
             {/* Media Controls */}
             <div className="mt-4 p-3 rounded-xl bg-card border border-border">
               <p className="text-xs text-muted-foreground mb-3">Media Controls</p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button 
                   variant={mediaState.webcamEnabled ? "default" : "outline"}
                   size="sm"

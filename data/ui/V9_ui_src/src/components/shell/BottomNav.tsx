@@ -116,8 +116,7 @@ export function BottomNav() {
   return (
     <nav
       className={cn(
-        "fixed left-0 right-0 z-50",
-        isMobile && "bottom-0 lg:hidden",
+        isMobile ? "sarah-mobile-dock relative shrink-0 min-w-0" : "fixed left-0 right-0 z-50",
         isDesktopDock && "bottom-0 hidden lg:block",
       )}
       data-bottom-nav="true"
@@ -131,7 +130,7 @@ export function BottomNav() {
             "sarah-material shadow-lg",
           )}
         >
-          <div className="flex items-center justify-around h-full px-1 overflow-x-auto overscroll-x-contain">
+          <div className={cn("flex items-center h-full px-1 overflow-x-auto overscroll-x-contain", isDesktopDock && "justify-around")}>
             {navItems.map((item) => {
               const Icon = iconMap[item.icon] || MessageCircle;
 

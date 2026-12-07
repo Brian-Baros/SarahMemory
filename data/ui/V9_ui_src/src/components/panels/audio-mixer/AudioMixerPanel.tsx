@@ -1,3 +1,7 @@
+import { useSyncExternalStore } from "react";
+import { subscribeWorldView, getWorldView } from "@/lib/worldAudio";
+import { resolveThemeScene } from "@/lib/themeScenes";
+import { getWorldAudioStatus, subscribeWorldAudio, worldAudioCommand, WORLD_MUSIC_LABELS, type WorldMusicStyle, type WorldMusicPace } from "@/lib/worldAudio";
 import { Headphones, Mic, SlidersHorizontal, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -57,6 +61,20 @@ function announceAudioChange(key: string, value: unknown) {
   }
 }
 
+export function WorldMusicControls({surface="auto"}:{surface?:"auto"|"light"|"world"}={}){
+ const settings=useSarahStore(s=>s.settings),update=useSarahStore(s=>s.updateSettings);
+ const status=useSyncExternalStore(subscribeWorldAudio,getWorldAudioStatus,getWorldAudioStatus);
+ const view=useSyncExternalStore(subscribeWorldView,getWorldView,getWorldView);
+ const light=surface==="light"||(surface==="auto"&&!view.active&&resolveThemeScene(settings.selectedTheme)==="light");
+ const setMusic=(enabled:boolean)=>update(light?{lightThemeMusicEnabled:enabled}:{worldMusicEnabled:enabled});
+ return <div className="min-w-0 space-y-2 rounded border border-border p-2" aria-label="Adaptive World soundtrack">
+  <div className="flex flex-wrap gap-2 items-center"><button type="button" className="min-h-10 rounded border border-current px-2" onClick={()=>{setMusic(true);worldAudioCommand('resume');}}>Play / resume</button><button type="button" className="min-h-10 rounded border border-current px-2" onClick={()=>setMusic(false)}>Stop music</button><button type="button" className="min-h-10 rounded border border-current px-2" disabled={!status.enabled} onClick={()=>worldAudioCommand('previous')}>Previous</button><button type="button" className="min-h-10 rounded border border-current px-2" disabled={!status.enabled} onClick={()=>worldAudioCommand('next')}>Next</button></div>
+  <div className="grid gap-2 sm:grid-cols-2"><label className="flex flex-col gap-1">Music style<select className="min-h-10 w-full rounded border border-border bg-background text-foreground px-2" value={settings.worldMusicStyle??'adaptive'} onChange={e=>update({worldMusicStyle:e.target.value as WorldMusicStyle})}>{Object.entries(WORLD_MUSIC_LABELS).map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label><label className="flex flex-col gap-1">Pace<select className="min-h-10 w-full rounded border border-border bg-background text-foreground px-2" value={settings.worldMusicPace??'auto'} onChange={e=>update({worldMusicPace:e.target.value as WorldMusicPace})}>{(['auto','slow','medium','fast'] as const).map(v=><option key={v} value={v}>{v}</option>)}</select></label></div>
+  {surface!=="light"&&<label className="flex items-center gap-2 min-h-10"><input type="checkbox" className="h-5 w-5" checked={light?settings.worldAmbientEnabled!==false:settings.worldEffectsEnabled!==false} onChange={e=>update(light?{worldAmbientEnabled:e.target.checked}:{worldEffectsEnabled:e.target.checked})}/> {light?"Light sound effects":"World sound effects"}</label>}
+  <p role="status" className="text-xs break-words">{status.state} · {status.compositions} score requests this active session</p><p className="text-xs opacity-80">Adaptive mode follows simulated daylight, weather and activity. Manual style and pace changes take effect when the new composition is ready. Retro, action, electronic and hybrid arrangements exercise 8/16/32/64-bit guest arithmetic in the browser; PCM remains 16-bit. Browser playback may require a tap.</p>
+ </div>;
+}
+
 export function AudioMixerPanel({ showSettingsButton = true }: { showSettingsButton?: boolean }) {
   const { settings, updateSettings, mediaState, toggleMicrophone, toggleVoice } = useSarahStore();
   const { openWindow } = useWindowStore();
@@ -108,6 +126,10 @@ export function AudioMixerPanel({ showSettingsButton = true }: { showSettingsBut
       <div className="grid gap-3 rounded-lg border border-border/70 bg-background/50 p-3">
         <AudioSlider label="Master volume" value={masterVolume} onChange={(value) => setNumber("masterVolume", value)} />
         <AudioSlider label="Output volume" value={outputVolume} onChange={(value) => setNumber("outputVolume", value)} />
+        <WorldMusicControls />
+        <AudioSlider label="World music" value={clampNumber(settings.worldMusicVolume, 65, 0, 100)} onChange={(value) => setNumber("worldMusicVolume", value)} />
+        <AudioSlider label="World sound effects" value={clampNumber(settings.worldEffectsVolume, 45, 0, 100)} onChange={(value) => setNumber("worldEffectsVolume", value)} />
+        <AudioSlider label="Desktop theme effects" value={clampNumber(settings.themeSceneVolume, 35, 0, 100)} onChange={(value) => setNumber("themeSceneVolume", value)} />
         <AudioSlider label="Microphone gain" value={inputVolume} onChange={(value) => setNumber("inputVolume", value)} />
       </div>
 

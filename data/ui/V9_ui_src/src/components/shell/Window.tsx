@@ -2,6 +2,8 @@ import { useRef, useCallback, useEffect, useState, type ReactNode, type PointerE
 import { MessageCircle, X, Minus, Square, Maximize2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useWindowStore, type WindowState } from "@/stores/useWindowStore";
+import { useSarahStore } from "@/stores/useSarahStore";
+import { featurePresentation } from "@/lib/featurePresentation";
 import type { ShellFeatureDefinition } from "@/features/featureRegistry";
 
 interface WindowProps {
@@ -35,6 +37,8 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
   });
 
   const isFocused = focusedWindowId === win.id;
+  const mode = useSarahStore(s => s.settings.uiMode);
+  const displayTitle = featurePresentation(win.id, win.title, mode);
 
   // Handle drag start
   const handleDragStart = useCallback(
@@ -186,10 +190,10 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
               isFocused ? "bg-primary text-primary" : "bg-muted-foreground/50 text-muted-foreground/50",
             )}
           />
-          <span className="truncate">{win.title}</span>
-          <span className="hidden rounded border border-border/60 px-1.5 py-0.5 text-[10px] font-normal uppercase tracking-[0.14em] text-muted-foreground lg:inline">
+          <span className="truncate" title={win.title}>{displayTitle}</span>
+          {mode && mode !== "simple" && <span className="hidden rounded border border-border/60 px-1.5 py-0.5 text-[10px] font-normal uppercase tracking-[0.14em] text-muted-foreground lg:inline">
             Fabric Surface
-          </span>
+          </span>}
         </span>
 
         <div className="flex shrink-0 items-center gap-1">

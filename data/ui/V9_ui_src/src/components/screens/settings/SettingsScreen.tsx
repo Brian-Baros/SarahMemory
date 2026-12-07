@@ -11,6 +11,10 @@ import { useSarahStore } from '@/stores/useSarahStore';
 import { useNavigationStore } from "@/stores/useNavigationStore";
 import { api, speakWithSarahBrowserVoice } from '@/lib/api';
 import { toast } from 'sonner';
+import { applyThemeStyles } from '@/lib/themeStyles';
+import { ThemeSceneSettings } from '@/components/shell/ThemeSceneSettings';
+import { ThemeScene } from '@/components/shell/ThemeScene';
+import { resolveThemeScene, sceneIntensity, sceneSeed } from '@/lib/themeScenes';
 import { AudioMixerPanel } from '@/components/panels/audio-mixer/AudioMixerPanel';
 
 // Mode options for data source - matches app.py api_mode setting
@@ -31,6 +35,8 @@ const DEFAULT_THEMES = [
   { id: 'hal2000', name: 'HAL 2000', filename: 'HAL2000_Theme.css' },
   { id: 'skynet', name: 'Skynet', filename: 'Skynet_Theme.css' },
   { id: 'vibrant', name: 'Vibrant', filename: 'Vibrant_Theme.css' },
+  { id: 'wargames', name: 'WarGames', filename: 'WarGames_Theme.css' },
+  { id: 'hacktheplanet', name: 'Hack the Planet', filename: 'HackThePlanet_Theme.css' },
 ];
 
 const MODEL_FRIENDLY_CATEGORIES = [
@@ -201,8 +207,9 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
   useEffect(() => {
     const loadSavedTheme = async () => {
       try {
+        const before = useSarahStore.getState().settings.selectedTheme;
         const savedTheme = await api.settings.getSetting('theme');
-        if (savedTheme) {
+        if (!['wargames','hacktheplanet'].includes(before) && savedTheme && useSarahStore.getState().settings.selectedTheme === before) {
           updateSettings({ selectedTheme: savedTheme });
           applyTheme(savedTheme);
         }
@@ -494,34 +501,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
   };
 
   const applyTheme = (themeId: string) => {
-    // Find theme info
-    const availableThemes = themes.length > 0 ? themes : DEFAULT_THEMES;
-    const theme = availableThemes.find((t: any) => t.id === themeId);
-
-    if (theme) {
-      // Set data-theme attribute
-      document.documentElement.setAttribute('data-theme', themeId);
-
-      // Try to load the CSS file dynamically
-      const existingLink = document.getElementById('sarah-theme-css');
-      if (existingLink) {
-        existingLink.remove();
-      }
-
-      const link = document.createElement('link');
-      link.id = 'sarah-theme-css';
-      link.rel = 'stylesheet';
-
-      // Use the API base URL for backend themes, or local for defaults
-      const apiBase = import.meta.env.VITE_API_BASE_URL || '';
-      if (apiBase && !DEFAULT_THEMES.some((t) => t.id === themeId)) {
-        link.href = `${apiBase}/api/data/mods/themes/${theme.filename}`;
-      } else {
-        link.href = `/themes/${theme.filename}`;
-      }
-
-      document.head.appendChild(link);
-    }
+    applyThemeStyles(themeId, themes.length > 0 ? themes : DEFAULT_THEMES);
   };
 
   const handleWallpaperBrowse = () => {
@@ -629,7 +609,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
       }
 
       // Save theme to backend
-      await api.settings.setTheme(settings.selectedTheme);
+      if (!['wargames','hacktheplanet'].includes(settings.selectedTheme)) await api.settings.setTheme(settings.selectedTheme);
 
       // Save mode to backend using api_mode key (app.py convention)
       await api.settings.setSetting('api_mode', selectedMode);
@@ -805,6 +785,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
     { key: "panelOpacity", label: "Panel opacity", value: panelOpacity, min: 45, max: 100, suffix: "%" },
   ];
 
+  const previewScene = settings.themeWallpaperOverride === true ? resolveThemeScene(settings.selectedTheme) : undefined;
   const appearanceSection = (
     <div className="grid gap-4 xl:grid-cols-[0.9fr_1.1fr]">
       <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-3">
@@ -823,6 +804,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
           </SelectContent>
         </Select>
         <p className="text-xs text-muted-foreground">Themes are applied immediately for preview and persisted when saved.</p>
+        <ThemeSceneSettings />
       </div>
 
       <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-3">
@@ -919,8 +901,8 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
 
           <div className="rounded-lg border border-border bg-background/40 p-2">
             <div
-              className="aspect-video w-full overflow-hidden rounded-md border border-border bg-secondary"
-              style={wallpaperDraftUrl ? {
+              className="relative aspect-video w-full overflow-hidden rounded-md border border-border bg-secondary"
+              style={!previewScene && wallpaperDraftUrl ? {
                 backgroundImage: `linear-gradient(rgba(0,0,0,${Math.max(0, Math.min(0.85, backgroundOverlay / 100))}), rgba(0,0,0,${Math.max(0, Math.min(0.85, backgroundOverlay / 100))})), url("${wallpaperDraftUrl.replace(/"/g, '\\"')}")`,
                 backgroundSize: (settings as any).wallpaperMode === 'stretch' ? '100% 100%' : (settings as any).wallpaperMode === 'tile' ? 'auto' : ((settings as any).wallpaperMode || 'cover'),
                 backgroundRepeat: (settings as any).wallpaperMode === 'tile' ? 'repeat' : 'no-repeat',
@@ -928,7 +910,13 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
                 filter: `brightness(${backgroundBrightness}%) blur(${backgroundBlur}px)`,
               } : undefined}
             >
-              {!wallpaperDraftUrl && (
+              {previewScene && <>
+                <div className="absolute inset-0" style={{ filter: `brightness(${backgroundBrightness}%) blur(${backgroundBlur}px)` }}>
+                  <ThemeScene scene={previewScene} seed={sceneSeed(settings.themeSceneSeed)} intensity={sceneIntensity(settings.themeSceneIntensity)} animated={false} />
+                </div>
+                <div className="absolute inset-0 bg-background pointer-events-none" style={{ opacity: backgroundOverlay / 100 }} />
+              </>}
+              {!previewScene && !wallpaperDraftUrl && (
                 <div className="flex h-full items-center justify-center text-center text-xs text-muted-foreground">
                   No wallpaper selected
                 </div>
@@ -936,7 +924,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
             </div>
             <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
               <span>{wallpaperHasPendingChange ? 'Pending wallpaper change' : 'Current wallpaper'}</span>
-              <span>{wallpaperDraftUrl ? 'Preview active' : 'Default shell'}</span>
+              <span>{previewScene ? 'Theme scene preview (still)' : wallpaperDraftUrl ? 'Preview active' : 'Default shell'}</span>
             </div>
           </div>
         </div>

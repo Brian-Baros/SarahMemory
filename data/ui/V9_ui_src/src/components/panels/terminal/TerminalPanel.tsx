@@ -514,6 +514,19 @@ export function TerminalPanel() {
 
       const lower = text.toLowerCase();
 
+      if (/^\/forge(?:\s+|$)/i.test(text)) {
+        const objective = text.replace(/^\/forge\s*/i, "").trim().slice(0, 1200);
+        if (!objective) {
+          append("meta", "Usage: /forge <mission objective>. This prepares a NAILDE draft without launch.");
+        } else {
+          try { window.sessionStorage.setItem("sarah:forge:pending-objective", objective); } catch { /* optional */ }
+          dispatchUiActions([{ type: "set_screen", payload: { screen: "nailde" } }]);
+          window.dispatchEvent(new CustomEvent("sarah:forge-open", { detail: { objective } }));
+          append("meta", "SMAgent Forge draft sent to NAILDE. No agent execution or passport issuance occurred.");
+        }
+        return true;
+      }
+
       if (lower === "help" || lower === "/help") {
         append(
           "meta",
