@@ -74,3 +74,6 @@ body {
 .TLabel { background-color: transparent; color: #e8eef9; foreground: #e8eef9; font-family: sans-serif, Arial, sans-serif; font-size: 10pt; }
 .TButton { background-color: #1f2b3a; color: #e8eef9; foreground: #e8eef9; font-family: sans-serif, Arial, sans-serif; font-size: 10pt; bordercolor: #2b394b; }
 .ChatText { background-color: #0f1117; color: #e8eef9; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 10pt; }
+
+/* Local static fallback for the optional GCAIOS theme scene. */
+:root { --sarah-theme-scene-fallback: radial-gradient(ellipse at 65% 30%, #242a52, transparent 55%), radial-gradient(circle at 30% 70%, #1b2340, #020411 70%); }

@@ -1,0 +1,79 @@
+/* SarahMemory Unified Theme - Hack the Planet */
+:root {
+  color-scheme: dark;
+
+  --background: 258 49% 6%;
+  --foreground: 215 24% 91%;
+  --card: 260 45% 11%;
+  --card-foreground: 215 24% 91%;
+  --popover: 262 50% 9%;
+  --popover-foreground: 215 24% 91%;
+  --primary: 187 100% 55%;
+  --primary-foreground: 258 49% 6%;
+  --primary-rgb: 0, 229, 255;
+  --accent: 291 100% 70%;
+  --accent-foreground: 258 49% 6%;
+  --secondary: 266 32% 17%;
+  --secondary-foreground: 215 20% 85%;
+  --muted: 266 32% 18%;
+  --muted-foreground: 215 18% 65%;
+  --destructive: 0 72% 52%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 270 46% 33%;
+  --input: 218 22% 15%;
+  --ring: 187 100% 55%;
+  --bubble-user: 220 28% 17%;
+  --bubble-assistant: 220 24% 12%;
+  --status-online: 187 100% 55%;
+  --status-warning: 65 100% 46%;
+  --status-error: 0 85% 58%;
+  --status-info: 291 100% 70%;
+  --glow-primary: 187 100% 55%;
+  --glow-accent: 291 100% 70%;
+  --sidebar-background: 258 49% 6%;
+  --sidebar-foreground: 215 20% 85%;
+  --sidebar-primary: 187 100% 55%;
+  --sidebar-primary-foreground: 258 49% 6%;
+  --sidebar-accent: 266 32% 17%;
+  --sidebar-accent-foreground: 215 24% 91%;
+  --sidebar-border: 270 46% 33%;
+  --sidebar-ring: 187 100% 55%;
+  --sarah-material-alpha: 0.88;
+  --sarah-material-blur: 14px;
+  --sarah-material-border: 0.9;
+  --sarah-material-depth: 0 18px 42px rgb(0 0 0 / 0.38);
+  --sarah-glow-strength: 0.28;
+  --sarah-rail-halo: 187 100% 55%;
+
+  --bg: #07031a;
+  --panel: #1c1034;
+  --text: #e9eef6;
+  --muted-legacy: #a5b2c4;
+  --accent-legacy: #df65ff;
+  --border-legacy: #6e469d;
+  --btn: #261247;
+  --btnText: #e9eef6;
+  --bubble-user-legacy: #2a1749;
+  --bubble-sarah: #1c1234;
+  --chip: #22113a;
+}
+
+html,
+body {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace;
+}
+
+.bubble.user { background: var(--bubble-user-legacy); border: 1px solid var(--border-legacy); }
+.bubble.sarah { background: var(--bubble-sarah); border: 1px solid var(--border-legacy); }
+.btn { background: var(--btn); color: var(--btnText); border: 1px solid var(--border-legacy); }
+.small,.muted { color: hsl(var(--muted-foreground)); }
+
+.TFrame { background-color: #1c1034; }
+.TLabel { background-color: transparent; color: #df65ff; foreground: #df65ff; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 11pt; }
+.TButton { background-color: #261247; color: #df65ff; foreground: #df65ff; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 10pt; bordercolor: #6e469d; }
+.ChatText { background-color: #07031a; color: #df65ff; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 11pt; }
+
+/* Local static fallback for the optional GCAIOS theme scene. */
+:root { --sarah-theme-scene-fallback: repeating-linear-gradient(90deg, #080b11 0 3px, #1c1234 4px 5px); }

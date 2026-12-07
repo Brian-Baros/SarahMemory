@@ -1,0 +1,18 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+const src=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
+const out=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
+assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const bank=m.createThemeLearningSession(),runner=m.createBackgroundCurriculum(bank,15);
+const text=[],gradient={addColorStop(){}};const ctx=new Proxy({}, {get(o,k){if(k==='createLinearGradient'||k==='createRadialGradient')return ()=>gradient;if(k==='fillText')return s=>text.push(s);return o[k]??(()=>{});},set(o,k,v){o[k]=v;return true;}});
+const start=bank.ticTacToe.games;for(let i=0;i<2000;i++)runner.tick();
+const before=m.themeLearningSummary(bank);assert(bank.ticTacToe.games>start&&bank.civilization.tick>0&&before.languageRounds>0&&before.expansionRounds>0&&before.tron>0&&before.voyager>0&&before.light>0&&before.vibrant>0, before);
+const draw=m.createScene(ctx,'skynet',1440,810,15,'medium',undefined,bank);m.setThemeCognitiveActivity({organs:{Neuron:true},neuronRunning:true,neuronQueue:0,neuronInFlight:0,synapesRunning:true,receivedAt:Date.now(),coreEntries:{'SarahMemoryResearch.py':{calls:5,lastAt:Date.now()}}});draw(1,.1);assert(text.some(s=>s.includes('SarahMemoryResearch.py')&&s.includes('×5')));assert(text.some(s=>s.includes('RECENT CORE FUNCTION ENTRIES')));
+for(let i=0;i<2000;i++)runner.tick();const after=m.themeLearningSummary(bank);assert(after.games>before.games&&after.languageRounds>before.languageRounds&&after.expansionRounds>before.expansionRounds&&after.tron>before.tron);
+const tick=bank.civilization.tick;const light=m.createScene(ctx,'light',800,450,15,'low',undefined,bank,true);light(20,.1);assert.equal(bank.civilization.tick,tick);
+const store=new Map(),storage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};assert(m.saveThemeLearning(bank,storage));const restored=m.loadThemeLearning(storage);assert(restored&&restored.ticTacToe.games===bank.ticTacToe.games&&restored.civilization.tick===tick);assert.equal(restored.languageRecords.reduce((n,r)=>n+r.rounds,0),after.languageRounds);
+console.log(JSON.stringify({jobs:runner.names.length,steps:runner.steps,first:before,second:after,checkpoint:store.get(m.THEME_LEARNING_KEY).length,civilizationTick:tick}));
+console.log('PASS background curriculum progress, shared bank across SKYNET/Light rendering, observer integrity, persisted learning, CORE entry display');

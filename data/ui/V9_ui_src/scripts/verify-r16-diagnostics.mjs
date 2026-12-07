@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+const src=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
+const out=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
+assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const text=[],gradient={addColorStop(){}};const ctx=new Proxy({}, {get(o,k){if(k==='createLinearGradient'||k==='createRadialGradient')return ()=>gradient;if(k==='fillText')return (s)=>text.push(s);return o[k]??(()=>{});},set(o,k,v){o[k]=v;return true;}});
+const draw=m.createScene(ctx,'skynet',1440,810,9,'medium',undefined,m.createThemeLearningSession());
+const base={organs:{Neuron:true},neuronRunning:true,neuronQueue:0,neuronInFlight:0,synapesRunning:true,receivedAt:Date.now()};
+m.setThemeCognitiveActivity(base);draw(0,.1);assert(text.some(s=>s.includes('CHAT RELEASES —/—')));assert(text.some(s=>s.includes('MCP NOT OBSERVED')));
+const stage=(outcomes,last,lastMs)=>({count:Object.values(outcomes).reduce((a,b)=>a+b,0),outcomes,last,lastMs,meanMs:lastMs});
+const diagnostics={stages:{chat:stage({answered:2,gap:1,held:1},'gap',100),model:stage({hit:2,miss:1},'hit',42),research:stage({miss:1},'miss',21),compare:stage({rejected:1},'rejected',3),recovery:stage({accepted:1},'accepted',5)},mcp:{ok:false,steps:3,errors:1,elapsedMs:12,completedAt:Date.now()/1000}};
+m.setThemeCognitiveActivity({...base,diagnostics});text.length=0;draw(1,.1);for(const expected of ['CHAT RELEASES 2/4  GAPS 1  HELD 1','MODEL OUTPUT 2/3  LAST hit  42 ms','RESEARCH miss  COMPARE rejected  RECOVERY accepted','MCP LAST FAIL / 3 STEPS / 12 ms'])assert(text.some(s=>s.includes(expected)),expected);
+m.setThemeCognitiveActivity({...base,diagnostics:{...diagnostics,modelDetails:{local_llm:{reason:'runtime_missing',elapsedMs:13},ollama:{reason:'provider_disabled',elapsedMs:0}}}});text.length=0;draw(2,.1);assert(text.some(s=>s.includes('LOCAL MODEL: local_llm runtime_missing / ollama provider_disabled')));
+m.setThemeCognitiveActivity();console.log('PASS: SKYNET diagnostic renderer displays supplied measured counters and unavailable values, provider failure detail, unavailable values and no invented readiness or MCP result');

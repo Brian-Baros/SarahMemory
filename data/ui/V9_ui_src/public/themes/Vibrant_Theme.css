@@ -76,3 +76,6 @@ a { color: var(--accent-legacy); }
 .TLabel { background-color: transparent; color: #f3f6ff; foreground: #f3f6ff; font-family: sans-serif, Arial, sans-serif; font-size: 10pt; }
 .TButton { background-color: #1a1f38; color: #f3f6ff; foreground: #f3f6ff; font-family: sans-serif, Arial, sans-serif; font-size: 10pt; bordercolor: #2c355c; }
 .ChatText { background-color: #0f1016; color: #f3f6ff; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 10pt; }
+
+/* Local static fallback for the optional GCAIOS theme scene. */
+:root { --sarah-theme-scene-fallback: radial-gradient(ellipse at 25% 30%, #6639a1, transparent 55%), radial-gradient(ellipse at 85% 70%, #b54563, transparent 55%), #17142d; }

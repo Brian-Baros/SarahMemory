@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+const source=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
+const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext}}).outputText;
+const m=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const bank=m.createThemeLearningSession();
+const pac=m.createPacGame(45,bank.pacman,bank.riders,bank.pacProgress);
+for(let i=0;i<10000;i++)pac.step();
+assert(pac.games>0);assert(bank.pacProgress.bestScore>0);assert.equal(pac.best,bank.pacProgress.bestScore);assert.equal(Math.max(...bank.pacProgress.byLevel),pac.best);
+const tet=m.createTetrisPuzzle(24,bank.tetris,bank.tetrisProgress);
+for(let i=0;i<50000&&!tet.ended;i++)tet.step(.5);
+assert(tet.score>0);assert.equal(tet.bestScore,bank.tetrisProgress.bestScore);assert.equal(bank.tetrisProgress.byStart[tet.startLevel],tet.score);
+// Preseed successful episodes to exercise advanced curriculum without claiming live training.
+bank.cubeProgress.solved=297;bank.sudokuProgress.solved=297;
+const cube=m.createCubePuzzle(17,bank.cube,bank.cubeProgress);assert.equal(cube.level,100);assert.equal(cube.scramble,405);for(let i=0;i<405;i++)cube.step();assert(cube.ended&&cube.solved());assert.equal(bank.cubeProgress.solved,298);
+const sudoku=m.createSudokuPuzzle(77,bank.sudoku,bank.sudokuProgress);assert.equal(sudoku.level,100);for(let i=0;i<10001&&!sudoku.ended;i++)sudoku.step();assert(sudoku.success);assert(sudoku.clues<=30);assert.equal(bank.sudokuProgress.solved,298);
+const map=new Map(),storage={getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};
+assert(m.saveThemeLearning(bank,storage));const raw=map.get(m.THEME_LEARNING_KEY);const restored=m.loadThemeLearning(storage);assert(restored);for(const k of ['pacProgress','tetrisProgress','cubeProgress','sudokuProgress'])assert.deepEqual(restored[k],bank[k]);assert(raw.length<=m.THEME_LEARNING_MAX_CHARS);
+assert.equal(m.createPacGame(46,restored.pacman,restored.riders,restored.pacProgress).best,pac.best);assert.equal(m.createTetrisPuzzle(46,restored.tetris,restored.tetrisProgress).bestScore,tet.bestScore);
+assert.equal(m.createCubePuzzle(18,restored.cube,restored.cubeProgress).level,100);assert.equal(m.createSudokuPuzzle(78,restored.sudoku,restored.sudokuProgress).level,100);
+const old=JSON.parse(raw);for(const key of ['pacProgress','cubeProgress','sudokuProgress'])delete old.games[key];delete old.games.tetrisProgress.bestScore;delete old.games.tetrisProgress.byStart;map.set(m.THEME_LEARNING_KEY,JSON.stringify(old));assert(m.loadThemeLearning(storage));
+console.log(JSON.stringify({pacEpisodes:pac.games,pacBest:pac.best,tetrisScore:tet.score,tetrisLevel:tet.level,cubeScramble:cube.scramble,sudokuClues:sudoku.clues,sudokuNodes:sudoku.nodes,checkpointChars:raw.length,restored:true,legacy:true}));
