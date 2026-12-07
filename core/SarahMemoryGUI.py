@@ -2633,6 +2633,15 @@ def run_gui():
                     except Exception:
                         return {"text": ""}
 
+            # R33: local embedded workstation has its own persistent browser profile.
+            # Presentation marker only; never an authorization credential.
+            from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+            parsed = urlsplit(url)
+            local_shell = parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            if ui_mode == "custom" and local_shell:
+                query = dict(parse_qsl(parsed.query, keep_blank_values=True))
+                query["sarah_shell"] = "native"
+                url = urlunsplit(parsed._replace(query=urlencode(query)))
             # Launch window
             webview.create_window(
                 "SarahMemory — Web UI",
@@ -2640,13 +2649,23 @@ def run_gui():
                 js_api=_WebBridge(),
                 width=1180,
                 height=840,
+                min_size=(640, 480),
                 resizable=True
             )
             try:
                 # Serve files over localhost to grant persistent media permissions
-                webview.start(http_server=True)  # choose best backend automatically
+                import inspect
+                start_kwargs = {"http_server": True}
+                params = inspect.signature(webview.start).parameters
+                if ui_mode == "custom" and local_shell and "private_mode" in params:
+                    start_kwargs["private_mode"] = False
+                    if "storage_path" in params:
+                        storage = os.path.join(base_dir, "data", "webview-profile")
+                        os.makedirs(storage, exist_ok=True)
+                        start_kwargs["storage_path"] = storage
+                webview.start(**start_kwargs)
             except Exception:
-                pass
+                logger.exception("[WebUI] Native shell startup failed")
             return  # do not launch legacy Tk when Web UI is active
 
     # --- Legacy Tk GUI fallback ---

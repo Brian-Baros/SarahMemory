@@ -892,15 +892,45 @@ def _try_pytesseract_text(img):
     except Exception:
         return None
 
-def _detect_face_boxes(frame):
+_FACE_OBSERVATION_LOCK = threading.Lock()
+_FACE_OBSERVATION_CASCADE = None
+
+
+def observe_face_positions(frame):
+    """Local, identity-free face positions; no storage, device access or model training."""
+    global _FACE_OBSERVATION_CASCADE
+    if frame is None or not _FACE_OBSERVATION_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "face_detector_busy_or_no_frame", "boxes": []}
     try:
-        import cv2
-        face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        h, w = frame.shape[:2]
+        if h < 30 or w < 30:
+            return {"ok": False, "error": "frame_too_small", "boxes": []}
+        if _FACE_OBSERVATION_CASCADE is None:
+            cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+            if cascade.empty():
+                return {"ok": False, "error": "face_detector_unavailable", "boxes": []}
+            _FACE_OBSERVATION_CASCADE = cascade
+        scale = min(1.0, 480.0 / w, 360.0 / h)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = face_cascade.detectMultiScale(gray, 1.2, 5, minSize=(50,50))
-        return faces if isinstance(faces, (list,tuple)) else []
+        if scale < 1.0:
+            gray = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+        boxes = _FACE_OBSERVATION_CASCADE.detectMultiScale(gray, 1.2, 5, minSize=(30, 30))
+        result = []
+        # OpenCV normally returns an ndarray, not a list or tuple.
+        for x, y, bw, bh in sorted(boxes, key=lambda b: int(b[2]) * int(b[3]), reverse=True)[:8]:
+            x0, y0 = max(0, round(x / scale)), max(0, round(y / scale))
+            x1, y1 = min(w, round((x + bw) / scale)), min(h, round((y + bh) / scale))
+            if x1 > x0 and y1 > y0:
+                result.append((x0, y0, x1 - x0, y1 - y0))
+        return {"ok": True, "boxes": result}
     except Exception:
-        return []
+        return {"ok": False, "error": "face_detection_failed", "boxes": []}
+    finally:
+        _FACE_OBSERVATION_LOCK.release()
+
+
+def _detect_face_boxes(frame):
+    return observe_face_positions(frame).get("boxes", [])
 
 def _detect_eyeglasses(frame, face_box):
     # Use OpenCV eyeglasses cascade around the eye region; fallback heuristic on edges
@@ -1442,13 +1472,11 @@ def _build_visual_findings(question_or_payload: Any, frame: Optional[np.ndarray]
     findings["observed_subjects"] = [d.get("label") for d in detections[:12] if d.get("label")]
     findings["subject_candidates"] = list(dict.fromkeys(findings["observed_subjects"]))
 
-    face = _largest_face_box(frame)
-    faces = _detect_face_boxes(frame) or []
-    try:
-        face_count = len(list(faces))
-    except Exception:
-        face_count = 0
-    findings["faces"]["count"] = face_count
+    face_observation = observe_face_positions(frame)
+    faces = face_observation.get("boxes", [])
+    face = faces[0] if faces else None
+    findings["faces"]["count"] = len(faces)
+    findings["faces"]["detector_available"] = face_observation.get("ok") is True
     if face:
         findings["resolved_subject"] = findings["resolved_subject"] or "face"
         findings["faces"]["glasses"] = _detect_eyeglasses(frame, face)
@@ -1689,9 +1717,12 @@ def _answer_from_visual_findings(findings: Dict[str, Any]) -> str:
         return f"I can see the {subject}; preliminary style assessment: {assessment}."
 
     if query_type in ("scene_summary", "detect_objects"):
-        observed = findings.get("observed_subjects") or []
+        observed = list(findings.get("observed_subjects") or [])
+        count = int((findings.get("faces") or {}).get("count") or 0)
+        if count > 0 and not any(str(label).lower() in {"person", "face", "human"} for label in observed):
+            observed.insert(0, f"{count} visible face" + ("s" if count != 1 else ""))
         if observed:
-            return "I see " + ", ".join(observed[:8]) + "."
+            return "In the current camera image, I detect " + ", ".join(dict.fromkeys(observed[:8])) + "."
         return "I can't see anything clearly right now."
 
     return "I understood the visual request, but I need a clearer frame or more specific target."
@@ -1801,3 +1832,96 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
         return packet
 # --- SML ORGAN ADAPTER END ---
 
+
+
+# R22/R23: optional, user-installed local landmark detectors. No downloads,
+# biometric enrollment, raw landmark persistence, or execution authority.
+_AVATAR_LANDMARK_LOCK = __import__('threading').Lock()
+_AVATAR_LANDMARK_MODELS = {}
+
+
+def avatar_landmark_gesture(points):
+    """Classify a single observed posture, not a temporal action or identity.
+
+    Input is MediaPipe Pose's normalized landmarks. Require visible shoulders,
+    elbows and wrists; infer only a small allowlisted set of static postures.
+    """
+    import math
+    if not isinstance(points, (list, tuple)) or len(points) != 33:
+        return 'no_pose'
+    def read(index):
+        p = points[index]
+        if not isinstance(p, (list, tuple)) or len(p) != 4:
+            raise ValueError('invalid_landmark')
+        x,y,z,v = map(float,p)
+        if not all(math.isfinite(a) for a in (x,y,z,v)) or not 0 <= v <= 1 or v < .65 or not (-.2 <= x <= 1.2 and -.2 <= y <= 1.2):
+            raise ValueError('low_confidence')
+        return x,y
+    try:
+        ls,rs,le,re,lw,rw = (read(i) for i in (11,12,13,14,15,16))
+        width = math.hypot(ls[0]-rs[0],ls[1]-rs[1])
+        if width < .045: return 'no_pose'
+        raised = (lw[1] < ls[1] - .35*width and le[1] < ls[1]+.35*width,
+                  rw[1] < rs[1] - .35*width and re[1] < rs[1]+.35*width)
+        if all(raised): return 'both_hands_raised'
+        if any(raised): return 'one_hand_raised'
+        if abs(lw[0]-rw[0]) > 2.4*width and abs(lw[1]-ls[1])<.65*width and abs(rw[1]-rs[1])<.65*width:
+            return 'arms_open'
+        return 'neutral'
+    except (TypeError,ValueError,OverflowError):
+        return 'no_pose'
+
+
+def observe_avatar_landmarks(frame):
+    """Local opt-in sample. Returns only posture and count summaries.
+
+    Requires separately installed MediaPipe Tasks and explicitly provisioned
+    self-contained .task models. No implicit installation or network access.
+    """
+    from pathlib import Path
+    result = {'ok':False,'status':'landmark_runtime_unavailable','posture':'no_pose','hands':0,'hand_status':'unavailable','execution_authority':False}
+    if not _AVATAR_LANDMARK_LOCK.acquire(blocking=False):
+        return {**result,'status':'landmark_busy'}
+    try:
+        import mediapipe as mp
+        from mediapipe.tasks import python as mp_python
+        from mediapipe.tasks.python import vision
+        import SarahMemoryGlobals as settings
+        import cv2
+        root=Path(settings.MODELS_DIR).resolve(strict=True)
+        folder=(root/'avatar_landmarks').resolve(strict=True)
+        if root not in folder.parents: return {**result,'status':'model_path_denied'}
+        def detector(kind,filename):
+            if kind in _AVATAR_LANDMARK_MODELS: return _AVATAR_LANDMARK_MODELS[kind]
+            f=(folder/filename).resolve(strict=True)
+            if folder not in f.parents or not f.is_file() or not 0<f.stat().st_size<=64*1024*1024:
+                raise ValueError('invalid_model')
+            base=mp_python.BaseOptions(model_asset_path=str(f))
+            if kind=='pose':
+                options=vision.PoseLandmarkerOptions(base_options=base,running_mode=vision.RunningMode.IMAGE,num_poses=1,min_pose_detection_confidence=.65,min_pose_presence_confidence=.65)
+                obj=vision.PoseLandmarker.create_from_options(options)
+            else:
+                options=vision.HandLandmarkerOptions(base_options=base,running_mode=vision.RunningMode.IMAGE,num_hands=2,min_hand_detection_confidence=.65,min_hand_presence_confidence=.65)
+                obj=vision.HandLandmarker.create_from_options(options)
+            _AVATAR_LANDMARK_MODELS[kind]=obj
+            return obj
+        h,w=frame.shape[:2]
+        if h<1 or w<1: return {**result,'status':'invalid_frame'}
+        scale=min(1.,480/w,360/h)
+        small=cv2.resize(frame,(max(1,int(w*scale)),max(1,int(h*scale))),interpolation=cv2.INTER_AREA) if scale<1 else frame
+        image=mp.Image(image_format=mp.ImageFormat.SRGB,data=cv2.cvtColor(small,cv2.COLOR_BGR2RGB))
+        pose=detector('pose','pose_landmarker_lite.task').detect(image)
+        posture='no_pose'
+        if pose.pose_landmarks:
+            posture=avatar_landmark_gesture([(p.x,p.y,p.z,p.visibility) for p in pose.pose_landmarks[0]])
+        result.update(ok=True,status='pose_observed' if posture!='no_pose' else 'no_pose',posture=posture)
+        try:
+            hands=detector('hand','hand_landmarker.task').detect(image)
+            result.update(hands=min(2,len(hands.hand_landmarks)),hand_status='observed')
+        except (ImportError,OSError,ValueError,RuntimeError):
+            result['hand_status']='unavailable'
+        return result
+    except ImportError: return result
+    except (FileNotFoundError,NotADirectoryError): return {**result,'status':'landmark_model_missing'}
+    except Exception: return {**result,'status':'landmark_detector_error'}
+    finally: _AVATAR_LANDMARK_LOCK.release()

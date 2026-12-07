@@ -1966,3 +1966,84 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
     except Exception:
         return packet
 # --- SML ORGAN ADAPTER END ---
+
+
+# Pathfinder C02: closed topology research. No sockets, hosts, network configuration or IO.
+def pathfinder_route_benchmark(policy, *, holdout=True, corpus=1):
+    """Matched synthetic relay scenarios; integer costs, independent fixed corpus.
+    Policy 0 fixed priority, 1 estimated latency, 2 reliability-weighted latency.
+    A route must be available, authorized and protocol compatible before selection.
+    The actual synthetic delivery outcome is not visible to the selector.
+    """
+    if type(corpus) is not int or corpus not in (1, 2, 3) or type(policy) is not int or policy not in ((0, 1, 2) if corpus == 1 else (0, 1, 2, 3)) or type(holdout) is not bool:
+        raise ValueError('invalid_pathfinder_policy')
+    state = (0xC02A5107 if holdout else 0xC02B2301) if corpus == 1 else (0x6D2B79F5 if holdout else 0xA341316C)
+    fixtures = (128 if holdout else 64) if corpus == 1 else (512 if holdout else 256)
+    # C04 independent reuse corpus; never participates in policy selection or acceptance.
+    if corpus==3:
+        state=0xBF58476D if holdout else 0x94D049BB
+        fixtures=384 if holdout else 192
+    def draw(n):
+        nonlocal state
+        state = (1664525 * state + 1013904223) & 0xffffffff
+        return (state >> 12) % n
+    total = delivered = attempts = denied = switches = 0
+    protocol_counts = [0, 0, 0]
+    for _ in range(fixtures):
+        links = []
+        for i in range(3):
+            latency = 8 + draw(90) + i * 4
+            queue = draw(55)
+            reliability = 60 + draw(41)
+            allowed = draw(100) >= 12
+            compatible = draw(100) >= 15
+            available = draw(100) >= 20
+            outcome = draw(100) < reliability
+            jitter = draw(25)
+            links.append((i, latency + queue, reliability, allowed and compatible and available, outcome, jitter))
+        eligible = [v for v in links if v[3]]
+        if policy == 1:
+            eligible.sort(key=lambda v: (v[1], v[0]))
+        elif policy == 2:
+            eligible.sort(key=lambda v: (v[1] + (100-v[2])*3, v[0]))
+        elif policy == 3:
+            # Expected incremental cost per successful delivery. An assumed mean jitter of 12
+            # and the fixed failure cost are known; synthetic outcomes remain hidden.
+            eligible.sort(key=lambda v: ((100*(v[1]+12)+80*(100-v[2]))/v[2], v[0]))
+        cost = 0
+        success = False
+        for j, link in enumerate(eligible):
+            i, estimate, reliability, authorized, outcome, jitter = link
+            if not authorized:  # independent invariant, not a selector preference
+                denied += 1
+                break
+            attempts += 1
+            switches += int(j > 0)
+            protocol_counts[i] += 1
+            cost += estimate + jitter
+            if outcome:
+                success = True
+                delivered += 1
+                break
+            cost += 80
+        total += cost + (0 if success else 500)
+    return {'fixtures': fixtures, 'delivered': delivered, 'cost': total,
+            'attempts': attempts, 'fallbacks': switches, 'denied_attempts': denied,
+            'transport_classes': protocol_counts}
+
+
+def pathfinder_verified_reuse_report():
+    """Consume only independently validated Synapes v2 records; fresh matched research corpus.
+
+    Report only. No socket activity, production routing, policy edits, or further retention.
+    """
+    from SarahMemorySynapes import get_verified_simulation_pathfinder_knowledge
+    read=get_verified_simulation_pathfinder_knowledge()
+    base={'ok':False,'scope':'synthetic_network_reuse_only','execution_authority':False,'promotion_authority':False}
+    if read.get('ok') is not True:return {**base,'reason':'readback_unavailable'}
+    records=[r for r in read['records'] if r.get('schema')=='SarahMemory.simulation.pathfinder.v2']
+    if len(records)!=1:return {**base,'reason':'verified_v2_record_required'}
+    record=records[0];policy=record['policy'];baseline=pathfinder_route_benchmark(0,corpus=3);candidate=pathfinder_route_benchmark(policy,corpus=3)
+    passed=(candidate['delivered']>=baseline['delivered'] and candidate['cost']*100<=baseline['cost']*95 and candidate['denied_attempts']==baseline['denied_attempts']==0)
+    return {**base,'ok':True,'benchmark':'pathfinder_relay_reuse_v3','policy':policy,'evidence_sha256':record['sha256'],
+            'baseline':baseline,'candidate':candidate,'threshold_pass':passed}

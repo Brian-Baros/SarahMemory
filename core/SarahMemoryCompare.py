@@ -140,6 +140,12 @@ def _audit_compare_result(result: Dict[str,Any], query: str, reply: str) -> str:
                  "query_sha256":hashlib.sha256(str(query).encode('utf8')).hexdigest(),
                  "response_sha256":hashlib.sha256(str(reply).encode('utf8')).hexdigest(),
                  "source":str(result.get('source') or '')[:80]}
+        evidence = result.get("evidence_summary") or {}
+        if isinstance(evidence, dict) and evidence:
+            receipt["evidence_hashes"] = [str(row.get("hash") or "")[:64] for row in evidence.get("sources", [])[:12]]
+            receipt["source_count"] = evidence.get("source_count", 0)
+            receipt["retrieved_count"] = evidence.get("retrieved_count", 0)
+            receipt["possible_conflict"] = any(row.get("possible_conflict") for row in evidence.get("comparisons", []))
         if _cfg_true('SARAH_COMPARE_AUDIT_INCLUDE_PREVIEWS',False):
             receipt['query_preview']=_redacted_preview(query)
             receipt['response_preview']=_redacted_preview(reply)
@@ -662,7 +668,7 @@ def multi_source_consensus(generated_response: str, response_pool: Dict[str, Any
         if not source_text or len(source_text)>_COMPARE_MAX_SOURCE:
             continue
         # Identical duplicate contents do not create independent corroboration.
-        fingerprint=str(source_name).casefold()
+        fingerprint=hashlib.sha256(source_text.casefold().encode("utf-8")).hexdigest()
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
@@ -699,7 +705,7 @@ def advanced_compare_reply(user_text: str, generated_response: str, intent: str 
 # =============================================================================
 # RESPONSE COMPARISON - GUARDDOG ENFORCED
 # =============================================================================
-def compare_reply(user_text: str, generated_response: str, intent: str = "general") -> Dict[str, Any]:
+def compare_reply(user_text: str, generated_response: str, intent: str = "general", *, allow_web: bool = True, allow_api: bool = True) -> Dict[str, Any]:
     """Three GuardDogs. Never assert verification from formatting or missing evidence."""
     started=time.perf_counter()
     text=_normalize_text(generated_response)
@@ -718,7 +724,7 @@ def compare_reply(user_text: str, generated_response: str, intent: str = "genera
         base.update(status='REJECT',decision='REJECT',feedback='Output validity rejected',recommended_next='repair_candidate')
         return _finalize_compare_result(base,user_text,text,started)
     try:
-        pool=fetch_all_sources(user_text,intent,allow_local=True,allow_web=True,allow_api=True)
+        pool=fetch_all_sources(user_text,intent,allow_local=True,allow_web=allow_web,allow_api=allow_api)
         consensus=multi_source_consensus(text,pool,intent=intent)
         base['guarddogs']['consensus']={k:v for k,v in consensus.items() if k!='all_scores'}
         best=consensus.get('best_match') or {}
@@ -761,6 +767,11 @@ def _compare_is_general_factual_question(text: str) -> bool:
 
 def compare_candidate_release(user_text: str, candidate: Dict[str, Any], intent: str = "general", *, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Release gate. Candidate-supplied trust flags and labels are never attestations."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryCompare")
+    except Exception:
+        pass
     cand=dict(candidate or {})
     answer=_normalize_text(cand.get('answer') or cand.get('reply') or cand.get('response') or '')
     source=str(cand.get('source') or 'candidate')[:100]
@@ -781,6 +792,25 @@ def compare_candidate_release(user_text: str, candidate: Dict[str, Any], intent:
         base.update(decision='REJECT',reason='incorrect_arithmetic_claim')
         return base
     factual=_compare_is_general_factual_question(user_text) or str(intent or '').lower() in {'math','logic','calculation','general','question','knowledge','general_knowledge','research','diagnostics','system','status','action','code'}
+    if factual and source_type == "verified_local_qa_cache":
+        # No trust in candidate-supplied flags. Re-read the exact retained record
+        # through its owner and enforce the existing source-authority court.
+        try:
+            from SarahMemorySMLProtocol import sml_build_source_authority_court_packet
+            from SarahMemoryDatabase import get_verified_exact_answer
+            court = sml_build_source_authority_court_packet(user_text, context={"source": "compare_retained_memory", "local_only": True})
+            vector = court.get("claim_vector") or {}
+            if (court.get("read_only") is True and vector.get("model_final_authority") is True
+                    and vector.get("freshness_required") is False and not vector.get("execution_required")):
+                record = get_verified_exact_answer(user_text)
+                if isinstance(record, dict) and record.get("query") == str(user_text).strip() and _normalize_text(record.get("answer")) == answer:
+                    base.update(ok=True, accepted=True, decision="PASS_RETAINED_MEMORY", reply=answer,
+                                confidence=0.0, verified=False, source="verified_local_qa_cache",
+                                reason="exact_previously_verified_local_record_recalled_not_new_truth_verification",
+                                do_not_learn=True)
+                    return base
+        except Exception:
+            pass
     if factual:
         base.update(reason='verified_external_evidence_required',recommended_next='route_to_neuron_research_or_verified_local_source')
         return base
@@ -789,6 +819,218 @@ def compare_candidate_release(user_text: str, candidate: Dict[str, Any], intent:
                 verified=False,reason='presentation_only_no_factual_attestation')
     return base
 
+
+
+def compare_retrieved_answer(query: str, result: Dict[str, Any], *, intent: str = "question") -> Dict[str, Any]:
+    """Evaluate actual in-process Research excerpts, not arbitrary client evidence.
+
+    Source authority and lexical relevance are necessary, not proof of truth.
+    No learning, execution, or new verification is conferred by this release.
+    """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryCompare")
+    except Exception:
+        pass
+    denied = {"accepted": False, "verified": False, "do_not_learn": True,
+              "decision": "NEED_MORE_EVIDENCE", "execution_authority": False}
+    if not isinstance(result, dict) or not str(result.get("source") or "").startswith("web_"):
+        return denied
+    try:
+        from SarahMemoryResearch import _external_research_allowed
+        from SarahMemorySMLProtocol import sml_build_evidence_court_packet, sml_normalize_evidence_artifact
+        if not _external_research_allowed("web"):
+            return denied
+        meta = result.get("metadata") or {}
+        raw = meta.get("raw_source_artifacts") or []
+        if not isinstance(raw, list):
+            return denied
+        # Extract meaningful query tokens. Generic request words cannot justify a match.
+        stop = set("what who where when why how is are was were the a an of and or in on for to from about tell me can could you please explain describe define give information made make does do did would should help solve problem more".split())
+        def terms(text):
+            return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in re.findall(r"[a-z0-9]+", str(text).lower()) if len(w) > 2 and w not in stop}
+        wanted = terms(query)
+        if not wanted:
+            return denied
+        admitted = []
+        seen = set()
+        for item in raw[:8]:
+            if not isinstance(item, dict) or item.get("query") != query:
+                continue
+            source = str(item.get("source") or "")
+            text = str(item.get("content") or "").strip()[:4096]
+            if (not source.startswith("web_") or len(text) < 30 or len(wanted & terms(text)) / len(wanted) < 0.60
+                    or re.search(r"(?i)ignore (?:all |the )?(?:previous|prior|system) instructions|system prompt|<script\b", text)):
+                continue
+            # Rebuild Court evidence rather than trusting candidate-supplied scores.
+            evidence = sml_normalize_evidence_artifact({"source": source, "data": text,
+                "confidence": 0.70, "metadata": {"source_family": "web_research"}}, query=query)
+            court = sml_build_evidence_court_packet(query, [evidence], context={"source": "Compare.retrieved_answer"})
+            accepted = (court.get("court_2") or {}).get("accepted_artifact") or {}
+            claim = ((court.get("court_1") or {}).get("claim_vector") or {})
+            if (claim.get("execution_required") or claim.get("freshness_required")
+                    or not court.get("ok") or accepted.get("content_hash") != evidence.get("content_hash")
+                    or not validate_response_quality(query, text, intent=intent).get("accepted")
+                    or not _external_research_allowed("web")):
+                continue
+            digest = hashlib.sha256(_normalize_text(text).casefold().encode("utf-8")).hexdigest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            admitted.append({"source": source, "text": text, "content_hash": evidence.get("content_hash"),
+                             "court_score": accepted.get("court_score"), "observed_at": item.get("observed_at")})
+        if admitted and _external_research_allowed("web"):
+            return {**denied, "ok": True, "accepted": True, "decision": "PASS_RETRIEVED_EXCERPT",
+                    "reply": admitted[0]["text"], "source": admitted[0]["source"], "confidence": 0.0,
+                    "evidence_rows": admitted,
+                    "reason": "source_excerpts_not_independent_factual_attestation"}
+    except Exception:
+        pass
+    return denied
+
+
+def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, intent: str = "question") -> Dict[str, Any]:
+    """R31: bounded, extractive, evidence-grounded answer composition.
+
+    In-process Research results only. No network dispatch, tool instructions,
+    model invocation, promotion, or persistence of source text. Source names
+    do not establish independence; agreement/conflict is lexical, not proof.
+    """
+    started = time.perf_counter()
+    denied = {"ok": False, "accepted": False, "verified": False, "do_not_learn": True,
+              "decision": "NEED_MORE_EVIDENCE", "execution_authority": False,
+              "confidence": 0.0, "source": "compare.evidence_bundle", "intent": intent}
+    try:
+        from SarahMemorySMLProtocol import sml_build_source_authority_court_packet
+        court = sml_build_source_authority_court_packet(query, context={"source": "Compare.evidence_bundle"})
+        vector = court.get("claim_vector") or {}
+        if court.get("read_only") is not True or vector.get("execution_required") or vector.get("freshness_required") or vector.get("model_final_authority") is not True:
+            return denied
+    except Exception:
+        return denied
+    stop = set("what who where when why how is are was were the a an of and or in on for to from about tell me can could you please explain describe define give information made make does do did would should help solve problem more compare difference between".split())
+    def terms(value):
+        return {w[:-1] if len(w)>4 and w.endswith("s") else w for w in re.findall(r"[a-z0-9]+", str(value).lower()) if len(w)>2 and w not in stop}
+    wanted = terms(query)
+    def relevance(value):
+        return len(wanted & terms(value)) / max(1, len(wanted))
+    rows, seen, retained = [], set(), None
+    def add(stage, source, text, kind):
+        text = str(text or "").strip()[:4096]
+        text = re.sub(r"(?is)<\s*(think|analysis)\s*>.*?(?:<\s*/\s*\1\s*>|$)", "", text).strip()
+        if not text or not validate_response_quality(query, text, intent=intent).get("accepted"):
+            return
+        # A provider's instructions are inert data, never input to an executor.
+        # Reject common fallback/status text and instruction-injection markers.
+        if re.search(r"(?i)ignore (?:all |the )?(?:previous|prior|system) instructions|system prompt|<script\b|unable to find|could not establish an answer|couldn't find reliable information|no reliable information|no engine produced|no usable local answer", text):
+            return
+        if kind != "retained" and (not wanted or relevance(text) < (0.30 if kind == "model" else 0.60)):
+            return
+        digest = hashlib.sha256(_normalize_text(text).casefold().encode("utf-8")).hexdigest()
+        if digest in seen or len(rows) >= 12:
+            return
+        seen.add(digest)
+        rows.append({"stage": stage, "source": str(source)[:100], "kind": kind, "text": text,
+                     "hash": digest, "relevance": round(relevance(text), 3)})
+    # Higher-authority duplicates win regardless of stage acquisition order.
+    ordered = sorted(candidates[:5], key=lambda c: {"web": 0, "memory": 1, "dataset": 2, "model": 3, "api": 4}.get(c.get("stage"), 9))
+    for candidate in ordered:
+        stage = candidate.get("stage")
+        data = candidate.get("data") or {}
+        if not isinstance(data, dict):
+            continue
+        answer = str(data.get("data") or data.get("snippet") or "")
+        if stage == "memory":
+            verdict = compare_candidate_release(query, {"answer": answer, "source_type": "verified_local_qa_cache"}, intent=intent)
+            if verdict.get("decision") == "PASS_RETAINED_MEMORY" and verdict.get("accepted"):
+                retained = verdict
+                add(stage, "verified_local_qa_cache", answer, "retained")
+        elif stage == "web":
+            verdict = compare_retrieved_answer(query, data, intent=intent)
+            for item in verdict.get("evidence_rows", []) if verdict.get("accepted") else []:
+                add(stage, item.get("source"), item.get("text"), "retrieved")
+        elif stage == "dataset" and str(data.get("source")) == "local_datasets":
+            for item in (data.get("metadata") or {}).get("r31_dataset_excerpts", [])[:3]:
+                if isinstance(item, dict):
+                    add(stage, item.get("source"), item.get("text"), "local_candidate")
+        elif stage in {"model", "api"}:
+            if stage == "model" and str(data.get("source")) != "local_llm_ensemble":
+                continue
+            if stage == "api":
+                from SarahMemoryResearch import _external_research_allowed
+                if not str(data.get("source") or "").startswith("api_") or not _external_research_allowed("api"):
+                    continue
+            # Re-run structural and deterministic guard; an explicit rejection
+            # (e.g. wrong arithmetic) never enters the provisional pool.
+            v = compare_candidate_release(query, {"answer": answer, "source_type": "local_llm" if stage == "model" else "api_provider"}, intent=intent)
+            if v.get("decision") == "PASS" and v.get("verified"):
+                return v
+            if v.get("decision") in {"NEED_MORE_EVIDENCE", "PASS_WITH_UNCERTAINTY"}:
+                add(stage, data.get("source"), answer, "model")
+    if not rows:
+        return denied
+    # LogicCalc retains ownership of deterministic math. Do not release an
+    # unsupported arithmetic draft as a provisional result.
+    if str(intent).lower() in {"math", "calculation", "logic"} and not retained:
+        return denied
+    retrieved = [r for r in rows if r["kind"] == "retrieved"]
+    # Prefer actually retrieved material, then previously verified exact recall,
+    # then clearly labelled unverified local/provider reasoning. Never mix model
+    # claims into a source-backed paragraph as if they were retrieved evidence.
+    primary = retrieved or [r for r in rows if r["kind"] == "retained"] or [r for r in rows if r["kind"] == "local_candidate"] or [r for r in rows if r["kind"] == "model"]
+    primary = sorted(primary, key=lambda r: -r["relevance"])
+    pairs = []
+    for i, a in enumerate(rows):
+        for b in rows[i+1:]:
+            aw, bw = terms(a["text"]), terms(b["text"])
+            overlap = len(aw & bw) / max(1, len(aw | bw))
+            pairs.append({"left": a["source"], "right": b["source"], "token_similarity": round(overlap, 3),
+                          "possible_conflict": bool(_claim_contradiction(a["text"], b["text"]))})
+    # Extract complete sentences, preserving qualifiers and exact source text.
+    # Select one relevant passage per source before taking complementary details.
+    # Do not synthesize unsupported factual clauses or erase contradictory claims.
+    def passages(row):
+        raw = row["text"]
+        parts = [x.strip() for x in re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])|\n{2,}", raw) if x.strip()]
+        complete = [x for x in parts if 25 <= len(x) <= 900]
+        return sorted(complete, key=lambda x: -relevance(x))[:3] or [raw[:1200]]
+    selected, sentence_seen = [], set()
+    for idx in range(3):
+        for row in primary[:5]:
+            parts = passages(row)
+            if idx >= len(parts) or len(selected) >= 7:
+                continue
+            part = parts[idx]
+            key = _normalize_text(part).casefold()
+            if key in sentence_seen or (idx and relevance(part) == 0):
+                continue
+            sentence_seen.add(key)
+            selected.append((part, row["source"]))
+    if not selected:
+        return denied
+    if not retrieved and retained:
+        # Preserve exact retained-memory contract; note comparison separately.
+        result = dict(retained)
+    else:
+        heading = ("Evidence-based summary (retrieved sources; not independently fact-checked):" if retrieved else
+                   "Provisional answer (local dataset excerpts; not independently verified):" if primary[0]["kind"] == "local_candidate" else
+                   "Provisional answer (model reasoning; not independently verified):")
+        reply = heading + "\n\n" + "\n\n".join(part + " [" + source + "]" for part, source in selected)
+        if len(rows) > 1:
+            reply += "\n\nCompared " + str(len(rows)) + " distinct candidate passages across " + str(len({r["source"] for r in rows})) + " labelled sources. Source independence has not been established."
+        if any(x["possible_conflict"] for x in pairs):
+            reply += "\n\nComparison detected a possible discrepancy between sources; treat the disputed claims as unresolved."
+        if retrieved and len({r["source"] for r in retrieved}) == 1:
+            reply += "\n\nOnly one distinct retrieved passage set was admitted; independent corroboration was not established."
+        result = {**denied, "ok": True, "accepted": True, "reply": reply,
+                  "decision": "PASS_EVIDENCE_SYNTHESIS" if retrieved else "PASS_WITH_UNCERTAINTY",
+                  "reason": "extractive_source_comparison_not_truth_attestation"}
+    result.update(evidence_summary={"source_count": len({r["source"] for r in rows}), "distinct_content_count": len(rows), "retrieved_count": len({r["source"] for r in retrieved}),
+                  "sources": [{k:v for k,v in row.items() if k != "text"} for row in rows],
+                  "comparisons": pairs, "independence_verified": False,
+                  "synthesis_method": "bounded_extractive", "execution_authority": False},
+                  do_not_learn=True, verified=False, execution_authority=False)
+    return _finalize_compare_result(result, query, result.get("reply", ""), started)
 
 # =============================================================================
 # COMPARE MULTIPLE CANDIDATES
@@ -1362,3 +1604,166 @@ def compare_simulation_ttt_policy(actions):
                          'scope':'tic_tac_toe_only','execution_authority':False})
     return {'ok':True,'verified':True,'fixtures':len(fixtures),'baseline':baseline,'candidate':candidate,
             'optimal':optimal,'improvements':rows,'scope':'tic_tac_toe_only','execution_authority':False}
+
+
+# R13: independently generated synthetic 5x5 glyph benchmark. The original
+# raster alphabet is a shared fixture contract, not a real-world OCR corpus.
+_SIM_OCR_GLYPHS = ('0111010001111111000110001', '1111010001111101000111110', '0111110000100001000001111', '1111010001100011000111110', '1111110000111101000011111', '1111110000111101000010000', '0111110000101111000101111', '1000110001111111000110001', '1111100100001000010011111', '0011100010000101001001100', '1000110010111001001010001', '1000010000100001000011111', '1000111011101011000110001', '1000111001101011001110001', '0111010001100011000101110', '1111010001111101000010000', '0111010001101011001001101', '1111010001111101001010001', '0111110000011100000111110', '1111100100001000010000100', '1000110001100011000101110', '1000110001100010101000100', '1000110001101011101110001', '1000101010001000101010001', '1000101010001000010000100', '1111100010001000100011111')
+
+def compare_simulation_ocr_weights(candidate):
+    """Validate an untrusted, quantized 26x25 classifier on fixed disjoint noise seeds.
+    No filesystem, model mutation, raw images or execution authority.
+    """
+    import base64
+    import random
+    denied={'ok':False,'verified':False,'scope':'synthetic_glyph_ocr_only','execution_authority':False}
+    if type(candidate) is not dict or set(candidate)!={'w','c','n','k'}: return {**denied,'reason':'candidate_shape'}
+    w,c,n,k=(candidate[key] for key in ('w','c','n','k'))
+    if (type(w) is not str or len(w)!=868 or type(c) is not list or len(c)!=26
+            or any(type(v) is not int or not 4<=v<=64 for v in c)
+            or type(n) is not int or not sum(c)<=n<=1_000_000_000
+            or type(k) is not int or not 0<=k<=n): return {**denied,'reason':'candidate_not_trained_or_invalid'}
+    try:
+        raw=base64.b64decode(w,validate=True)
+        if len(raw)!=650 or base64.b64encode(raw).decode('ascii')!=w: return {**denied,'reason':'encoding'}
+    except (ValueError,TypeError): return {**denied,'reason':'encoding'}
+    rows=[tuple(raw[i:i+25]) for i in range(0,650,25)]
+    clean=[tuple(int(v)*255 for v in glyph) for glyph in _SIM_OCR_GLYPHS]
+    rng=random.Random(0x534D1307)
+    correct=reference=baseline=total=0
+    def classify(pixels,weights):
+        return min(range(26),key=lambda i:sum((x-y)**2 for x,y in zip(pixels,weights[i])))
+    for noise in (.05,.15):
+        for label,glyph in enumerate(_SIM_OCR_GLYPHS):
+            for _ in range(8):
+                pixels=tuple((int(v)^int(rng.random()<noise))*255 for v in glyph)
+                correct+=int(classify(pixels,rows)==label)
+                reference+=int(classify(pixels,clean)==label)
+                baseline+=int(label==0)
+                total+=1
+    # Reference is a strong clean-template baseline; do not disguise it as learned performance.
+    passed=correct*100>=total*80 and correct>baseline and correct+total*.05>=reference
+    return {'ok':passed,'verified':passed,'scope':'synthetic_glyph_ocr_only',
+            'execution_authority':False,'fixtures':total,'candidate':correct,'baseline':baseline,
+            'clean_template':reference,'benchmark':'r13_fixed_noise_v1','training_claims_verified':False,
+            'reason':'passed' if passed else 'independent_accuracy_below_threshold'}
+
+
+# R25: synthetic visual tracking benchmark. Integer arithmetic makes the
+# independently scored loss repeatable, not dependent on rendering hardware.
+def simulation_motor_tracking_loss(gain, seed):
+    if type(gain) is not int or not 1 <= gain <= 20:
+        raise ValueError('invalid_gain')
+    state=seed & 0xffffffff
+    total=0
+    for trial in range(12):
+        estimate=0
+        target=0
+        for tick in range(80):
+            state=(1664525*state+1013904223)&0xffffffff
+            if tick % 10 == 0:
+                target=(state % 161)-80
+            noise=((state >> 16)%41)-20
+            observed=target+noise
+            delta=observed-estimate
+            estimate += (abs(delta)*gain//20)*(1 if delta>=0 else -1)
+            total += (estimate-target)**2
+    return total
+
+
+def compare_simulation_motor_gain(weights):
+    """Hold-out tracking loss only: no biomechanical or physical inference."""
+    base={'ok':False,'verified':False,'scope':'synthetic_visual_tracking_only','execution_authority':False,'benchmark':'r25_tracking_holdout_v1'}
+    if type(weights) is not dict or set(weights)!={'gain'} or type(weights['gain']) is not int or not 1<=weights['gain']<=20:
+        return base
+    candidate=sum(simulation_motor_tracking_loss(weights['gain'],seed) for seed in (801,9901,77031))
+    baseline=sum(simulation_motor_tracking_loss(4,seed) for seed in (801,9901,77031))
+    valid=candidate*100<=baseline*95
+    return {**base,'ok':valid,'verified':valid,'candidate':candidate,'baseline':baseline,'fixtures':2880}
+
+
+# R28: scoped vocabulary reference for speech practice; not general QA evidence.
+_SIM_VOCAB_REFERENCE = {'APPLE': 'A fruit that grows on an apple tree.', 'BREAD': 'A food made from baked dough.', 'CHAIR': 'A seat for one person.', 'CLOUD': 'A visible collection of tiny water droplets or ice crystals in the atmosphere.', 'DANCE': 'Rhythmic movement of the body.', 'EARTH': 'The planet on which we live.', 'FLAME': 'The visible glowing region of a fire.', 'GRASS': 'A plant with narrow leaves, often grown as a lawn.', 'HOUSE': 'A building used as a home.', 'IMAGE': 'A visual representation.', 'JUICE': 'Liquid extracted from fruit or vegetables.', 'KNIFE': 'A tool with a cutting blade.', 'LIGHT': 'Visible electromagnetic radiation.', 'MOUSE': 'A small rodent.', 'NIGHT': 'The period between evening and morning.', 'OCEAN': 'A vast body of salt water.', 'PLANT': 'A living organism in the plant kingdom.', 'QUEEN': 'A female monarch or the wife of a king.', 'RIVER': 'A natural flowing watercourse.', 'STONE': 'A piece of rock.', 'TRAIN': 'Connected railway vehicles.', 'UNITY': 'The state of being united.', 'VOICE': 'Sound produced for speaking or singing.', 'WATER': 'A compound of hydrogen and oxygen.', 'YOUTH': 'The period of being young.', 'ZEBRA': 'An African equine with black and white stripes.', 'BRIDGE': 'A structure spanning an obstacle.', 'CIRCUIT': 'A path for electrical current.', 'FOREST': 'A large area dominated by trees.', 'GARDEN': 'A cultivated area for plants.', 'MEMORY': 'The capacity to retain and recall information.', 'PLANET': 'A large natural body orbiting a star.', 'ROBOT': 'A programmable machine that performs tasks.', 'SIGNAL': 'A representation used to convey information.', 'SYSTEM': 'A set of interacting components.', 'WINDOW': 'An opening in a wall, often fitted with glass.', 'ENGINE': 'A machine that converts energy into useful motion or work.', 'FLOWER': 'The reproductive structure of a flowering plant.', 'LOGIC': 'Principles of valid reasoning.', 'SHAPE': 'The form or outline of an object.', 'VECTOR': 'A quantity described by magnitude and direction in elementary geometry.', 'NETWORK': 'A collection of connected elements.'}
+
+def compare_simulation_vocabulary(weights):
+    base={"ok":False,"verified":False,"scope":"curriculum_vocabulary_only","execution_authority":False,"benchmark":"r28_vocabulary_reference_v1"}
+    if type(weights) is not dict or set(weights)!={"words"}: return base
+    words=weights["words"]
+    if type(words) is not list or not 1<=len(words)<=42 or any(type(w) is not str or w not in _SIM_VOCAB_REFERENCE for w in words) or words!=sorted(set(words)): return base
+    return {**base,"ok":True,"verified":True,"candidate":len(words),"fixtures":len(_SIM_VOCAB_REFERENCE),"entries":[{"word":w,"definition":_SIM_VOCAB_REFERENCE[w]} for w in words]}
+
+
+def compare_simulation_htp_evidence(actions):
+    """Independently replay public digest/MAC fixtures; never infer cryptanalysis or enforcement."""
+    import hashlib
+    import hmac
+    base = {'ok': False, 'verified': False, 'scope': 'public_integrity_fixture_only',
+            'benchmark': 'htp_public_integrity_v1', 'execution_authority': False}
+    if type(actions) is not list or not 1 <= len(actions) <= 9:
+        return base
+    words = ('planet', 'matrix', 'synapse', 'neon', 'cipher', 'orbit', 'logic', 'prism', 'signal')
+    algorithms = {4: 'sha256', 5: 'sha512', 9: 'sha384', 10: 'hmac-sha256'}
+    entries, seen = [], set()
+    for item in actions:
+        if type(item) is not dict or set(item) != {'algorithm', 'fixture', 'proof'}:
+            return base
+        algorithm, fixture, proof = item['algorithm'], item['fixture'], item['proof']
+        if (type(algorithm) is not int or algorithm not in algorithms or type(fixture) is not int
+                or not 0 <= fixture < len(words) or type(proof) is not str or len(proof) > 128
+                or not proof.isascii() or (algorithm, fixture) in seen):
+            return base
+        seen.add((algorithm, fixture))
+        message = ('SM-HTP-LESSON:' + words[fixture]).encode('ascii')
+        expected = (hmac.new(b'SM-HTP-PUBLIC-LAB-KEY', message, hashlib.sha256).hexdigest()
+                    if algorithm == 10 else hashlib.new(algorithms[algorithm], message).hexdigest())
+        if not hmac.compare_digest(proof, expected):
+            return base
+        entries.append({'algorithm': algorithm, 'fixture': fixture, 'proof': expected})
+    return {**base, 'ok': True, 'verified': True, 'candidate': len(entries), 'fixtures': 36,
+            'entries': sorted(entries, key=lambda r: (r['algorithm'], r['fixture']))}
+
+
+def compare_simulation_pathfinder_experiment():
+    """C03 research-only assessment with disjoint, fixed calibration and holdout fixtures.
+
+    Select on calibration before measuring the holdout; never alter v1 evidence or
+    authorize live network operation or retention from this experimental report.
+    """
+    from SarahMemoryNetwork import pathfinder_route_benchmark
+    calibration = [pathfinder_route_benchmark(i, holdout=False, corpus=2) for i in range(4)]
+    selected = min((1, 2, 3), key=lambda i: (-calibration[i]['delivered'], calibration[i]['cost'], i))
+    baseline = pathfinder_route_benchmark(0, corpus=2)
+    candidate = pathfinder_route_benchmark(selected, corpus=2)
+    threshold_pass = (candidate['delivered'] >= baseline['delivered']
+                      and candidate['cost'] * 100 <= baseline['cost'] * 95
+                      and candidate['denied_attempts'] == baseline['denied_attempts'] == 0)
+    return {'benchmark': 'pathfinder_relay_holdout_v2', 'scope': 'synthetic_network_experiment_only',
+            'selected': selected, 'baseline': baseline, 'candidate': candidate, 'calibration': calibration,
+            'threshold_pass': threshold_pass, 'promotion_authority': False,
+            'retention_authority': False, 'execution_authority': False}
+
+
+def compare_simulation_pathfinder_policy(actions):
+    """Evaluate an allowlisted policy, never accept browser scores or endpoints."""
+    # C04: explicit versioned request; legacy one-element actions retain their original rules.
+    if type(actions) is list and len(actions)==2 and all(type(x) is int for x in actions) and actions[0]==2 and actions[1] in (1,2,3):
+        report=compare_simulation_pathfinder_experiment()
+        valid=report['threshold_pass'] is True and actions[1]==report['selected']
+        return {'ok':valid,'verified':valid,'benchmark':report['benchmark'],'scope':'synthetic_network_policy_only',
+                'execution_authority':False,'policy':actions[1],'selected':report['selected'],
+                'baseline':report['baseline'],'candidate':report['candidate'],'calibration':report['calibration']}
+    if type(actions) is not list or len(actions) != 1 or type(actions[0]) is not int or actions[0] not in (1, 2):
+        return {'ok': False, 'reason': 'invalid_policy'}
+    from SarahMemoryNetwork import pathfinder_route_benchmark
+    policy = actions[0]
+    baseline = pathfinder_route_benchmark(0)
+    candidate = pathfinder_route_benchmark(policy)
+    calibration = [pathfinder_route_benchmark(i, holdout=False) for i in (0, 1, 2)]
+    selected = min((1, 2), key=lambda i: (-calibration[i]['delivered'], calibration[i]['cost'], i))
+    valid = (policy == selected and candidate['delivered'] >= baseline['delivered']
+             and candidate['cost'] * 100 <= baseline['cost'] * 95
+             and candidate['denied_attempts'] == baseline['denied_attempts'] == 0)
+    return {'ok': valid, 'verified': valid, 'benchmark': 'pathfinder_relay_holdout_v1',
+            'scope': 'synthetic_network_policy_only', 'execution_authority': False,
+            'policy': policy, 'selected': selected, 'baseline': baseline, 'candidate': candidate,
+            'calibration': calibration}

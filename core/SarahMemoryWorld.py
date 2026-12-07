@@ -69,6 +69,712 @@ AVATAR_PANEL_WORLD_PACKET_SCHEMA = "SARAHMEMORY_AVATAR_PANEL_WORLD_PACKET_V1"
 HUD_PACKET_SCHEMA = "SMHUD_PACKET_V1"
 
 
+# Explicit chat target: read-only, browser-reported simulation evidence.
+# No tool dispatch, persisted memory, source text or provider calls.
+def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]:
+    import math
+    import re
+    def result(reply, ok=False, tick=None):
+        return {"ok": ok, "reply": reply, "tick": tick, "source": "browser_simulation_report",
+                "execution_authority": False, "physical_action_authority": False}
+    if not isinstance(observation, dict):
+        return result("My World scene is not providing a fresh observation. Open SarahMemory World and try again.")
+    # Timestamp is a client claim, not a trusted clock witness. A stale or future
+    # report is unusable; the browser also enforces a monotonic five-second TTL.
+    stamp = observation.get("capturedAtMs")
+    now = time.time() * 1000
+    if type(stamp) not in (int, float) or not math.isfinite(stamp) or not -1000 <= now - stamp <= 5000:
+        return result("My World observation has expired or has an invalid timestamp. Please try again.")
+    required = ("tick", "activeSeconds", "citizens", "observed", "moving", "traveling", "waiting", "meetings")
+    if any(type(observation.get(k)) is not int or not 0 <= observation[k] <= 10**9 for k in required):
+        return result("My World observation is invalid.")
+    if any(observation[k] > observation["observed"] for k in ("moving", "traveling", "waiting")) or any(type(observation.get(k)) is not bool for k in ("worldPaused", "avatarPaused")):
+        return result("My World observation is inconsistent.")
+    position = observation.get("avatarPosition")
+    if not isinstance(position, dict) or any(type(position.get(k)) not in (int, float) or not math.isfinite(position[k]) or abs(position[k]) > 100000 for k in ("x", "y", "z")):
+        position = None
+    weather = observation.get("weather")
+    if weather not in ("clear", "cloudy", "rain", "storm"):
+        weather = "not observed"
+    q = re.sub(r"[^a-z0-9 ]", "", str(text).lower()).strip()
+    q = re.sub(r"^(sarah|agentx) +", "", q)
+    # Deliberately narrow observation intents, not substring-based action routing.
+    if q in {"where are you", "where are you right now", "where are you in your world", "what is your location", "location"}:
+        reply = (f"I am at virtual scene coordinates X {position['x']:.2f}, Y {position['y']:.2f}, Z {position['z']:.2f}." if position else "My virtual scene coordinates are not available.")
+    elif q in {"what is the weather", "what is the weather like", "whats the weather", "weather"}:
+        reply = f"The simulated weather is {weather}."
+    elif q in {"what are you doing", "what are you currently doing", "what is happening", "world status", "status", "how many citizens", "how many citizens are there", "hello", "hi", "how are you"}:
+        state = "paused" if observation['worldPaused'] else "active"
+        motion = "paused" if observation['avatarPaused'] or observation['worldPaused'] else "permitted (not proof of movement)"
+        reply = (f"My World scene is {state}. AgentX motion is {motion}. "
+                 f"There are {observation['citizens']} simulated citizens, {observation['observed']} observed actors, "
+                 f"{observation['moving']} moving, {observation['traveling']} traveling and {observation['waiting']} waiting.")
+    else:
+        return result("I can currently report my World location, weather and scene status. Other questions belong in GCAIOS Chat; World actions and unrestricted Avatar dialogue are not enabled by this observation interface.", tick=observation['tick'])
+    return result(reply + f" (Browser-reported simulation, tick {observation['tick']}; not verified physical or CORE activity.)", True, observation['tick'])
+
+
+# The actual installation's Python source registry is separate from simulated
+# citizen identities. Inspect one bounded source file at a time, without importing it.
+from functools import lru_cache as _world_lru_cache
+
+@_world_lru_cache(maxsize=24)
+def _world_source_symbols(path: str, mtime_ns: int, size: int):
+    import ast
+    import tokenize
+    with tokenize.open(path) as stream:
+        source = stream.read(2_000_001)
+    if len(source) > 2_000_000:
+        raise ValueError("source_limit")
+    tree = ast.parse(source)
+    rows = []
+    class Visitor(ast.NodeVisitor):
+        def __init__(self):
+            self.scope = []
+        def visit_ClassDef(self, node):
+            self.record(node, "class")
+        def visit_FunctionDef(self, node):
+            self.record(node, "function")
+        def visit_AsyncFunctionDef(self, node):
+            self.record(node, "async_function")
+        def record(self, node, kind):
+            qualified = ".".join(self.scope + [node.name])
+            args = [] if kind == "class" else [a.arg for a in node.args.posonlyargs + node.args.args + node.args.kwonlyargs]
+            if kind != "class":
+                args += [a.arg for a in (node.args.vararg, node.args.kwarg) if a is not None]
+            rows.append({"symbol": qualified, "kind": kind, "line": node.lineno, "inputs": args[:100]})
+            self.scope.append(node.name)
+            self.generic_visit(node)
+            self.scope.pop()
+    Visitor().visit(tree)
+    return tuple(rows)
+
+
+def world_source_registry(api_root: Path, module_id: str = "", offset: int = 0) -> Dict[str, Any]:
+    """Local source definitions only; never imports, invokes or exposes source bodies."""
+    import sys
+    core_root = Path(__file__).resolve().parent
+    roots = (("core", core_root), ("api", Path(api_root).resolve()))
+    modules = {}
+    for group, root in roots:
+        for path in sorted(root.glob("*.py"))[:160]:
+            if path.is_symlink() or not path.is_file() or path.parent.resolve() != root:
+                continue
+            if group == "core" and not (path.name.startswith("Sarah") or path.name == "UnifiedAvatarController.py"):
+                continue
+            if group == "api" and not path.name.startswith("app"):
+                continue
+            modules[f"{group}/{path.name}"] = path
+    packet = {"schema": "SMWORLD_SOURCE_REGISTRY_V1", "source_kind": "static_source_definition",
+              "execution_authority": False, "physical_action_authority": False,
+              "runtime_activity": "unknown", "generated_at": time.time()}
+    if not module_id:
+        packet["modules"] = [{"id": key, "name": path.stem, "loaded": bool(getattr(sys.modules.get(path.stem), "__file__", None) and Path(sys.modules[path.stem].__file__).resolve() == path.resolve())} for key, path in modules.items()]
+        return packet
+    if module_id not in modules or type(offset) is not int or not 0 <= offset <= 100000:
+        raise ValueError("unknown_module_or_offset")
+    path = modules[module_id]
+    st = path.stat()
+    if st.st_size > 2_000_000:
+        raise ValueError("source_limit")
+    rows = _world_source_symbols(str(path), st.st_mtime_ns, st.st_size)
+    if path.stat().st_mtime_ns != st.st_mtime_ns:
+        raise ValueError("source_changed_during_inspection")
+    occurrences = {}
+    identified = []
+    for row in rows:
+        key = (row["kind"], row["symbol"])
+        occurrences[key] = occurrences.get(key, 0) + 1
+        if offset <= len(identified) < offset + 100:
+            identified.append({**row, "id": f"{module_id}:{row['kind']}:{row['symbol']}:{occurrences[key]}"})
+        else:
+            identified.append(None)
+    packet.update(module_id=module_id, total=len(rows), offset=offset,
+                  symbols=[row for row in identified if row is not None],
+                  next_offset=offset+100 if offset+100 < len(rows) else None)
+    return packet
+
+
+# User-selected Matrix population target. This is configuration, not a live
+# census or authority credential. AgentX inclusion remains unresolved.
+_MATRIX_POPULATION = (
+    ("A", "Virtual Humans", 7500),
+    ("B", "Mechanical Humanoids", 1000),
+    ("C", "Synthetic Humans", 500),
+    ("D", "Specialized Robots", 500),
+    ("E", "Disembodied AI", 500),
+)
+
+
+# The browser owns the existing local civilization and its academy checkpoint.
+# CORE owns the versioned, display-only policy contract; it neither starts an
+# autonomous process nor accepts browser rewards as verified cognitive memory.
+_WORLD_GOAL_DEFINITIONS = (
+    ("work", "Earn livelihood and practise a profession", "livelihood", 1.10),
+    ("social", "Seek a mutually available nearby citizen", "social", 1.00),
+    ("market", "Investigate local supplies and trade", "supplies", 0.90),
+    ("travel", "Explore unfamiliar reachable surroundings", "curiosity", 0.90),
+    ("rest", "Recover from simulated fatigue", "fatigue", 1.15),
+    ("research", "Observe a research site and practise a skill", "curiosity", 0.85),
+)
+_WORLD_THEME_EVIDENCE = (
+    ("matrix", "Pattern, numerical and synthetic glyph observation", "local_context", "Code emergence visualizes existing World state; synthetic glyph evidence uses existing independently benchmarked OCR retention; no verified real-world recognition."),
+    ("tron", "Grid navigation and game strategy", "hypothesis_only", "Aggregate practice is not a world navigation result."),
+    ("dark", "Voyager flight and Pathfinder World routing practice", "hypothesis_only", "Local simulated flight outcomes; real network transfer requires independent benchmarks."),
+    ("light", "Civilization, weather and resource observations", "local_context", "The existing local civilization owns its economy and citizen identities."),
+    ("skynet", "System and network visualization", "unmapped", "No standalone transfer metric is exposed."),
+    ("hal2000", "Conditional and operational visualization", "unmapped", "No standalone transfer metric is exposed."),
+    ("vibrant", "Creative visual practice", "hypothesis_only", "No validated World creative transfer is implied."),
+    ("wargames", "Games, maze navigation, logic and language practice", "bounded_trial", "Individual maze-policy results may bias a steering trial; outcome must be measured in World."),
+    ("hacktheplanet", "Rotating closed cryptology lessons and integrity verification", "local_context", "Eligible public integrity fixtures may be independently replayed and retained in Synapes with explicit consent; no production cryptographic authority."),
+)
+
+
+@dataclass(frozen=True)
+class WorldAutonomyPolicy:
+    """Bounded configuration of a simulation-only decision process.
+
+    Selection and locomotion are deliberately separate: a goal is a reason to
+    act, a route is merely a temporary geometric solution. The browser may
+    select a different goal after an unsuccessful attempt. This contract does
+    not authorize host actions, training promotion, finance or device access.
+    """
+
+    active_population_ceiling: int = 48
+    exploration_probability: float = 0.18
+    outcome_learning_rate: float = 0.22
+    max_goal_history: int = 12
+    max_site_memory: int = 64
+    minimum_think_seconds: float = 0.75
+    maximum_replan_attempts: int = 5
+    evidence_minimum_trials: int = 3
+    default_autonomous: bool = True
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.active_population_ceiling <= 48:
+            raise ValueError("population exceeds existing civilization owner")
+        if not 0.0 < self.exploration_probability <= 0.5:
+            raise ValueError("invalid exploration probability")
+        if not 0.0 < self.outcome_learning_rate <= 0.5:
+            raise ValueError("invalid learning rate")
+        if not 1 <= self.max_goal_history <= 12 or not 6 <= self.max_site_memory <= 64:
+            raise ValueError("unbounded decision memory")
+        if not 0.25 <= self.minimum_think_seconds <= 10.0:
+            raise ValueError("invalid decision interval")
+        if not 1 <= self.maximum_replan_attempts <= 5:
+            raise ValueError("unbounded replanning")
+        if not 3 <= self.evidence_minimum_trials <= 64:
+            raise ValueError("invalid evidence threshold")
+
+    def packet(self) -> Dict[str, Any]:
+        """A fresh, bounded data packet, never a command or authority token."""
+        return {
+            "schema": "SMWORLD_AUTONOMY_POLICY_V1",
+            **asdict(self),
+            "population_owner": "existing_theme_civilization",
+            "population_semantics": "one_existing_citizen_one_agent",
+            "target_population_is_future": True,
+            "agentx_separate_from_citizen_census": True,
+            "decision_method": "bounded_seeded_utility_with_outcome_feedback",
+            "decision_memory_scope": "local_session_and_optional_existing_theme_checkpoint",
+            "goal_catalog": [
+                {"id": goal, "description": description, "need": need, "weight": weight}
+                for goal, description, need, weight in _WORLD_GOAL_DEFINITIONS
+            ],
+            "theme_transfer": [
+                {"theme": theme, "domain": domain, "status": status, "limitation": limitation}
+                for theme, domain, status, limitation in _WORLD_THEME_EVIDENCE
+            ],
+            "learning_boundary": {
+                "navigation_success": "actual_reached_destination",
+                "social_success": "observed_nearby_encounter",
+                "activity_success": "observed_arrival_or_dwell_not_productivity",
+                "game_evidence": "prior_for_trial_not_verified_competence",
+                "core_promotion": "existing_explicit_consent_and_governed_verification_only",
+                "virtual_memory_only": True,
+                "external_execution": False,
+            },
+            "execution_authority": False,
+            "physical_action_authority": False,
+        }
+
+
+def world_autonomy_profile() -> Dict[str, Any]:
+    """Backend-owned decision configuration; no new route or world instance."""
+    return WorldAutonomyPolicy().packet()
+
+
+def evaluate_world_navigation_evidence(*, trials: int, successes: int,
+                                       theme_trials: int = 0) -> Dict[str, Any]:
+    """Classify a bounded simulation result without promoting it to CORE.
+
+    Counts represent observed outcomes from the caller, not trusted receipts.
+    Reject impossible counts rather than silently certifying them. A Wilson
+    interval gives uncertainty even when every observed attempt succeeds.
+    No file writes, training calls, external I/O or privilege changes occur.
+    """
+    import math
+    for value in (trials, successes, theme_trials):
+        if type(value) is not int or not 0 <= value <= 1_000_000:
+            raise ValueError("invalid bounded outcome count")
+    if successes > trials:
+        raise ValueError("success count exceeds trials")
+    policy = WorldAutonomyPolicy()
+    if trials:
+        p = successes / trials
+        z = 1.96
+        denominator = 1 + z * z / trials
+        center = (p + z * z / (2 * trials)) / denominator
+        margin = z * math.sqrt(p * (1 - p) / trials + z * z / (4 * trials * trials)) / denominator
+        interval = [max(0.0, center - margin), min(1.0, center + margin)]
+    else:
+        p, interval = None, None
+    return {
+        "schema": "SMWORLD_NAVIGATION_EVIDENCE_V1",
+        "trials": trials, "successes": successes, "theme_trials": theme_trials,
+        "success_fraction": p, "wilson_95": interval,
+        "classification": "local_observation_unverified" if trials >= policy.evidence_minimum_trials else "insufficient_world_trials",
+        "theme_transfer_proven": False,
+        "production_learning_authority": False,
+        "execution_authority": False,
+    }
+
+
+def world_regional_infrastructure_profile() -> Dict[str, Any]:
+    """Describe the S13 regional economy owned by the existing local civilization.
+
+    This is a read-only capability and unit contract. Browser observations are
+    not trusted receipts, physical measurements, or authorization tokens.
+    """
+    return {
+        "schema": "SMWORLD_REGIONAL_INFRASTRUCTURE_V1",
+        "owner": "existing_theme_civilization",
+        "region_count": 3,
+        "region_semantics": "synthetic_factions_not_real_nations",
+        "commodities": ["food", "wood", "ore", "tools", "goods"],
+        "currency": "existing_local_simulated_credits",
+        "price_method": "bounded_inventory_scarcity_quote",
+        "settlement": "atomic_stock_and_credit_transfer",
+        "trade_interval_ticks": 8,
+        "max_trade_units": 8,
+        "max_recent_receipts": 24,
+        "utility_units": "normalized_simulation_units_per_economic_tick",
+        "water_capacity": {"raw": 480, "clean": 240, "waste": 320},
+        "energy_storage_capacity": 120,
+        "energy_sources": ["solar", "wind", "hydro", "baseline_simulated_generation"],
+        "utility_effects": ["industrial_yield", "water_shortage_health"],
+        "investment": {"interval_ticks": 48, "max_water_level": 3, "max_grid_level": 3,
+                       "cost": "12 credits, 3 tools, 2 goods times next level", "funding": "existing treasury and stock sinks"},
+        "persistence": "existing_bounded_theme_checkpoint_optional_extension",
+        "physical_model_validated": False,
+        "real_currency": False,
+        "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
+def evaluate_world_utility_balance(before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, Any]:
+    """Check stock identities of a submitted normalized utility observation.
+
+    No writes, no external verification, and no promotion of simulated evidence.
+    Water consumed minus wastewater return leaves the modeled system. Energy
+    supplied, storage delta, conversion loss and curtailed energy must balance.
+    """
+    def quantity(row: Dict[str, Any], key: str, limit: int = 100000) -> int:
+        value = row.get(key)
+        if type(value) is not int or not 0 <= value <= limit:
+            raise ValueError("invalid utility observation: " + key)
+        return value
+    water_before = sum(quantity(before, k) for k in ("raw", "clean", "waste"))
+    water_after = sum(quantity(after, k) for k in ("raw", "clean", "waste"))
+    used = quantity(after, "waterServed")
+    water_residual = water_before + quantity(after, "rain") - quantity(after, "runoff") - quantity(after, "waterDischarge") - (used - used * 3 // 4) - water_after
+    energy_residual = quantity(before, "battery") + quantity(after, "generated") - quantity(after, "served") - quantity(after, "battery") - quantity(after, "energyLoss") - quantity(after, "spill")
+    bounds = all(quantity(after, k) <= limit for k, limit in (("raw", 480), ("clean", 240), ("waste", 320), ("battery", 120)))
+    service_bounds = quantity(after, "served") <= quantity(after, "demand") and used <= quantity(after, "waterDemand")
+    return {"schema": "SMWORLD_UTILITY_BALANCE_V1", "water_residual": water_residual, "energy_residual": energy_residual,
+            "balanced": water_residual == 0 and energy_residual == 0 and bounds and service_bounds,
+            "classification": "caller_reported_simulation_check", "physical_model_validated": False,
+            "execution_authority": False, "production_learning_authority": False}
+
+
+def world_citizen_memory_profile() -> Dict[str, Any]:
+    """Describe the bounded browser-owned evidence format, not a permission grant."""
+    return {
+        "schema": "SMWORLD_CITIZEN_MEMORY_V1",
+        "binding": "existing_citizen_slot_and_generation",
+        "primary_slot": 48,
+        "max_minds": 49,
+        "max_relationships": 48,
+        "max_raw_bytes": 2925,
+        "encoding": "versioned_fixed_width_binary_base64",
+        "retained": ["seed", "quantized_needs", "goal_preferences", "outcome_counts", "observed_contacts"],
+        "not_retained": ["pending_routes", "arbitrary_dialogue_text", "credentials", "site_strings"],
+        "storage_owner": "existing_theme_learning_checkpoint",
+        "retention_control": "existing_theme_scene_remember_learning",
+        "evidence_classification": "local_simulation_observation_unverified",
+        "production_learning_authority": False,
+        "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
+# This is a visual construction contract, not a structural engineering standard.
+_WORLD_BUILDING_STYLES = (
+    ("courtyard", 2, 2, 4, "flat"),
+    ("terrace", 3, 2, 6, "stepped"),
+    ("arcade", 2, 1, 3, "canopy"),
+    ("vertical", 4, 3, 7, "spine"),
+    ("solar", 4, 2, 5, "solar"),
+    ("civic", 2, 1, 3, "civic"),
+)
+
+
+def world_construction_profile() -> Dict[str, Any]:
+    """Describe a bounded family of original procedural buildings.
+
+    The existing civilization determines which plots exist. The renderer may
+    select a design within each plot, never occupy a new collision cell or
+    create resources. Values are scene units rather than fabrication dimensions.
+    """
+    return {
+        "schema": "SMWORLD_CONSTRUCTION_V1",
+        "plot_width": 1.2,
+        "maximum_footprint": 1.08,
+        "maximum_floors": 7,
+        "maximum_parts_per_plot": 64,
+        "styles": [
+            {"id": key, "minimum_era": era, "minimum_floors": low,
+             "maximum_floors": high, "roof": roof}
+            for key, era, low, high, roof in _WORLD_BUILDING_STYLES
+        ],
+        "selection": "deterministic_site_kind_era_and_faction",
+        "geometry_owner": "existing_world_plot_layout",
+        "structural_validation": False,
+        "physical_action_authority": False,
+        "execution_authority": False,
+    }
+
+
+def evaluate_world_building_design(design: Dict[str, Any]) -> Dict[str, Any]:
+    """Independently check a proposed visual plot plan with LogicCalc geometry.
+
+    The caller may submit only the bounded shape parameters. This is a scene
+    envelope test, not a building-code, load, material or real-world approval.
+    No data is retained or promoted into a cognitive dataset.
+    """
+    import math
+    from SarahMemoryLogicCalc import sml_vector_magnitude
+    if not isinstance(design, dict):
+        raise ValueError("invalid building design")
+    floors = design.get("floors")
+    if type(floors) is not int or not 1 <= floors <= 7:
+        raise ValueError("invalid floor count")
+    values = []
+    for key in ("width", "depth", "floorHeight"):
+        value = design.get(key)
+        if type(value) not in (int, float) or not math.isfinite(value) or not 0 < value <= 10:
+            raise ValueError("invalid building dimension: " + key)
+        values.append(value)
+    width, depth, floor_height = values
+    envelope = world_construction_profile()["maximum_footprint"]
+    diagonal = sml_vector_magnitude(width, depth)
+    inside = (width <= envelope and depth <= envelope and
+              diagonal <= sml_vector_magnitude(envelope, envelope) + 1e-9 and
+              .50 <= floor_height <= .70)
+    return {"schema": "SMWORLD_BUILDING_EVIDENCE_V1", "scene_envelope_pass": inside,
+            "footprint_diagonal": diagonal, "scene_floor_height": floor_height,
+            "scene_height": floors * floor_height, "math_owner": "SarahMemoryLogicCalc.sml_vector_magnitude",
+            "physical_model_validated": False, "execution_authority": False,
+            "production_learning_authority": False}
+
+
+def world_hardware_profile(snapshot: Optional[Dict[str, Any]] = None,
+                           passport: Optional[Dict[str, Any]] = None,
+                           plan: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Privacy-minimized projection of existing Hi/Adaptive observations.
+
+    The caller owns evidence acquisition. No probing, subprocesses, hardware
+    mutation, clock changes, file writes or execution decisions occur here.
+    Unavailable observations stay null. A cached inventory is not live GPU
+    telemetry, and a server passport is not browser GPU evidence.
+    """
+    import math
+    def obj(x: Any) -> Dict[str, Any]:
+        return x if isinstance(x, dict) else {}
+    def text(x: Any) -> Optional[str]:
+        if not isinstance(x, str):
+            return None
+        x = " ".join(x.split())[:160]
+        return x if x and not x.lower().startswith("unknown") else None
+    def number(x: Any, upper: float = 1e9) -> Optional[float]:
+        if type(x) not in (int, float) or not math.isfinite(x) or not 0 <= x <= upper:
+            return None
+        return x
+    snap = obj(snapshot)
+    body = obj(snap.get("body")) if snap.get("ok") is True else {}
+    cpu, ram, gpu = (obj(body.get(k)) for k in ("cpu", "ram", "gpu"))
+    pp = obj(passport)
+    valid_pp = pp.get("ok") is True and pp.get("execution_authority") is False
+    capacity = obj(pp.get("capacity")) if valid_pp else {}
+    pressure = obj(pp.get("pressure")) if valid_pp else {}
+    p = obj(plan)
+    mode = p.get("mode") if p.get("ok") is True and p.get("execution_authority") is False else None
+    # Respect Adaptive's pressure guard; unknown evidence is conservative.
+    known = bool(valid_pp and pp.get("unknown_machine") is False and body)
+    guarded = mode in ("PRESSURE_GUARDED", "PRESSURE_RECOVERY", "SAFE_DISCOVERY")
+    load = [v for v in (number(pressure.get("cpu_percent"), 100),
+                        number(pressure.get("memory_percent"), 100)) if v is not None]
+    if not known or len(load) != 2 or mode is None or guarded or max(load) >= 78:
+        level, vm_ms, think, scale = "conservative", .5, 1.5, .67
+    elif max(load) >= 60 or pp.get("machine_class") in ("survival", "constrained"):
+        level, vm_ms, think, scale = "balanced", .75, 1.0, .85
+    else:
+        level, vm_ms, think, scale = "normal", 1.5, .75, 1.0
+    return {
+        "schema": "SMWORLD_HARDWARE_V1", "inventory_available": bool(body),
+        "inventory_timestamp": text(snap.get("timestamp")) if body else None,
+        "inventory_source": "SarahMemoryHi.same_boot_snapshot" if body else None,
+        "compute_source": "SarahMemoryAdaptive.compute_passport" if valid_pp else None,
+        "compute_timestamp": text(pp.get("generated_at")) if valid_pp else None,
+        "cpu": {"name": text(cpu.get("name")), "threads": number(capacity.get("logical_cpu"), 4096),
+                "cores": number(cpu.get("physical_cores"), 4096), "load_percent": number(pressure.get("cpu_percent"), 100)},
+        "motherboard": text(body.get("motherboard")),
+        "ram": {"total_mb": number(capacity.get("ram_total_mb")), "available_mb": number(capacity.get("ram_available_mb")),
+                "load_percent": number(pressure.get("memory_percent"), 100), "inventory_gb": number(ram.get("total_gb"))},
+        "gpu": {"name": text(gpu.get("name")), "driver": text(gpu.get("driver")),
+                "vram_total_mb": number(gpu.get("vram_total_mb")), "vram_free_mb_at_inventory": number(gpu.get("vram_free_mb")),
+                "load_percent_at_inventory": number(gpu.get("utilization_pct"), 100)},
+        "machine_class": text(pp.get("machine_class")) if valid_pp else None,
+        "adaptive_mode": text(mode), "resource_policy": {"level": level, "vm_slice_ms": vm_ms,
+            "minimum_think_seconds": think, "resolution_scale_ceiling": scale},
+        "native_graphics_api_verified": False,
+        "clock_mutation_allowed": False, "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
+# S19: visual environment policy. The existing civilization remains the sole
+# owner of its tick, resources, citizens, collision cells and checkpoint.
+# The 48/480 periods match stepRegionalUtility in the S18 browser owner.
+def world_environment_profile() -> Dict[str, Any]:
+    """Bounded original scene parameters; not a surveyed climate or forecast."""
+    return {
+        "schema": "SMWORLD_ENVIRONMENT_V1",
+        "day_ticks": 48,
+        "season_ticks": 480,
+        "seasons": ["spring", "summer", "autumn", "winter"],
+        "forest_seed": 314159,
+        "broadleaf_percent": 42,
+        "maximum_tree_parts": 4,
+        "maximum_forest_batches": 3,
+        "maximum_tree_footprint": 1.08,
+        "rain_reference": 16,
+        "source": "existing_theme_civilization_tick_and_normalized_utility_rain",
+        "geography": "synthetic_local_region",
+        "physical_model_validated": False,
+        "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
+def evaluate_world_weather(*, tick: int, region: int = 0) -> Dict[str, Any]:
+    """Synthetic, replayable weather fronts, not a physical climate or forecast."""
+    if type(tick) is not int or not 0 <= tick <= 1_000_000_000 or type(region) is not int or not 0 <= region <= 2:
+        raise ValueError("invalid weather coordinates")
+    front = (tick + region * 7) // 24
+    season = (tick // 480) % 4
+    mask = 0xffffffff
+    h = (((front + 1) * 0x9e3779b9) ^ ((region + 17) * 0x85ebca6b)) & mask
+    h = ((h ^ (h >> 16)) * 0x7feb352d) & mask
+    h = ((h ^ (h >> 15)) * 0x846ca68b) & mask
+    roll = (h ^ (h >> 16)) % 100
+    wet = (27, 22, 19, 25)[season]
+    kind = 3 if roll < 5 else 2 if roll < wet else 1 if roll < wet + 29 else 0
+    return {"kind": kind, "name": ("clear", "cloudy", "rain", "storm")[kind],
+            "rain": 12 + region * 2 if kind == 3 else 5 + region * 2 if kind == 2 else 0,
+            "cover": (0.12, 0.65, 0.85, 1)[kind],
+            "precipitation": 1 if kind == 3 else 0.58 if kind == 2 else 0,
+            "front": front}
+
+
+def evaluate_world_environment(*, tick: int, rain: Optional[int] = None) -> Dict[str, Any]:
+    """Evaluate the display clock and bounded cloud cover from caller evidence.
+
+    Rain is a normalized utility input, not millimeters or observed weather.
+    Missing rainfall remains unknown; no fabricated measurement is returned.
+    Daylight uses the same daylight interval as existing utility generation.
+    """
+    import math
+    if type(tick) is not int or not 0 <= tick <= 1_000_000_000:
+        raise ValueError("invalid civilization tick")
+    if rain is not None and (type(rain) is not int or not 0 <= rain <= 100000):
+        raise ValueError("invalid normalized rain observation")
+    policy = world_environment_profile()
+    day = tick % policy["day_ticks"]
+    season = (tick // policy["season_ticks"]) % 4
+    daylight = max(0.0, math.sin(math.pi * (day - 8) / 32)) if 8 <= day <= 40 else 0.0
+    return {
+        "schema": "SMWORLD_ENVIRONMENT_SAMPLE_V1",
+        "tick": tick, "day_tick": day, "season_index": season,
+        "season": policy["seasons"][season], "daylight": daylight,
+        "weather": evaluate_world_weather(tick=tick),
+        "rain": rain, "cloud_cover": None if rain is None else min(1.0, rain / policy["rain_reference"]),
+        "classification": "synthetic_visual_projection", "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
+def evaluate_world_tree(*, x: int, z: int) -> Dict[str, Any]:
+    """Repeatable decorative tree geometry for an already allocated tree cell.
+
+    Does not declare the cell occupied, create a species or change navigation.
+    Dimensions are scene units. Both render variants use four or fewer parts.
+    """
+    if any(type(v) is not int or not -4096 <= v <= 4096 for v in (x, z)):
+        raise ValueError("invalid local tree cell")
+    policy = world_environment_profile()
+    h = (((x + 4096) * 73856093) ^ ((z + 4096) * 19349663) ^ policy["forest_seed"]) & 0xffffffff
+    broadleaf = h % 100 < policy["broadleaf_percent"]
+    return {
+        "kind": "broadleaf" if broadleaf else "conifer",
+        "height": 1.35 + ((h >> 8) % 9) * 0.12,
+        "radius": 0.34 + ((h >> 16) % 5) * 0.04,
+        "variant": (h >> 24) % 5,
+        "parts": 4, "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
+# Roadmap is descriptive, not a claim of completed integrations. Keep ownership
+# boundaries explicit rather than start a second civilization inside CORE.
+_WORLD_EXPANSION_WORKSTREAMS = (
+    ("environment", "Graphics, terrain, water, lighting and vegetation", "visual_rain_night_terrain_partial"),
+    ("planetary", "Earth geography, regions and zone streaming", "planned"),
+    ("citizens", "Identity, embodiment, relationships and population", "partial_existing"),
+    ("activities", "Daily activities, occupations and quests", "observed_quest_journal_partial"),
+    ("audio_social", "Original music, audible dialogue and communication", "local_score_and_mixer_partial"),
+    ("economy", "Regional resources, industry and virtual accounting", "partial_existing"),
+    ("transport", "Vehicles, Earth-only portals and passports", "planned"),
+    ("government", "Civil government, courts and simulated diplomacy", "session_elections_advisory_partial"),
+    ("ecology", "Wildlife, ecosystems and separate fantasy layers", "wildlife_gait_partial"),
+    ("utilities", "Water, energy and environmental stewardship", "partial_existing"),
+    ("science", "Evidence, inventions and virtual-to-real evaluation", "partial_existing"),
+    ("creative", "Governed creative learning and native diffusion", "planned"),
+    ("computing", "Bounded virtual CPUs and games", "partial_existing"),
+    ("interaction", "Manual/autonomous exploration, Chat and XR", "partial_existing"),
+    ("governance", "Persistence, security, performance and verification", "partial_existing"),
+)
+
+
+def world_expansion_profile() -> Dict[str, Any]:
+    """Read-only workstream index; acceptance remains in engineering checklist."""
+    return {"schema": "SMWORLD_EXPANSION_V1",
+            "workstreams": [{"id": key, "scope": scope, "status": status,
+                             "full_acceptance": False}
+                            for key, scope, status in _WORLD_EXPANSION_WORKSTREAMS],
+            "active_population_ceiling": 48, "earth_only_portals": True,
+            "experience": {"soundtrack_owner": "SarahMemoryMusicGenerator.MusicStudio",
+                           "soundtrack_session_budget": 3, "soundtrack_requires_user_enable": True,
+                           "wildlife_visual_cohort": 12, "synthetic_birds": 6, "synthetic_surface_fish": 8,
+                           "local_quest_journal": "five_rotating_evidence_lanes",
+                           "local_council": "three_advisory_offices_with_opt_in_tenure_checkpoint",
+                           "individual_quests": "generation_bound_discovery_work_contact_chains",
+                           "society_history": "bounded_observed_macro_and_individual_milestones",
+                           "society_requirements": [82, 83, 84, 85, 105, 108, 120, 123, 124, 125, 126, 128, 130, 131, 144, 145, 149, 151, 152, 160],
+                           "building_inspection": "one_furnished_ground_floor_cutaway_collision_retained", "wildlife_motion": "bounded_local_terrain_gait",
+                           "weather_model": "synthetic_seeded_24_tick_fronts",
+                           "water_model": "legacy_normalized_catchment_input_separate_from_local_weather",
+                           "regional_excursions": "need_and_feedback_ranked_six_additional_local_facilities",
+                           "regional_activity_receipts": "session_local_read_only_no_economic_mutation",
+                           "soundtrack_playback": "cycle_generated_library_bounded_three_scores",
+                           "computer": "bounded_custom_isa_assembly_memory_research_reports_and_sha256_replay",
+                           "research_computer_max_jobs_per_active_second": 1,
+                           "street_lights": "decorative_instanced_no_physical_authority",
+                           "physical_validation": False},
+            "execution_authority": False, "physical_action_authority": False}
+
+
+def world_society_profile() -> Dict[str, Any]:
+    """S24 local evidence contract. Existing civilization owns identities and funds."""
+    return {
+        "schema": "SMWORLD_SOCIETY_V1", "citizens": 48, "history": 24,
+        "max_encoded_chars": 4096, "individual_quest_phases": 3,
+        "scope": "local_simulation_evidence", "economic_mutation": False,
+        "execution_authority": False, "physical_action_authority": False,
+    }
+
+
+def world_development_profile() -> Dict[str, Any]:
+    """Return a detached, read-only display plan; no I/O, agents or execution."""
+    classes = [
+        {"id": code, "classification": name, "count": count}
+        for code, name, count in _MATRIX_POPULATION
+    ]
+    return {
+        "schema": "SARAHMEMORY_WORLD_DEVELOPMENT_PROFILE_V1",
+        "population_target": sum(row["count"] for row in classes),
+        "embodiments": classes,
+        "population_status": "target_not_instantiated",
+        "autonomy": world_autonomy_profile(),
+        "regional_infrastructure": world_regional_infrastructure_profile(),
+        "citizen_memory": world_citizen_memory_profile(),
+        "construction": world_construction_profile(),
+        "environment": world_environment_profile(),
+        "regional_facilities": {
+            "schema": "SMWORLD_REGIONAL_FACILITIES_V1",
+            "sites": [
+                {"id": "timberworks", "cell": [-21, -15], "roles": [1, 7, 8]},
+                {"id": "fishery", "cell": [-21, 30], "roles": [9]},
+                {"id": "depot", "cell": [6, 30], "roles": [0, 8]},
+                {"id": "industry", "cell": [24, 30], "roles": [2, 5, 6, 11]},
+                {"id": "civic", "cell": [36, 10], "roles": [4, 10]},
+                {"id": "observatory", "cell": [12, -15], "roles": [3]},
+                {"id": "cryptology", "cell": [24, -15], "roles": [3]},
+            ],
+            "receipt_limit": 48,
+            "scope": "local_simulated_activity_observation",
+            "economic_mutation": False,
+            "execution_authority": False,
+            "physical_action_authority": False,
+        },
+        "civic": {"schema": "SMWORLD_CIVIC_V1", "term_seconds": 60, "term_limit": 2, "history_limit": 48, "office_count": 3, "scope": "session_local_advisory", "economic_mutation": False, "execution_authority": False, "physical_action_authority": False},
+        "quests": {"schema": "SMWORLD_QUESTS_V1", "active_limit": 5, "history_limit": 64, "actor_limit": 49, "renew_seconds": 5, "scope": "session_local_simulation", "economic_mutation": False, "execution_authority": False, "physical_action_authority": False},
+        "theme_world_integration": {
+            "schema": "SMWORLD_THEME_INTEGRATION_V1", "policy": "theme_facility_representation",
+            "execution_authority": False, "physical_action_authority": False,
+            "hacktheplanet": {"stations": 9, "site": "cryptology", "scope": "closed_synthetic_lessons", "advance": "verified_only", "knowledge_owner": "local_theme_checkpoint", "synapse_promotion": False, "algorithm_count": 13, "next_assignment": "queued_or_random_after_verified", "eligible_retention": "sm_simulation_htp_integrity_v1", "retention_requires_explicit_consent": True},
+            "matrix": {"site": "observatory", "scope": "synthetic_pattern_and_glyph_learning", "emergence": "read_only_glyph_projection", "eligible_retention": "sm_simulation_ocr_v1", "retention_requires_explicit_consent": True, "execution_authority": False},
+            "pathfinder": {"scope": "local_simulated_flight", "space_seconds": 66, "world_seconds": 44, "network_organs": ["SarahMemoryNetwork", "SarahMemoryAPI", "SarahMemoryResearch", "SarahMemoryWebSYM", "appnet", "appnet2"], "network_authority": False, "synapse_promotion": False},
+            "maintenance_leviathan": {"scope": "visual_diagnostic_observation", "virtual_tron_transfer": "explicit_nearby_citizen_only", "organs": ["SarahMemoryCleanup", "SarahMemoryCleanupDaily", "SarahMemoryAudit", "SarahMemoryDiagnostics", "SarahNetMCP_Diagnostics"], "ticket_closure_authority": False, "cleanup_authority": False, "execution_authority": False},
+            "volcano": {"site": "volcano", "destination": "tron", "scope": "virtual_citizen_simulation", "automatic_rogue_detection": False, "random_virtual_drills": "explicit_session_opt_in", "agentx_first_chance": True, "dragon_miss_probability": 0.30, "miss_destination": "flytrap_perimeter", "real_agent_authority": False},
+        },
+        "society": world_society_profile(),
+        "expansion": world_expansion_profile(),
+        "hardware": {"schema": "SMWORLD_HARDWARE_V1", "source": "existing_local_self_body_view", "no_rescan": True},
+        "navigation_evidence_baseline": evaluate_world_navigation_evidence(trials=0, successes=0),
+        "agentx_population_assignment": "pending_owner_decision",
+        "portal_policy": "earth_only_planned_not_implemented",
+        "virtual_computer": {
+            "schema": "SMWORLD_VIRTUAL_CPU_V1",
+            "isa": "matrix_unsigned_word_v1",
+            "word_bits": [8, 16, 32, 64],
+            "guest_ram_bytes": {"8": 256, "16": 1024, "32": 4096, "64": 8192},
+            "max_rom_bytes": 1024,
+            "max_slice_instructions": 512,
+            "max_session_instructions": 16384,
+            "runtime": "local_ui_explicit_user_run_cooperative",
+            "automatic_word_selection": "known_workload_bound_only",
+            "adaptive_slice_ms": [0.5, 1.5],
+            "running_program_word_width_immutable": True,
+            "host_io": False,
+            "execution_authority": False,
+        },
+        "execution_authority": False,
+        "physical_action_authority": False,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Enums and bounded classifications
 # ---------------------------------------------------------------------------
@@ -839,9 +1545,11 @@ class SarahMemoryWorldMatrixFabric:
                 "read_only": True,
             },
         ))
-        self.store.add_relationship(WorldRelationship(root.entity_id, "contains", sarah.entity_id, 1.0))
-        self.store.add_relationship(WorldRelationship(root.entity_id, "contains", panel.entity_id, 1.0))
-        self.store.add_relationship(WorldRelationship(root.entity_id, "contains", hud.entity_id, 1.0))
+        # Boot seeding is repeatable: retain one root membership edge per target.
+        existing = {(r.subject_id, r.predicate, r.object_id) for r in self.store.relationships}
+        for member in (sarah, panel, hud):
+            if (root.entity_id, "contains", member.entity_id) not in existing:
+                self.store.add_relationship(WorldRelationship(root.entity_id, "contains", member.entity_id, 1.0))
         self.store.save()
         return asdict(self.store.snapshot())
 

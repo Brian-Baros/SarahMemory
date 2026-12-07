@@ -223,6 +223,16 @@ def _safe_write_json(path: str, payload: Dict[str, Any]) -> None:
 # v9.1.0a conservative retention contract: daily scheduled calls inspect by
 # default; a human-triggered approved call may archive eligible artifacts.
 _DAILY_LOCK = threading.RLock()
+# Only scalar observations from completed existing runs. No polling, file paths or raw QA rows.
+_THEME_TICKET_WITNESS = None
+_THEME_POISON_WITNESS = None
+
+def theme_maintenance_snapshot():
+    tickets, poison = _THEME_TICKET_WITNESS, _THEME_POISON_WITNESS
+    return {"tickets": dict(tickets) if tickets is not None else None,
+            "poison": dict(poison) if poison is not None else None,
+            "execution_authority": False}
+
 _MAX_FILES_PER_PASS = 300
 _MAX_DIRECT_FILE_BYTES = 64 * 1024 * 1024
 _MAX_WALK_DEPTH = 3
@@ -366,6 +376,8 @@ def cleanup_ticketing_system(archive_old: Optional[bool] = None, keep_days: int 
         except Exception as exc:
             stats['errors'].append(str(exc))
             stats['ok'] = False
+    global _THEME_TICKET_WITNESS
+    _THEME_TICKET_WITNESS = {"scanned": stats["scanned"], "archived": stats["archived"], "errors": len(stats["errors"]), "limited": bool(stats["scan_limited"]), "ok": bool(stats["ok"]), "completedAt": time.time() * 1000}
     return stats
 
 
@@ -379,8 +391,10 @@ def run_poison_cache_cleanup(*, quarantine: Optional[bool] = None, max_rows: int
         quarantine = _cfg_bool('SARAH_DAILY_CLEANUP_QUARANTINE_POISON_CACHE', False)
     enabled = _cfg_bool('SARAH_DAILY_CLEANUP_ENABLE_POISON_SCAN', False) or bool(quarantine)
     out = {'ok': True, 'enabled': enabled, 'quarantine': bool(quarantine), 'max_rows': min(5000, max(0, int(max_rows))), 'errors': []}
+    global _THEME_POISON_WITNESS
     if not enabled:
         out.update({'safe_policy_skipped': True, 'reason': 'scan disabled by default'})
+        _THEME_POISON_WITNESS = None
         return out
     try:
         import SarahMemoryCleanup as cleanup
@@ -395,6 +409,8 @@ def run_poison_cache_cleanup(*, quarantine: Optional[bool] = None, max_rows: int
     except Exception as exc:
         out['ok'] = False
         out['errors'].append(str(exc))
+    result = out.get("result") or {}
+    _THEME_POISON_WITNESS = {"checked": int(result.get("checked_rows", 0)), "suspects": int(result.get("poison_count", 0)), "errors": len(out["errors"]) + len(result.get("errors", [])), "ok": bool(out["ok"]), "completedAt": time.time() * 1000}
     return out
 
 

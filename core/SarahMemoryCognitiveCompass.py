@@ -2129,3 +2129,61 @@ def review_simulation_learning_bearing(evidence):
                      and r.get('execution_authority') is False for r in evidence['improvements']))
     return {'ok':bool(valid),'allow':bool(valid),'decision':'ALLOW' if valid else 'DENY',
             'scope':'tic_tac_toe_only','execution_authority':False,'promotion_authority':False}
+
+
+def review_simulation_ocr_bearing(evidence):
+    """Synthetic character classification is not general language, speech or action authority."""
+    valid=(isinstance(evidence,dict) and evidence.get('ok') is True and evidence.get('verified') is True
+           and evidence.get('scope')=='synthetic_glyph_ocr_only' and evidence.get('execution_authority') is False
+           and evidence.get('benchmark')=='r13_fixed_noise_v1' and evidence.get('fixtures')==416
+           and all(type(evidence.get(k)) is int and 0<=evidence[k]<=416 for k in ('candidate','baseline','clean_template'))
+           and evidence['candidate']*100>=416*80 and evidence['candidate']>evidence['baseline']
+           and evidence['candidate']+416*.05>=evidence['clean_template'])
+    return {'ok':bool(valid),'allow':bool(valid),'decision':'ALLOW' if valid else 'DENY',
+            'scope':'synthetic_glyph_ocr_only','execution_authority':False,'promotion_authority':False}
+
+
+
+def review_simulation_motor_bearing(evidence):
+    valid=(type(evidence) is dict and evidence.get('ok') is True and evidence.get('verified') is True
+           and evidence.get('scope')=='synthetic_visual_tracking_only' and evidence.get('execution_authority') is False
+           and evidence.get('benchmark')=='r25_tracking_holdout_v1' and evidence.get('fixtures')==2880
+           and all(type(evidence.get(k)) is int and 0<evidence[k]<=100_000_000 for k in ('candidate','baseline'))
+           and evidence['candidate']*100<=evidence['baseline']*95)
+    return {'ok':bool(valid),'allow':bool(valid),'decision':'ALLOW' if valid else 'DENY',
+            'scope':'synthetic_visual_tracking_only','execution_authority':False,'promotion_authority':False}
+
+
+def review_simulation_vocabulary_bearing(evidence):
+    valid=(type(evidence) is dict and evidence.get('ok') is True and evidence.get('verified') is True
+           and evidence.get('scope')=='curriculum_vocabulary_only' and evidence.get('execution_authority') is False
+           and evidence.get('benchmark')=='r28_vocabulary_reference_v1' and evidence.get('fixtures')==42
+           and type(evidence.get('candidate')) is int and 1<=evidence['candidate']<=42
+           and type(evidence.get('entries')) is list and len(evidence['entries'])==evidence['candidate'])
+    return {'ok':bool(valid),'allow':bool(valid),'decision':'ALLOW' if valid else 'DENY','scope':'curriculum_vocabulary_only','execution_authority':False,'promotion_authority':False}
+
+
+def review_simulation_htp_bearing(evidence):
+    """Public integrity verification is evidence only, not security-policy promotion."""
+    valid = (type(evidence) is dict and evidence.get('ok') is True and evidence.get('verified') is True
+             and evidence.get('scope') == 'public_integrity_fixture_only'
+             and evidence.get('benchmark') == 'htp_public_integrity_v1'
+             and evidence.get('execution_authority') is False and evidence.get('fixtures') == 36
+             and type(evidence.get('candidate')) is int and 1 <= evidence['candidate'] <= 9
+             and type(evidence.get('entries')) is list and len(evidence['entries']) == evidence['candidate'])
+    return {'ok': bool(valid), 'allow': bool(valid), 'decision': 'ALLOW' if valid else 'DENY',
+            'scope': 'public_integrity_fixture_only', 'execution_authority': False, 'promotion_authority': False}
+
+
+def review_simulation_pathfinder_bearing(evidence):
+    """Bounded advisory research, no authorization to modify production routing."""
+    valid = False
+    if type(evidence) is dict and evidence.get('ok') is True and evidence.get('verified') is True and evidence.get('execution_authority') is False and evidence.get('benchmark') in ('pathfinder_relay_holdout_v1','pathfinder_relay_holdout_v2') and evidence.get('scope') == 'synthetic_network_policy_only':
+        b, c = evidence.get('baseline'), evidence.get('candidate')
+        p = evidence.get('policy')
+        version2=evidence['benchmark']=='pathfinder_relay_holdout_v2'
+        fixtures=512 if version2 else 128
+        if type(b) is dict and type(c) is dict and type(p) is int and p in ((1,2,3) if version2 else (1,2)) and p == evidence.get('selected'):
+            valid = all(type(v.get(k)) is int for v in (b,c) for k in ('fixtures','cost','delivered','denied_attempts')) and all(v['fixtures']==fixtures and 0<=v['delivered']<=fixtures and 0<v['cost']<=200000*(4 if version2 else 1) and v['denied_attempts']==0 for v in (b,c)) and c['delivered']>=b['delivered'] and c['cost']*100<=b['cost']*95
+    return {'ok': bool(valid), 'allow': bool(valid), 'decision': 'ALLOW' if valid else 'DENY',
+            'scope': 'synthetic_network_policy_only', 'execution_authority': False, 'promotion_authority': False}

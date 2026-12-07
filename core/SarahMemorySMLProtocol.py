@@ -5207,11 +5207,11 @@ def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, 
     software_build_terms = ("app", "application", "program", "software", "game", "addon", "add-on", "addons", "plugin", "tool", "dashboard", "tracker", "website", "web app", "panel", "widget", "playable", "launcher", "simulator")
 
     temporal_scope = "TIMELESS_OR_UNKNOWN"
-    if any(x in low for x in explicit_current_terms):
+    if _has_bounded_term(explicit_current_terms):
         temporal_scope = "CURRENT_EXPLICIT"
     elif _has_bounded_term(active_role_terms + live_state_terms) or _has_bounded_term(clock_terms):
         temporal_scope = "CURRENT_IMPLICIT"
-    if any(x in low for x in historical_terms) and not any(x in low for x in explicit_current_terms):
+    if any(x in low for x in historical_terms) and not _has_bounded_term(explicit_current_terms):
         temporal_scope = "HISTORICAL"
 
     is_software_creation = any(x in low for x in creation_terms) and any(x in low for x in software_build_terms)
@@ -5233,7 +5233,7 @@ def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, 
         domain = "public_events"
     elif _has_bounded_term(active_role_terms):
         domain = "active_role_holder"
-    elif any(x in low for x in ("capslock", "caps lock", "num lock", "keyboard", "rgb", "light")):
+    elif _has_bounded_term(("capslock", "caps lock", "num lock", "keyboard", "rgb")) or (_has_bounded_term(("light", "lights")) and _has_bounded_term(execution_terms + ("my", "your", "device", "hardware"))):
         domain = "local_device_control"
 
     claim_type = "GENERAL_CLAIM"
@@ -5251,7 +5251,13 @@ def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, 
         claim_type = "LOCAL_DEVICE_ACTION"
 
     freshness_required = temporal_scope in {"CURRENT_EXPLICIT", "CURRENT_IMPLICIT"} or domain in {"temporal_locality", "weather", "finance_market", "personal_schedule", "public_events"}
-    execution_required = any(x in low for x in execution_terms) or domain in {"creative_build_mission", "local_device_control"}
+    # An open-source definition is not an instruction to open an application.
+    # Preserve action classification for additional action verbs or imperative
+    # requests; only strip this exact technical phrase from a definition query.
+    action_text = low
+    if re.match(r"^(?:what (?:is|are)|define|explain)\s+", low):
+        action_text = re.sub(r"\bopen[- ]source\b", "open_source_concept", low)
+    execution_required = any(re.search(r"(?<![a-z0-9_])" + re.escape(x.strip()) + r"(?![a-z0-9_])", action_text) for x in execution_terms) or domain in {"creative_build_mission", "local_device_control"}
     requires_user_confirmation = execution_required and domain not in {"temporal_locality", "identity_self_embodiment"}
     model_final_authority = not freshness_required and domain not in {"temporal_locality", "identity_self_embodiment", "local_device_control", "creative_build_mission"}
 

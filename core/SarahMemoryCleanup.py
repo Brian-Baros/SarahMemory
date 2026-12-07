@@ -519,7 +519,7 @@ def scan_poisoned_qa_cache(*, db_names: list[str] | None = None, max_rows: int =
                         remaining -= 1
                         reason = _qa_poison_reason(question, answer)
                         if reason and len(report['poisoned']) < _MAX_QA_RESULTS:
-                            report['poisoned'].append({'db': dbname, 'table': table, 'rowid': int(rowid), 'query': _normal_text(question)[:240], 'reason': reason, 'answer_preview': _normal_text(answer)[:260]})
+                            report['poisoned'].append({'db': dbname, 'table': table, 'rowid': int(rowid), 'query': _normal_text(question)[:240], 'reason': reason, 'answer_preview': _normal_text(answer)[:260], 'row_sha256': hashlib.sha256(json.dumps([question, answer], ensure_ascii=False, default=str).encode('utf-8')).hexdigest()})
         except Exception as exc:
             report['errors'].append(f'{dbname}: {exc}')
     report['poison_count'] = len(report['poisoned'])
@@ -561,6 +561,7 @@ def quarantine_poisoned_qa_cache(*, dry_run: bool = True, max_rows: int = 5000, 
             backup_path = _backup_db_for_quarantine(path)
             out['backups'].append(backup_path)
             con = None
+            committed_rows = 0
             try:
                 con = sqlite3.connect(path, timeout=2.0)
                 con.execute('BEGIN IMMEDIATE')
@@ -574,13 +575,23 @@ def quarantine_poisoned_qa_cache(*, dry_run: bool = True, max_rows: int = 5000, 
                         continue
                     stmt = 'SELECT ' + _safe_sql_identifier(cols['query']) + ', ' + _safe_sql_identifier(cols['answer']) + ' FROM ' + _safe_sql_identifier(table) + ' WHERE rowid=?'
                     row = con.execute(stmt, (int(item['rowid']),)).fetchone()
-                    if not row or _qa_poison_reason(row[0], row[1]) != item['reason']:
-                        continue
-                    con.execute('INSERT INTO qa_cache_poison_quarantine (source_db, source_table, source_rowid, query, ai_answer, reason, quarantined_at) VALUES (?, ?, ?, ?, ?, ?, ?)', (dbname, table, item['rowid'], str(row[0] or ''), str(row[1] or ''), item['reason'], datetime.utcnow().isoformat()))
-                    con.execute('DELETE FROM ' + _safe_sql_identifier(table) + ' WHERE rowid=?', (item['rowid'],))
-                    out['quarantined'] += 1
-                    out['deleted'] += 1
+                    if not row or _qa_poison_reason(row[0], row[1]) != item['reason'] or hashlib.sha256(json.dumps(list(row), ensure_ascii=False, default=str).encode('utf-8')).hexdigest() != item.get('row_sha256'):
+                        raise ValueError('candidate_changed_since_scan')
+                    stamp=datetime.utcnow().isoformat()
+                    expected=(dbname,table,item['rowid'],str(row[0] or ''),str(row[1] or ''),item['reason'],stamp)
+                    inserted=con.execute('INSERT INTO qa_cache_poison_quarantine (source_db, source_table, source_rowid, query, ai_answer, reason, quarantined_at) VALUES (?, ?, ?, ?, ?, ?, ?)',expected)
+                    if con.execute('SELECT source_db,source_table,source_rowid,query,ai_answer,reason,quarantined_at FROM qa_cache_poison_quarantine WHERE id=?',(inserted.lastrowid,)).fetchone()!=expected:
+                        raise RuntimeError('quarantine_readback_mismatch')
+                    deleted=con.execute('DELETE FROM ' + _safe_sql_identifier(table) + ' WHERE rowid=?', (item['rowid'],))
+                    if deleted.rowcount!=1 or con.execute(stmt,(item['rowid'],)).fetchone() is not None:
+                        raise RuntimeError('source_removal_not_verified')
+                    committed_rows += 1
+                if committed_rows!=len(items):
+                    raise RuntimeError('candidate_set_incomplete')
+                _require_audit_event('qa_cache_quarantine_precommit_verified', {'database':dbname,'count':committed_rows})
                 con.commit()
+                out['quarantined'] += committed_rows
+                out['deleted'] += committed_rows
             except Exception as exc:
                 if con is not None:
                     con.rollback()

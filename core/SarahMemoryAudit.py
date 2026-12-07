@@ -458,6 +458,20 @@ def sml_get_metadata():
     return copy.deepcopy(SML_ORGAN_METADATA)
 
 
+def theme_audit_snapshot():
+    """Bounded scalar view of existing audit write observations; never writes."""
+    if not _AUDIT_LOCK.acquire(blocking=False):
+        return None
+    try:
+        state = _LAST_AUDIT_STATUS
+        if not state["attempted"]:
+            return None
+        return {"attempts": int(state["attempts"]), "failures": int(state["failures"]),
+                "ok": bool(state["ok"])}
+    finally:
+        _AUDIT_LOCK.release()
+
+
 def sml_health():
     """Evidence-based status; no disk operations or invented perfect scores."""
     with _AUDIT_LOCK:

@@ -595,6 +595,11 @@ def log_dataset_sample(
       - Blocks empty/low-signal samples unless verified or scored
       - Dedupes on (dataset_id, sample_type, source_ref, content_sha256)
     """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemorySynapes")
+    except Exception:
+        pass
     global _THEME_SAMPLE_COMMITS
     ensure_sarahmemory_model_dirs()
 
@@ -3250,6 +3255,82 @@ def record_semantic_answer_sample(
         return {"ok": False, "recorded": False, "error": str(exc), "sample_hash": sample_hash}
 
 
+
+def record_research_review_candidate(query, verdict, *, user_consented=False):
+    """R31: store a bounded *unverified* research review sample, never a fact or weight.
+
+    Invoked by Neuron only after Compare and the existing DB-write policy permit
+    candidate retention. Local operator consent is mandatory. Dedicated dataset
+    and sample type keep these records separate from verified learning curricula.
+    """
+    denied = {"ok": False, "recorded": False, "execution_authority": False, "promotion_authority": False}
+    if user_consented is not True or not isinstance(verdict, dict) or verdict.get("decision") != "PASS_EVIDENCE_SYNTHESIS" or verdict.get("accepted") is not True or verdict.get("verified") is not False:
+        return {**denied, "reason": "consent_or_compare_required"}
+    if str(os.getenv("SARAH_R31_RESEARCH_REVIEW_RETENTION", "")).strip().lower() not in {"1", "true", "yes", "on"}:
+        return {**denied, "reason": "review_retention_disabled"}
+    if verdict.get("audit_status") != "recorded":
+        return {**denied, "reason": "compare_audit_required"}
+    summary = verdict.get("evidence_summary") or {}
+    if int(summary.get("retrieved_count") or 0) < 2 or any(x.get("possible_conflict") for x in summary.get("comparisons", [])):
+        return {**denied, "reason": "insufficient_or_disputed_sources"}
+    question, answer = str(query or "").strip(), str(verdict.get("reply") or "").strip()
+    if not question or len(question)>2000 or not answer or len(answer)>8000:
+        return {**denied, "reason": "content_budget"}
+    if re.search(r"(?i)\b(password|secret|api[_ -]?key|credential|access[_ -]?token)\b", question+" "+answer):
+        return {**denied, "reason": "sensitive_content_guard"}
+    # User consent does not override global safe mode or source revocation.
+    try:
+        from SarahMemoryResearch import _external_research_allowed
+        if not _external_research_allowed("web"):
+            return {**denied, "reason": "source_permission_revoked"}
+        if any(x.get("stage")=="api" for x in summary.get("sources", [])) and not _external_research_allowed("api"):
+            return {**denied, "reason": "source_permission_revoked"}
+        from SarahMemoryLedger import record_governance_receipt
+    except Exception:
+        return {**denied, "reason": "governance_unavailable"}
+    dataset, sample_type = "sm_research_review_candidates_v1", "unverified_research_review_candidate"
+    payload = json.dumps({"schema":"SarahMemory.research_review_candidate.v1", "query": question, "answer": answer,
+                          "evidence": summary, "approved_for_learning":False, "verified":False,
+                          "execution_authority":False, "promotion_authority":False}, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    if len(payload.encode("utf-8")) > 32768:
+        return {**denied, "reason": "record_budget"}
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    ref = "research-review://" + digest
+    con = None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            if not (Path(DATASETS_DIR)/"synapses.db").is_file():
+                return {**denied, "reason": "synapses_database_not_initialized"}
+            con = connect_db("synapses.db")
+            con.execute("BEGIN IMMEDIATE")
+            old = con.execute("SELECT content_json, content_sha256, verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND source_ref=?", (dataset,sample_type,ref)).fetchall()
+            if old:
+                con.rollback()
+                if len(old)==1 and tuple(old[0])==(payload,digest,0):
+                    return {**denied, "ok":True, "recorded":True, "reason":"already_retained", "content_hash":digest}
+                return {**denied, "reason":"conflicting_existing_record"}
+            count = con.execute("SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?", (dataset,)).fetchone()[0]
+            if count >= 512:
+                con.rollback()
+                return {**denied, "reason":"review_dataset_full"}
+            con.execute("INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)", (dataset,sample_type,ref,payload,digest,0.0,0,_now_iso()))
+            receipt = record_governance_receipt("research_learning", "REVIEW_CANDIDATE_STAGED", verdict="UNVERIFIED", payload={"dataset":dataset,"hash":digest}, summary="Review-only candidate; no fact, training, or execution approval; transaction pending.")
+            if receipt.get("ok") is not True or not receipt.get("receipt_id"):
+                raise ValueError("audit_unavailable")
+            con.commit()
+            check = con.execute("SELECT content_sha256, verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND source_ref=?", (dataset,sample_type,ref)).fetchone()
+            if not check or tuple(check)!=(digest,0):
+                return {**denied, "reason":"readback_failed"}
+            return {**denied, "ok":True, "recorded":True, "reason":"review_only", "content_hash":digest, "receipt_id":receipt.get("receipt_id")}
+        except Exception:
+            if con is not None:
+                con.rollback()
+            return {**denied, "reason":"retention_failed"}
+        finally:
+            if con is not None:
+                con.close()
+
+
 def record_self_tokenization_sample(
     *,
     raw_text: str,
@@ -3431,6 +3512,11 @@ def _simulation_ttt_read_connection():
 
 def get_verified_simulation_knowledge():
     """Bounded read-only consumer contract for CORE; no execution or weight authority."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemorySynapes")
+    except Exception:
+        pass
     from SarahMemoryCompare import simulation_ttt_challenges
     fixtures = {f['id']:f for f in simulation_ttt_challenges()}
     result = []
@@ -3454,32 +3540,41 @@ def get_verified_simulation_knowledge():
         return {'ok':False,'reason':'dataset_unavailable','records':[],'execution_authority':False}
 
 
-def _commit_simulation_ttt_evidence(evidence, contract_id):
+def _commit_simulation_ttt_evidence(evidence, contract_id, *, _htp=False, _pathfinder=False):
     """Private domain writer, called only by the dedicated OperatorCore executor.
     Existing dataset schema only. Audit receipt precedes commit; no success is
     returned until OperatorCore independently reads and verifies the rows.
     """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemorySynapes")
+    except Exception:
+        pass
     global _THEME_SAMPLE_COMMITS
     from SarahMemoryLedger import record_governance_receipt
-    rows=_simulation_ttt_rows(evidence)
+    dataset, sample_type, limit = (_SIM_HTP_DATASET, _SIM_HTP_TYPE, _SIM_HTP_LIMIT) if _htp else (_SIM_TTT_DATASET, _SIM_TTT_TYPE, _SIM_TTT_LIMIT)
+    if _pathfinder:
+        version2=evidence.get('benchmark')=='pathfinder_relay_holdout_v2'
+        dataset, sample_type, limit = (_SIM_PATHFINDER_DATASET_V2 if version2 else _SIM_PATHFINDER_DATASET), _SIM_PATHFINDER_TYPE, (1 if version2 else _SIM_PATHFINDER_LIMIT)
+    rows=_simulation_pathfinder_rows(evidence) if _pathfinder else _simulation_htp_rows(evidence) if _htp else _simulation_ttt_rows(evidence)
     con=None
     with _SQLITE_WRITE_LOCK:
         try:
             # Existing DB and schema required; no implicit schema migration.
             if not (Path(DATASETS_DIR)/'synapses.db').is_file(): return {'ok':False,'reason':'synapses_database_not_initialized'}
             con=connect_db('synapses.db'); con.execute('BEGIN IMMEDIATE')
-            count=con.execute('SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?',(_SIM_TTT_DATASET,)).fetchone()[0]
+            count=con.execute('SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?',(dataset,)).fetchone()[0]
             existing=[]; inserted=[]
             for ref,payload,digest in rows:
-                old=con.execute('SELECT id,content_json,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND source_ref=?',(_SIM_TTT_DATASET,_SIM_TTT_TYPE,ref)).fetchall()
+                old=con.execute('SELECT id,content_json,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND source_ref=?',(dataset,sample_type,ref)).fetchall()
                 if old:
                     if len(old)!=1 or tuple(old[0][1:])!=(payload,digest,1): raise ValueError('conflicting_existing_evidence')
                     existing.append(digest); continue
-                if count+len(inserted)>=_SIM_TTT_LIMIT: raise ValueError('dataset_bound_exceeded')
-                cur=con.execute('INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)',(_SIM_TTT_DATASET,_SIM_TTT_TYPE,ref,payload,digest,1.0,1,_now_iso()))
+                if count+len(inserted)>=limit: raise ValueError('dataset_bound_exceeded')
+                cur=con.execute('INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)',(dataset,sample_type,ref,payload,digest,1.0,1,_now_iso()))
                 inserted.append([cur.lastrowid,digest])
             if inserted:
-                receipt=record_governance_receipt('simulation_learning','VALIDATED_FOR_RETENTION',subject_id=contract_id,verdict='VALIDATED',payload={'dataset':_SIM_TTT_DATASET,'hashes':[r[1] for r in inserted]},summary='Exact minimax evidence; transaction pending; no model promotion')
+                receipt=record_governance_receipt('simulation_learning','VALIDATED_FOR_RETENTION',subject_id=contract_id,verdict='VALIDATED',payload={'dataset':dataset,'hashes':[r[1] for r in inserted]},summary=('Synthetic relay benchmark evidence' if _pathfinder else 'Public integrity fixture evidence' if _htp else 'Exact minimax evidence')+'; transaction pending; no model promotion')
                 if receipt.get('ok') is not True or not receipt.get('receipt_id'): raise ValueError('audit_unavailable')
             else: receipt={}
             con.commit()
@@ -3492,19 +3587,362 @@ def _commit_simulation_ttt_evidence(evidence, contract_id):
             if con is not None: con.close()
 
 
-def _rollback_simulation_ttt_evidence(inserted):
+def _rollback_simulation_ttt_evidence(inserted, *, _htp=False, _pathfinder=False, _pathfinder_version=1):
     """Remove only rows inserted by this failed operation; never delete earlier evidence."""
     if not inserted: return {'ok':True,'rolled_back':True,'removed':0}
+    dataset, sample_type = (_SIM_HTP_DATASET, _SIM_HTP_TYPE) if _htp else (_SIM_TTT_DATASET, _SIM_TTT_TYPE)
+    if _pathfinder: dataset, sample_type = (_SIM_PATHFINDER_DATASET_V2 if _pathfinder_version==2 else _SIM_PATHFINDER_DATASET), _SIM_PATHFINDER_TYPE
     con=None
     with _SQLITE_WRITE_LOCK:
         try:
             if not (Path(DATASETS_DIR)/'synapses.db').is_file(): return {'ok':False,'rolled_back':False,'reason':'database_unavailable'}
             con=connect_db('synapses.db'); con.execute('BEGIN IMMEDIATE')
             for rowid,digest in inserted:
-                con.execute('DELETE FROM dataset_ledger WHERE id=? AND dataset_id=? AND sample_type=? AND content_sha256=?',(rowid,_SIM_TTT_DATASET,_SIM_TTT_TYPE,digest))
+                con.execute('DELETE FROM dataset_ledger WHERE id=? AND dataset_id=? AND sample_type=? AND content_sha256=?',(rowid,dataset,sample_type,digest))
             con.commit(); return {'ok':True,'rolled_back':True}
         except Exception:
             if con is not None: con.rollback()
             return {'ok':False,'rolled_back':False,'reason':'rollback_failed'}
         finally:
             if con is not None: con.close()
+
+
+# R13: bounded immutable OCR candidate evidence. Existing dataset_ledger only.
+_SIM_OCR_DATASET='sm_simulation_ocr_v1'
+_SIM_OCR_TYPE='verified_synthetic_glyph_weights'
+_SIM_OCR_LIMIT=8
+
+
+def evaluate_simulation_ocr_candidate(summary, weights, *, user_consented=False):
+    if user_consented is not True or type(summary) is not dict or summary.get('game')!='OCR / LETTER LAB':
+        return {'ok':False,'reason':'consent_or_scope_required'}
+    if review_simulation_learning_candidate(summary,user_consented=True).get('ok') is not True:
+        return {'ok':False,'reason':'agentx_rejected'}
+    from SarahMemoryCompare import compare_simulation_ocr_weights
+    from SarahMemoryCognitiveCompass import review_simulation_ocr_bearing
+    evidence=compare_simulation_ocr_weights(weights)
+    compass=review_simulation_ocr_bearing(evidence)
+    return {'ok':compass.get('allow') is True and compass.get('decision')=='ALLOW','evidence':evidence,
+            'compass':compass,'execution_authority':False}
+
+
+def _simulation_ocr_row(weights,evidence):
+    payload=json.dumps({'schema':'SarahMemory.simulation.ocr.v1','scope':'synthetic_glyph_ocr_only',
+                        'weights':weights,'benchmark':evidence,'execution_authority':False},sort_keys=True,separators=(',',':'))
+    digest=hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    return 'simulation://ocr/v1/'+digest,payload,digest
+
+
+def get_verified_simulation_ocr_knowledge(*, _motor=False, _vocab=False):
+    """Revalidate bounded saved candidates; select strongest, no production intent mutation."""
+    if _vocab:
+        from SarahMemoryCompare import compare_simulation_vocabulary as compare_simulation_ocr_weights
+        from SarahMemoryCognitiveCompass import review_simulation_vocabulary_bearing as review_simulation_ocr_bearing
+        dataset, sample_type, limit, row = _SIM_VOCAB_DATASET, _SIM_VOCAB_TYPE, _SIM_VOCAB_LIMIT, _simulation_vocabulary_row
+    elif _motor:
+        from SarahMemoryCompare import compare_simulation_motor_gain as compare_simulation_ocr_weights
+        from SarahMemoryCognitiveCompass import review_simulation_motor_bearing as review_simulation_ocr_bearing
+        dataset, sample_type, limit, row = _SIM_MOTOR_DATASET, _SIM_MOTOR_TYPE, _SIM_MOTOR_LIMIT, _simulation_motor_row
+    else:
+        from SarahMemoryCompare import compare_simulation_ocr_weights
+        from SarahMemoryCognitiveCompass import review_simulation_ocr_bearing
+        dataset, sample_type, limit, row = _SIM_OCR_DATASET, _SIM_OCR_TYPE, _SIM_OCR_LIMIT, _simulation_ocr_row
+    try:
+        con=_simulation_ttt_read_connection()
+        try:
+            rows=con.execute('SELECT source_ref,content_json,content_sha256 FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND verified=1 ORDER BY id LIMIT ?',(dataset,sample_type,limit+1)).fetchall()
+        finally: con.close()
+        if len(rows)>limit: return {'ok':False,'reason':'dataset_bound_exceeded','records':[],'execution_authority':False}
+        records=[]
+        for ref,payload,digest in rows:
+            if type(payload) is not str or len(payload)>(8192 if _vocab else 4096) or hashlib.sha256(payload.encode('utf-8')).hexdigest()!=digest: continue
+            try:
+                item=json.loads(payload);weights=item['weights'];evidence=compare_simulation_ocr_weights(weights)
+                if review_simulation_ocr_bearing(evidence).get('allow') is not True: continue
+                if (ref,payload,digest)!=row(weights,evidence): continue
+                records.append({**item,'sha256':digest})
+            except (KeyError,TypeError,ValueError): continue
+        records.sort(key=lambda v:((1 if _motor else -1)*v['benchmark']['candidate'],v['sha256']))
+        return {'ok':True,'records':records,'execution_authority':False,'promotion_authority':False}
+    except (OSError,sqlite3.Error): return {'ok':False,'reason':'dataset_unavailable','records':[],'execution_authority':False}
+
+
+def _commit_simulation_ocr_evidence(weights,evidence,contract_id, *, _motor=False, _vocab=False):
+    """Private writer; called only by OperatorCore's governed retention executor."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemorySynapes")
+    except Exception:
+        pass
+    global _THEME_SAMPLE_COMMITS
+    from SarahMemoryLedger import record_governance_receipt
+    if _vocab:
+        dataset,sample_type,limit,row=_SIM_VOCAB_DATASET,_SIM_VOCAB_TYPE,_SIM_VOCAB_LIMIT,_simulation_vocabulary_row
+        score=evidence['candidate']/evidence['fixtures']
+        description='Curated vocabulary rehearsal reference validation'
+    elif _motor:
+        dataset,sample_type,limit,row=_SIM_MOTOR_DATASET,_SIM_MOTOR_TYPE,_SIM_MOTOR_LIMIT,_simulation_motor_row
+        score=1.0-evidence['candidate']/evidence['baseline']
+        description='Synthetic visual tracking benchmark'
+    else:
+        dataset,sample_type,limit,row=_SIM_OCR_DATASET,_SIM_OCR_TYPE,_SIM_OCR_LIMIT,_simulation_ocr_row
+        score=evidence['candidate']/evidence['fixtures']
+        description='Synthetic OCR benchmark'
+    ref,payload,digest=row(weights,evidence)
+    con=None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            if not (Path(DATASETS_DIR)/'synapses.db').is_file(): return {'ok':False,'reason':'synapses_database_not_initialized'}
+            con=connect_db('synapses.db');con.execute('BEGIN IMMEDIATE')
+            old=con.execute('SELECT id,content_json,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND source_ref=?',(dataset,sample_type,ref)).fetchall()
+            count=con.execute('SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?',(dataset,)).fetchone()[0]
+            if count>limit: raise ValueError('dataset_bound_exceeded')
+            inserted=[];receipt={}
+            if old:
+                if len(old)!=1 or tuple(old[0][1:])!=(payload,digest,1): raise ValueError('conflicting_existing_evidence')
+            else:
+                if count>=limit: raise ValueError('dataset_bound_exceeded')
+                cur=con.execute('INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)',(dataset,sample_type,ref,payload,digest,score,1,_now_iso()))
+                inserted=[[cur.lastrowid,digest]]
+                receipt=record_governance_receipt('simulation_learning','VALIDATED_FOR_RETENTION',subject_id=contract_id,verdict='VALIDATED',payload={'dataset':dataset,'hashes':[digest]},summary=description+'; transaction pending; no general model promotion')
+                if receipt.get('ok') is not True or not receipt.get('receipt_id'): raise ValueError('audit_unavailable')
+            con.commit();_THEME_SAMPLE_COMMITS=min(2**53-1,_THEME_SAMPLE_COMMITS+len(inserted))
+            return {'ok':True,'executed':True,'inserted':inserted,'hashes':[digest],'receipt_id':receipt.get('receipt_id'),'execution_authority':False}
+        except Exception:
+            if con is not None: con.rollback()
+            return {'ok':False,'executed':False,'reason':'retention_failed'}
+        finally:
+            if con is not None: con.close()
+
+
+def _rollback_simulation_ocr_evidence(inserted, *, _motor=False, _vocab=False):
+    if not inserted: return {'ok':True,'rolled_back':True,'removed':0}
+    dataset,sample_type=(_SIM_VOCAB_DATASET,_SIM_VOCAB_TYPE) if _vocab else (_SIM_MOTOR_DATASET,_SIM_MOTOR_TYPE) if _motor else (_SIM_OCR_DATASET,_SIM_OCR_TYPE)
+    con=None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            if not (Path(DATASETS_DIR)/'synapses.db').is_file(): return {'ok':False,'rolled_back':False,'reason':'database_unavailable'}
+            con=connect_db('synapses.db');con.execute('BEGIN IMMEDIATE')
+            for rowid,digest in inserted:
+                con.execute('DELETE FROM dataset_ledger WHERE id=? AND dataset_id=? AND sample_type=? AND content_sha256=?',(rowid,dataset,sample_type,digest))
+            con.commit();return {'ok':True,'rolled_back':True}
+        except Exception:
+            if con is not None: con.rollback()
+            return {'ok':False,'rolled_back':False,'reason':'rollback_failed'}
+        finally:
+            if con is not None: con.close()
+
+
+# R25: bounded synthetic tracking retention, isolated from OCR and model training.
+_SIM_MOTOR_DATASET='sm_simulation_motor_v1'
+_SIM_MOTOR_TYPE='verified_synthetic_tracking_gain'
+_SIM_MOTOR_LIMIT=8
+
+
+def evaluate_simulation_motor_candidate(summary, weights, *, user_consented=False):
+    if user_consented is not True or type(summary) is not dict or summary.get('game')!='MOTOR TRACKING LAB':
+        return {'ok':False,'reason':'consent_or_scope_required'}
+    if review_simulation_learning_candidate(summary,user_consented=True).get('ok') is not True:
+        return {'ok':False,'reason':'agentx_rejected'}
+    from SarahMemoryCompare import compare_simulation_motor_gain
+    from SarahMemoryCognitiveCompass import review_simulation_motor_bearing
+    evidence=compare_simulation_motor_gain(weights)
+    compass=review_simulation_motor_bearing(evidence)
+    return {'ok':compass.get('allow') is True and compass.get('decision')=='ALLOW','evidence':evidence,
+            'compass':compass,'execution_authority':False}
+
+
+def _simulation_motor_row(weights,evidence):
+    payload=json.dumps({'schema':'SarahMemory.simulation.motor.v1','scope':'synthetic_visual_tracking_only',
+                        'weights':weights,'benchmark':evidence,'execution_authority':False},sort_keys=True,separators=(',',':'))
+    digest=hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    return 'simulation://motor/v1/'+digest,payload,digest
+
+
+def get_verified_simulation_motor_knowledge():
+    """Read and revalidate bounded synthetic tracking candidates."""
+    return get_verified_simulation_ocr_knowledge(_motor=True)
+
+
+def _commit_simulation_motor_evidence(weights,evidence,contract_id):
+    return _commit_simulation_ocr_evidence(weights,evidence,contract_id,_motor=True)
+
+
+def _rollback_simulation_motor_evidence(inserted):
+    return _rollback_simulation_ocr_evidence(inserted,_motor=True)
+
+
+_SIM_VOCAB_DATASET='sm_simulation_vocabulary_v1'
+_SIM_VOCAB_TYPE='validated_curriculum_vocabulary'
+_SIM_VOCAB_LIMIT=42
+
+
+def evaluate_simulation_vocabulary_candidate(summary, weights, *, user_consented=False):
+    if user_consented is not True or type(summary) is not dict or summary.get('game')!='VOCABULARY PRACTICE': return {'ok':False,'reason':'consent_or_scope_required'}
+    if review_simulation_learning_candidate(summary,user_consented=True).get('ok') is not True: return {'ok':False,'reason':'agentx_rejected'}
+    from SarahMemoryCompare import compare_simulation_vocabulary
+    from SarahMemoryCognitiveCompass import review_simulation_vocabulary_bearing
+    evidence=compare_simulation_vocabulary(weights)
+    compass=review_simulation_vocabulary_bearing(evidence)
+    return {'ok':compass.get('allow') is True and compass.get('decision')=='ALLOW','evidence':evidence,'compass':compass,'execution_authority':False}
+
+
+def _simulation_vocabulary_row(weights,evidence):
+    payload=json.dumps({'schema':'SarahMemory.simulation.vocabulary.v1','scope':'curriculum_vocabulary_only','weights':weights,'benchmark':evidence,'execution_authority':False},sort_keys=True,separators=(',',':'))
+    digest=hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    return 'simulation://vocabulary/v1/'+digest,payload,digest
+
+
+def get_verified_simulation_vocabulary_knowledge():
+    return get_verified_simulation_ocr_knowledge(_vocab=True)
+
+
+def _commit_simulation_vocabulary_evidence(weights,evidence,contract_id):
+    return _commit_simulation_ocr_evidence(weights,evidence,contract_id,_vocab=True)
+
+
+def _rollback_simulation_vocabulary_evidence(inserted):
+    return _rollback_simulation_ocr_evidence(inserted,_vocab=True)
+
+
+# HTP: finite public integrity corpus; no model or production security updates.
+_SIM_HTP_DATASET = 'sm_simulation_htp_integrity_v1'
+_SIM_HTP_TYPE = 'verified_public_integrity_fixture'
+_SIM_HTP_LIMIT = 36
+
+
+def evaluate_simulation_htp_candidate(summary, actions, *, user_consented=False):
+    if user_consented is not True or type(summary) is not dict or summary.get('game') != 'HACK THE PLANET':
+        return {'ok': False, 'reason': 'consent_or_scope_required'}
+    if review_simulation_learning_candidate(summary, user_consented=True).get('ok') is not True:
+        return {'ok': False, 'reason': 'agentx_rejected'}
+    from SarahMemoryCompare import compare_simulation_htp_evidence
+    from SarahMemoryCognitiveCompass import review_simulation_htp_bearing
+    evidence = compare_simulation_htp_evidence(actions)
+    compass = review_simulation_htp_bearing(evidence)
+    return {'ok': compass.get('allow') is True and compass.get('decision') == 'ALLOW',
+            'evidence': evidence, 'compass': compass, 'execution_authority': False}
+
+
+def _simulation_htp_rows(evidence):
+    rows = []
+    for item in evidence['entries']:
+        payload = json.dumps({'schema': 'SarahMemory.simulation.htp.v1', **item,
+                              'scope': 'public_integrity_fixture_only', 'execution_authority': False},
+                             sort_keys=True, separators=(',', ':'))
+        digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+        rows.append((f"simulation://htp/v1/{item['algorithm']}/{item['fixture']}", payload, digest))
+    return rows
+
+
+def get_verified_simulation_htp_knowledge():
+    """Read existing database only; independently recheck each retained record."""
+    from SarahMemoryCompare import compare_simulation_htp_evidence
+    from SarahMemoryCognitiveCompass import review_simulation_htp_bearing
+    try:
+        con = _simulation_ttt_read_connection()
+        try:
+            rows = con.execute('SELECT source_ref,content_json,content_sha256 FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND verified=1 ORDER BY id LIMIT ?',
+                               (_SIM_HTP_DATASET, _SIM_HTP_TYPE, _SIM_HTP_LIMIT + 1)).fetchall()
+        finally:
+            con.close()
+        if len(rows) > _SIM_HTP_LIMIT:
+            return {'ok': False, 'reason': 'dataset_bound_exceeded', 'records': [], 'execution_authority': False}
+        records, refs = [], set()
+        for ref, payload, digest in rows:
+            if type(payload) is not str or len(payload) > 1024 or ref in refs:
+                return {'ok': False, 'reason': 'invalid_evidence', 'records': [], 'execution_authority': False}
+            try:
+                item = json.loads(payload)
+                ev = compare_simulation_htp_evidence([{k: item[k] for k in ('algorithm', 'fixture', 'proof')}])
+                if review_simulation_htp_bearing(ev).get('allow') is not True or _simulation_htp_rows(ev) != [(ref, payload, digest)]:
+                    raise ValueError('invalid evidence')
+                records.append({**item, 'sha256': digest})
+                refs.add(ref)
+            except (KeyError, TypeError, ValueError):
+                return {'ok': False, 'reason': 'invalid_evidence', 'records': [], 'execution_authority': False}
+        return {'ok': True, 'records': records, 'execution_authority': False, 'promotion_authority': False}
+    except (OSError, sqlite3.Error):
+        return {'ok': False, 'reason': 'dataset_unavailable', 'records': [], 'execution_authority': False}
+
+
+def _commit_simulation_htp_evidence(evidence, contract_id):
+    return _commit_simulation_ttt_evidence(evidence, contract_id, _htp=True)
+
+
+def _rollback_simulation_htp_evidence(inserted):
+    return _rollback_simulation_ttt_evidence(inserted, _htp=True)
+
+
+_SIM_PATHFINDER_DATASET = 'sm_simulation_pathfinder_v1'
+_SIM_PATHFINDER_DATASET_V2 = 'sm_simulation_pathfinder_v2'
+
+def simulation_pathfinder_dataset(actions):
+    # Dataset is selected by the explicit versioned candidate shape, not client-supplied identifiers.
+    return _SIM_PATHFINDER_DATASET_V2 if type(actions) is list and len(actions)==2 and type(actions[0]) is int and actions[0]==2 else _SIM_PATHFINDER_DATASET
+_SIM_PATHFINDER_TYPE = 'verified_synthetic_relay_policy'
+_SIM_PATHFINDER_LIMIT = 2
+
+
+def evaluate_simulation_pathfinder_candidate(summary, actions, *, user_consented=False):
+    if user_consented is not True or type(summary) is not dict or summary.get('game') != 'VOYAGER':
+        return {'ok': False, 'reason': 'consent_or_scope_required'}
+    if review_simulation_learning_candidate(summary, user_consented=True).get('ok') is not True:
+        return {'ok': False, 'reason': 'agentx_rejected'}
+    from SarahMemoryCompare import compare_simulation_pathfinder_policy
+    from SarahMemoryCognitiveCompass import review_simulation_pathfinder_bearing
+    evidence = compare_simulation_pathfinder_policy(actions)
+    compass = review_simulation_pathfinder_bearing(evidence)
+    return {'ok': compass.get('allow') is True and compass.get('decision') == 'ALLOW',
+            'evidence': evidence, 'compass': compass, 'execution_authority': False}
+
+
+def _simulation_pathfinder_rows(evidence):
+    version=2 if evidence.get('benchmark')=='pathfinder_relay_holdout_v2' else 1
+    payload = json.dumps({'schema':f'SarahMemory.simulation.pathfinder.v{version}','policy':evidence['policy'],
+                          'benchmark':evidence,'execution_authority':False}, sort_keys=True,separators=(',',':'))
+    digest = hashlib.sha256(payload.encode('utf-8')).hexdigest()
+    return [(f"simulation://pathfinder/v{version}/{evidence['policy']}",payload,digest)]
+
+
+def get_verified_simulation_pathfinder_knowledge():
+    from SarahMemoryCompare import compare_simulation_pathfinder_policy
+    from SarahMemoryCognitiveCompass import review_simulation_pathfinder_bearing
+    try:
+        con = _simulation_ttt_read_connection()
+        try:
+            rows = []
+            for dataset,limit in ((_SIM_PATHFINDER_DATASET,_SIM_PATHFINDER_LIMIT),(_SIM_PATHFINDER_DATASET_V2,1)):
+                selected=con.execute('SELECT source_ref,content_json,content_sha256 FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND verified=1 ORDER BY id LIMIT ?',(dataset,_SIM_PATHFINDER_TYPE,limit+1)).fetchall()
+                if len(selected)>limit:raise ValueError('dataset_bound_exceeded')
+                rows.extend((dataset,*row) for row in selected)
+        finally:
+            con.close()
+        if len(rows)>_SIM_PATHFINDER_LIMIT+1:
+            raise ValueError('dataset_bound_exceeded')
+        records=[]; refs=set()
+        for dataset,ref,payload,digest in rows:
+            if type(payload) is not str or len(payload)>4096 or ref in refs:
+                raise ValueError('invalid_evidence')
+            item=json.loads(payload)
+            schema=item.get('schema')
+            if schema not in ('SarahMemory.simulation.pathfinder.v1','SarahMemory.simulation.pathfinder.v2'):
+                raise ValueError('invalid_evidence_schema')
+            actions=[2,item['policy']] if schema.endswith('.v2') else [item['policy']]
+            if dataset!=simulation_pathfinder_dataset(actions):raise ValueError('dataset_schema_mismatch')
+            evidence=compare_simulation_pathfinder_policy(actions)
+            if review_simulation_pathfinder_bearing(evidence).get('allow') is not True or _simulation_pathfinder_rows(evidence)!=[(ref,payload,digest)]:
+                raise ValueError('invalid_evidence')
+            refs.add(ref);records.append({**item,'sha256':digest})
+        return {'ok':True,'records':records,'execution_authority':False,'promotion_authority':False}
+    except (OSError,sqlite3.Error,ValueError,TypeError,KeyError):
+        return {'ok':False,'reason':'dataset_or_evidence_unavailable','records':[],'execution_authority':False}
+
+
+def _commit_simulation_pathfinder_evidence(evidence, contract_id):
+    return _commit_simulation_ttt_evidence(evidence,contract_id,_pathfinder=True)
+
+
+def _rollback_simulation_pathfinder_evidence(inserted, *, version=1):
+    if type(version) is not int or version not in (1,2):return {'ok':False,'rolled_back':False,'reason':'invalid_dataset_version'}
+    return _rollback_simulation_ttt_evidence(inserted,_pathfinder=True,_pathfinder_version=version)

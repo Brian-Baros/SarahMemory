@@ -1051,6 +1051,8 @@ def _websym_reply_usable(reply: Any) -> Optional[str]:
         "i could not solve that problem",
         "please try rephrasing or provide more details",
         "no engine produced an answer",
+        "i could not establish an answer",
+        "the knowledge gap remains unresolved",
     )
     low = out.lower()
     if any(marker in low for marker in bad_markers):
@@ -1376,16 +1378,14 @@ def _try_research(text: str, *, local_only: bool = False, intent: Optional[str] 
     if not _core_module_allowed("SarahMemoryResearch", "reasoning", _Research):
         return None
 
-    cache_key = (str(text or "").strip().lower(), bool(local_only), str(intent or "question").strip().lower())
-    now = time.time()
-    try:
-        cached = _RESEARCH_REQUEST_CACHE.get(cache_key)
-        if cached and (now - float(cached[0])) <= _RESEARCH_REQUEST_CACHE_TTL:
-            cached_data = cached[1]
-            return dict(cached_data) if isinstance(cached_data, dict) else None
-    except Exception:
-        pass
-
+    started = time.monotonic()
+    def observe(outcome):
+        try:
+            fn = getattr(sys.modules.get("SarahMemoryDiagnostics"), "record_cognitive_stage", None)
+            if callable(fn):
+                fn("research", outcome, (time.monotonic() - started) * 1000)
+        except Exception:
+            pass
     result: Optional[Dict[str, Any]] = None
 
     def _research_call() -> Optional[Dict[str, Any]]:
@@ -1427,14 +1427,165 @@ def _try_research(text: str, *, local_only: bool = False, intent: Optional[str] 
         if isinstance(result.get("metadata"), dict):
             result["metadata"]["bounded_call"] = {k: v for k, v in call.items() if k != "value"}
 
-    try:
-        if len(_RESEARCH_REQUEST_CACHE) >= _RESEARCH_REQUEST_CACHE_MAX:
-            oldest = min(_RESEARCH_REQUEST_CACHE.items(), key=lambda kv: kv[1][0])[0]
-            _RESEARCH_REQUEST_CACHE.pop(oldest, None)
-        _RESEARCH_REQUEST_CACHE[cache_key] = (time.time(), dict(result) if isinstance(result, dict) else None)
-    except Exception:
-        pass
+    observe("hit" if _research_has_usable_content(result) else
+            "timeout" if call.get("timed_out") or call.get("timeout") else
+            "error" if not call.get("ok") else "miss")
     return result
+
+
+def _r15_answer_stage_plan(meta, policy, allowed_tiers):
+    """Subtractive plan. UI intent never overrides global or governor denial."""
+    gov = meta.get("governor") or {}
+    effects = policy.get("side_effects") if isinstance(policy, dict) else None
+    if (str(gov.get("decision") or "").upper() != "ALLOW" or gov.get("allow") is False
+            or gov.get("require_user") or not isinstance(effects, dict)
+            or effects.get("compare") is not True or allowed_tiers.get("tier2") is not True):
+        return []
+    lane = str(meta.get("lane") or meta.get("api_mode") or "any").lower()
+    plan = ["memory", "dataset", "model"] if lane in {"any", "auto", "local"} else []
+    flags = policy.get("flags") or {}
+    network = (allowed_tiers.get("tier3") is True and not flags.get("LOCAL_ONLY_MODE") and not flags.get("SAFE_MODE")
+               and _request_allows_external_api(meta) and not _is_local_only() and not _is_safe_mode()
+               and not meta.get("safe_mode") and not meta.get("local_only") and not meta.get("offline")
+               and str(os.getenv("SARAH_FORCE_OFFLINE", "")).strip().lower() not in {"1", "true", "yes", "on"})
+    if network and lane in {"any", "auto", "web"} and _flag("WEB_RESEARCH_ENABLED", False):
+        plan.append("web")
+    if network and lane in {"any", "auto", "api"} and allowed_tiers.get("tier3") is True and _flag("API_RESEARCH_ENABLED", False):
+        plan.append("api")
+    return plan
+
+
+def _r15_run_answer_stages(text, intent, meta, policy, allowed_tiers, trace):
+    """Bounded multi-source acquisition; Compare owns final composition and release."""
+    plan = _r15_answer_stage_plan(meta, policy, allowed_tiers)
+    trace["r15_answer_stages"] = []
+    trace["r15_stage_plan"] = list(plan)
+    trace["r15_staged_answer"] = True
+    flags = policy.get("flags") or {} if isinstance(policy, dict) else {}
+    trace["r16_network_policy"] = {
+        "backend_local_only": _is_local_only(), "request_local_only": bool(meta.get("r16_request_local_only", meta.get("local_only") or meta.get("offline"))),
+        "force_offline": str(os.getenv("SARAH_FORCE_OFFLINE", "")).strip().lower() in {"1", "true", "yes", "on"},
+        "safe_mode": bool(_is_safe_mode() or meta.get("safe_mode") or flags.get("SAFE_MODE")),
+        "governor_local_only": bool(flags.get("LOCAL_ONLY_MODE")), "governor_tier3": allowed_tiers.get("tier3") is True,
+        "ui_network_permission": meta.get("external_api_allowed_by_ui_lane") is True,
+        "web_enabled": _flag("WEB_RESEARCH_ENABLED", False), "api_enabled": _flag("API_RESEARCH_ENABLED", False),
+    }
+    if not plan or not _Research or not _Compare:
+        return None
+    if not _core_module_allowed("SarahMemoryResearch", "reasoning", _Research) or not _core_module_allowed("SarahMemoryCompare", "utility", _Compare):
+        return None
+    acquire = getattr(_Research, "get_r15_answer_candidate", None)
+    if not callable(acquire):
+        return None
+    candidates = []
+    deadline = time.monotonic() + min(90.0, max(15.0, _runtime_float("NEURON_EVIDENCE_BUDGET_SECONDS", 70.0)))
+    for stage in plan:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.1:
+            trace["r15_answer_stages"].append({"stage": stage, "outcome": "evidence_budget_exhausted"})
+            continue
+        # Recheck before each external dispatch, and again before release.
+        if stage not in _r15_answer_stage_plan(meta, policy, allowed_tiers):
+            trace["r15_answer_stages"].append({"stage": stage, "outcome": "restricted"})
+            continue
+        started = time.monotonic()
+        call = {}
+        if stage == "model" and meta.get("r15_local_model_attempted") is True:
+            data = meta.get("r15_local_model_candidate") or {}
+        else:
+            if stage == "model":
+                model_budget = getattr(_Research, "_r16_local_model_budget", lambda: 45.0)
+                timeout = min(60.0, max(1.0, float(model_budget())))
+            elif stage == "api":
+                timeout = min(30.0, max(1.0, _runtime_float("NEURON_API_TIMEOUT_SECONDS", 20.0)))
+            elif stage == "web":
+                timeout = min(25.0, max(22.0, _runtime_float("NEURON_RESEARCH_TIMEOUT_SECONDS", 8.0)))
+            else:
+                timeout = min(25.0, max(1.0, _runtime_float("NEURON_RESEARCH_TIMEOUT_SECONDS", 8.0)))
+            if stage == "model" and any(x in plan for x in ("web", "api")):
+                timeout = min(timeout, max(1.0, remaining - 25.0))
+            if stage in {"memory", "dataset"}:
+                timeout = min(timeout, 8.0)
+            if stage == "web" and "api" in plan:
+                timeout = min(timeout, max(1.0, remaining - 10.0))
+            call = _bounded_call({"memory": "research_exact_memory", "model": "research_local", "dataset": "research_dataset", "web": "research_web", "api": "api_generation"}[stage],
+                lambda stage=stage: acquire(text, stage=stage, intent=intent),
+                timeout_s=min(timeout, remaining), default=None)
+            data = call.get("value") if call.get("ok") else None
+        verdict = {}
+        usable = _research_has_usable_content(data) or (stage == "web" and isinstance(data, dict) and isinstance((data.get("metadata") or {}).get("raw_source_artifacts"), list) and bool((data.get("metadata") or {}).get("raw_source_artifacts")))
+        if usable:
+            answer = str(data.get("data") or data.get("snippet") or "")
+            if stage == "web":
+                fn = getattr(_Compare, "compare_retrieved_answer", None)
+                if callable(fn):
+                    verdict = fn(text, data, intent=intent)
+            else:
+                source = "verified_local_qa_cache" if stage == "memory" else "local_llm" if stage == "model" else "local_dataset" if stage == "dataset" else "api_provider"
+                verdict = neuron_validate_candidate_answer(text, {"answer": answer, "source_type": source}, meta={"intent": intent})
+                # Only exact verified recall or an independently proven result can
+                # be a factual final answer; ordinary provider text is a candidate.
+                decision = verdict.get("decision")
+                if decision not in {"PASS", "PASS_RETAINED_MEMORY"} and not (stage in {"model", "api"} and decision == "PASS_WITH_UNCERTAINTY"):
+                    verdict = dict(verdict, accepted=False)
+        accepted = (verdict.get("accepted") is True and stage in _r15_answer_stage_plan(meta, policy, allowed_tiers))
+        outcome = "accepted" if accepted else "candidate" if usable and verdict.get("decision") != "REJECT" else "rejected" if usable else "miss"
+        if call and not call.get("ok"):
+            error = str(call.get("error") or "")
+            outcome = error if error in {"timeout", "circuit_open", "call_already_in_flight"} else "error"
+        row = {"stage": stage, "outcome": outcome,
+            "decision": str(verdict.get("decision") or "")[:80],
+            "reason": str(verdict.get("reason") or "")[:160],
+            "duration_ms": round((time.monotonic()-started)*1000, 1)}
+        if stage == "model" and isinstance(data, dict):
+            details = (data.get("metadata") or {}).get("model_attempts") or []
+            row["model_attempts"] = [dict(x) for x in details[:2] if isinstance(x, dict)]
+        trace["r15_answer_stages"].append(row)
+        trace["tiers"].append({"tier": "r15", "engine": stage, "ok": accepted})
+        try:
+            fn = getattr(sys.modules.get("SarahMemoryDiagnostics"), "record_cognitive_stage", None)
+            if callable(fn):
+                fn("research", "hit" if accepted else "timeout" if outcome == "timeout" else "error" if outcome == "error" else "unavailable" if outcome in {"circuit_open", "call_already_in_flight"} else "miss", (time.monotonic()-started)*1000)
+                if verdict:
+                    fn("compare", "accepted" if accepted else "rejected", (time.monotonic()-started)*1000)
+        except Exception:
+            pass
+        if accepted and verdict.get("decision") == "PASS" and verdict.get("verified") is True:
+            return verdict
+        if usable and verdict.get("decision") != "REJECT" and stage in _r15_answer_stage_plan(meta, policy, allowed_tiers):
+            candidates.append({"stage": stage, "data": data})
+    # Revocation is subtractive even after acquisition. Compare never sees
+    # evidence from a stage that is no longer permitted for this request.
+    active = _r15_answer_stage_plan(meta, policy, allowed_tiers)
+    candidates = [item for item in candidates if item["stage"] in active]
+    compose = getattr(_Compare, "compare_evidence_bundle", None)
+    if not candidates or not callable(compose):
+        return None
+    verdict = compose(text, candidates, intent=intent)
+    if not isinstance(verdict, dict) or verdict.get("accepted") is not True:
+        return None
+    if any(item["stage"] not in _r15_answer_stage_plan(meta, policy, allowed_tiers) for item in candidates):
+        trace["r31_release_revoked"] = True
+        return None
+    trace["r31_evidence"] = verdict.get("evidence_summary") or {}
+    trace["r31_compare_audit_status"] = verdict.get("audit_status")
+    trace["r31_verified"] = bool(verdict.get("verified"))
+    trace["r31_do_not_learn"] = bool(verdict.get("do_not_learn"))
+    effects = policy.get("side_effects") or {}
+    if (verdict.get("decision") == "PASS_EVIDENCE_SYNTHESIS" and
+            meta.get("user_consented") is True and effects.get("db_write") is True and
+            str(os.getenv("SARAH_R31_RESEARCH_REVIEW_RETENTION", "")).strip().lower() in {"1", "true", "yes", "on"} and
+            not _is_safe_mode() and not meta.get("do_not_persist") and not meta.get("do_not_learn")):
+        try:
+            import SarahMemorySynapes as synapes
+            if _core_module_allowed("SarahMemorySynapes", "learning", synapes):
+                retain = getattr(synapes, "record_research_review_candidate", None)
+                if callable(retain):
+                    receipt = retain(text, verdict, user_consented=True)
+                    trace["r31_learning_candidate"] = {k: receipt.get(k) for k in ("ok", "recorded", "reason", "receipt_id", "content_hash")}
+        except Exception:
+            trace["r31_learning_candidate"] = {"ok": False, "recorded": False, "reason": "retention_unavailable"}
+    return verdict
 
 
 def _research_has_usable_content(research_data: Optional[Dict[str, Any]], *, min_confidence: float = 0.01) -> bool:
@@ -1523,7 +1674,7 @@ def _synthesize_evidence_reply(base_reply: str, research_data: Dict[str, Any]) -
 # -----------------------------------------------------------------------------
 # Compare-based QA gate
 # -----------------------------------------------------------------------------
-def _qa_compare_gate(user_text: str, draft: str, intent: str) -> Tuple[float, Dict[str, Any]]:
+def _qa_compare_gate(user_text: str, draft: str, intent: str, *, allow_web: bool = True, allow_api: bool = True) -> Tuple[float, Dict[str, Any]]:
     if not _Compare:
         return 0.0, {}
     if not _core_module_allowed("SarahMemoryCompare", "utility", _Compare):
@@ -1533,15 +1684,22 @@ def _qa_compare_gate(user_text: str, draft: str, intent: str) -> Tuple[float, Di
     if not callable(fn):
         return 0.0, {"compare": {"status": "UNAVAILABLE", "reason": "compare_callable_missing"}}
 
+    started = time.monotonic()
     call = _bounded_call(
         "compare_qa",
-        lambda: fn(user_text, draft, intent=intent),  # type: ignore[misc]
+        lambda: fn(user_text, draft, intent=intent, allow_web=allow_web, allow_api=allow_api),  # type: ignore[misc]
         timeout_s=_runtime_float("NEURON_COMPARE_TIMEOUT_SECONDS", 1.5),
         default={"status": "TIMEOUT", "score": 0.0},
     )
     result = call.get("value") if isinstance(call.get("value"), dict) else {"status": "ERROR", "score": 0.0}
     result = dict(result)
     result["bounded_call"] = {k: v for k, v in call.items() if k != "value"}
+    try:
+        fn = getattr(sys.modules.get("SarahMemoryDiagnostics"), "record_cognitive_stage", None)
+        if callable(fn):
+            fn("compare", "unavailable" if not call.get("ok") else "accepted" if result.get("accepted") is True else "rejected", (time.monotonic() - started) * 1000)
+    except Exception:
+        pass
     if not call.get("ok"):
         return -0.02, {"compare": result}
 
@@ -1841,7 +1999,10 @@ def _try_websym(text: str) -> Optional[str]:
 
 def _try_api(text: str, meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
     meta2 = dict(meta or {})
-    if _is_local_only() and not _request_allows_external_api(meta2):
+    if (not _request_allows_external_api(meta2) or not _flag("API_RESEARCH_ENABLED", False)
+            or str(meta2.get("lane") or meta2.get("api_mode") or "").lower() == "web"
+            or meta2.get("safe_mode")
+            or str(os.getenv("SARAH_FORCE_OFFLINE", "")).strip().lower() in {"1", "true", "yes", "on"}):
         return None
     if not _SMAPI:
         return None
@@ -1889,6 +2050,8 @@ def _try_api(text: str, meta: Optional[Dict[str, Any]] = None) -> Optional[str]:
     if isinstance(resp, str) and resp.strip():
         return resp.strip()
     if isinstance(resp, dict):
+        if resp.get("ok") is False or resp.get("error"):
+            return None
         if resp.get("reply"):
             return str(resp["reply"]).strip()
         if resp.get("data"):
@@ -2019,8 +2182,8 @@ _VISUAL_QUERY_TYPES = {
 _VISUAL_STRONG_CUE_PHRASES = (
     "what color", "what colour", "color of", "colour of",
     "what does", "read this", "read the text", "text on", "say on", "ocr",
-    "what do you see", "what can you see", "describe what you see", "scene summary", "summarize the scene",
-    "can you see me", "do you see me", "look at me", "look at this", "look at that",
+    "what do you see", "what can you see", "what all do you see", "what all can you see", "describe what you see", "scene summary", "summarize the scene",
+    "can you see me", "do you see me", "can you see through the webcam", "can you currently see through the webcam", "am i visible", "am i in frame", "look at me", "look at this", "look at that",
     "analyze this image", "analyse this image", "show me what you see",
     "track", "follow", "moving", "motion",
     "danger zone", "hazard zone", "safe zone",
@@ -2306,6 +2469,7 @@ def _extract_appvision_frame_from_loaded_runtime():
                     frame = _decode_visual_frame(payload_value)
                     if frame is not None:
                         return frame
+            continue  # A mounted owner denial must not be bypassed via raw cache.
 
         try:
             cache = getattr(mod, "_FRAME_CACHE", None)
@@ -2353,6 +2517,9 @@ def _extract_appvision_frame_from_loaded_runtime():
 
 def _extract_visual_frame(meta: Optional[Dict[str, Any]]):
     meta = meta or {}
+    bridge = meta.get("vision_frame_bridge")
+    if isinstance(bridge, dict) and bridge.get("attached") is False:
+        return None
     payload_meta = _meta_payload_block(meta)
     candidates: List[Any] = []
     frame_keys = (
@@ -2385,6 +2552,9 @@ def _extract_visual_frame(meta: Optional[Dict[str, Any]]):
         if frame is not None:
             return frame
 
+    # Chat's bridge is authoritative about freshness and policy. Never resurrect a denied frame.
+    if "vision_frame_bridge" in meta:
+        return None
     return _extract_appvision_frame_from_loaded_runtime()
 
 def _infer_visual_query_type(text: str) -> str:
@@ -2398,6 +2568,8 @@ def _infer_visual_query_type(text: str) -> str:
         return "held_object"
     if _contains_any_phrase_token(t, ("what does", "read this", "read the text", "text on", "say on", "ocr", "read what is on")):
         return "read_text"
+    if re.search(r"\bwhat(?: all)? (?:do|can) you see\b", t):
+        return "scene_summary"
     if _looks_like_person_identity_prompt(t):
         return "identify_person"
     if _looks_like_spatial_subject_query(t):
@@ -2410,7 +2582,7 @@ def _infer_visual_query_type(text: str) -> str:
         return "estimate_distance"
     if _contains_any_phrase_token(t, ("look fat", "look good", "look okay", "outfit", "style", "fit", "does this shirt make me")):
         return "assess_style_or_fit"
-    if _contains_any_phrase_token(t, ("what do you see", "what can you see", "describe what you see", "scene summary", "summarize the scene", "can you see me", "do you see me", "am i visible", "am i in frame", "look at me", "look at this", "look at that", "around me", "environment")):
+    if _contains_any_phrase_token(t, ("what do you see", "what can you see", "describe what you see", "scene summary", "summarize the scene", "can you see me", "do you see me", "can you see through the webcam", "can you currently see through the webcam", "am i visible", "am i in frame", "look at me", "look at this", "look at that", "around me", "environment")):
         return "scene_summary"
     if _contains_any_phrase_token(t, ("color", "colour")) and _contains_any_phrase_token(t, _VISUAL_SUBJECT_HINTS):
         return "identify_color"
@@ -2645,6 +2817,10 @@ def _try_vision_lane(text: str, meta: Optional[Dict[str, Any]] = None, adv: Opti
 
     request = _build_vision_request(text, meta or {}, adv)
     frame = _extract_visual_frame(meta)
+    if frame is None:
+        return NeuronResult(ok=False, reply="No current decodable camera frame is available for this observation.",
+                            confidence=0.0, intent="vision", source="vision", artifacts={},
+                            trace={"tiers": [{"tier": "vision", "engine": "SOBJE", "ok": False, "frame": False}]})
     worker_payload = dict(request)
     worker_payload["subject"] = request.get("requested_subject") or request.get("subject")
     worker_payload["attributes"] = list(request.get("requested_attributes") or request.get("attributes") or [])
@@ -2654,6 +2830,8 @@ def _try_vision_lane(text: str, meta: Optional[Dict[str, Any]] = None, adv: Opti
     helper_block.setdefault("requested_attributes", worker_payload.get("attributes") or [])
     helper_block.setdefault("action_expectation", worker_payload.get("action_expectation"))
     helper_block.setdefault("module_hints", worker_payload.get("module_hints") or [])
+    helper_block["learning_allowed"] = False
+    worker_payload["learning_allowed"] = False
     worker_payload["helper_payload"] = {"vision": helper_block}
     legacy_mode = False
     first_error = None
@@ -2677,7 +2855,9 @@ def _try_vision_lane(text: str, meta: Optional[Dict[str, Any]] = None, adv: Opti
 
     reply = str(out.get("answer") or "").strip() if isinstance(out, dict) else str(out or "").strip()
     if not reply:
-        reply = "I processed the visual request."
+        return NeuronResult(ok=False, reply="The local visual analysis returned no observation.",
+                            confidence=0.0, intent="vision", source="vision", artifacts={},
+                            trace={"tiers": [{"tier": "vision", "engine": "SOBJE", "ok": False}]})
     details = dict(out.get("details") or {}) if isinstance(out, dict) else {}
     findings = dict(details.get("findings") or {})
     if legacy_mode and not findings:
@@ -2688,9 +2868,21 @@ def _try_vision_lane(text: str, meta: Optional[Dict[str, Any]] = None, adv: Opti
             "confidence": float(details.get("confidence") or 0.45),
             "legacy_mode": True,
         }
-    findings = _augment_face_findings(frame, findings)
+    # The primary SOBJE face observation is already authoritative for this frame.
+    # Re-run legacy facial detection only when the primary detector was unavailable.
+    if (findings.get("faces") or {}).get("detector_available") is not True:
+        findings = _augment_face_findings(frame, findings)
     if findings:
         details["findings"] = findings
+        if isinstance(findings.get("faces"), dict):
+            details["faces"] = findings["faces"]
+        # Rebuild the text from the final findings, rather than returning the
+        # initial answer before face evidence was incorporated.
+        render = getattr(_SOBJE, "_answer_from_visual_findings", None)
+        if callable(render) and request.get("query_type") in {"scene_summary", "detect_faces", "detect_objects"}:
+            refreshed = str(render(findings) or "").strip()
+            if refreshed:
+                reply = refreshed
 
     conf = 0.55
     try:
@@ -3369,6 +3561,11 @@ def neuron_activate_legal_candidates(candidates, continuity_state=None, *, packe
 
 
 def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: Optional[Dict[str, Any]] = None) -> NeuronResult:
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryNeuron")
+    except Exception:
+        pass
     _init_db()
     budget = _budget_limits()
 
@@ -3386,8 +3583,7 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
     # Local-only disables Web/API, not local datasets or the local research organ.
     if bool(meta.get("local_only") or meta.get("offline")):
         allowed_tiers["tier3"] = False
-        if approved_modules.get("research"):
-            allowed_tiers["tier2"] = True
+        # Preserve the governor's existing tier2 restriction; local-only is subtractive.
     inp = NeuronInput(text=user_text or "", meta=meta)
     terminal_directive = _normalize_terminal_ai_directive(inp.text)
     if terminal_directive.get("changed"):
@@ -3615,24 +3811,25 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
             actions=[],
         )
 
-    # Tier-2L: General knowledge local-first answer lane.
-    # Local-only/offline disables Web/API, not local datasets or local LLM.
-    if requested_lane == "answer" and intent != "identity" and not _detect_system_kind(inp.text, intent) and bool(allowed_tiers.get("tier2", True)) and _looks_like_general_knowledge_query(inp.text, intent):
-        local_research_data = _try_research(inp.text, local_only=True, intent=intent)
-        if _research_has_usable_content(local_research_data, min_confidence=0.01):
-            _trace_primary_lane(trace, "answer", "SarahMemoryResearch.Local")
-            trace["tiers"].append({"tier": "2L", "engine": "LocalResearch", "ok": True, "local_only": True})
-            merged, artifacts = _synthesize_evidence_reply("Here is what I found locally:", local_research_data or {})
-            return NeuronResult(
-                ok=True,
-                reply=merged,
-                confidence=max(0.58, min(0.92, float((local_research_data or {}).get("confidence") or 0.58))),
-                intent="general_knowledge" if intent in {"question", "general", "chat", "unknown"} else intent,
-                source="local_research",
-                artifacts=artifacts,
-                trace=trace,
-            )
-        trace["tiers"].append({"tier": "2L", "engine": "LocalResearch", "ok": False, "local_only": True})
+    # R15: ordinary answer requests converge through one staged acquisition path.
+    if requested_lane == "answer" and intent != "identity" and not _detect_system_kind(inp.text, intent) and not _is_visual_request(intent, inp.text, meta=inp.meta, adv=adv) and _looks_like_general_knowledge_query(inp.text, intent):
+        trace["local_research_attempted"] = True
+        verdict = _r15_run_answer_stages(inp.text, intent, inp.meta, policy, allowed_tiers, trace)
+        if verdict:
+            _trace_primary_lane(trace, "answer", "SarahMemoryResearch/Compare")
+            source = str(verdict.get("source") or "r15_verified_answer")
+            reply = str(verdict.get("reply") or "")
+            if verdict.get("decision") == "PASS_RETRIEVED_EXCERPT":
+                reply = "Retrieved source (" + source.removeprefix("web_") + "; not independently fact-checked):\n\n" + reply
+            elif verdict.get("decision") == "PASS_WITH_UNCERTAINTY" and not reply.startswith("Provisional answer"):
+                reply = "Unverified model response:\n\n" + reply
+            trace["r15_release_decision"] = verdict.get("decision")
+            return NeuronResult(ok=True, reply=reply, confidence=float(verdict.get("confidence") or 0.0),
+                intent=intent, source=source, artifacts={}, trace=trace)
+        trace.update(knowledge_gap=True, failure_reason="answer_sources_exhausted",
+                     local_only=bool(inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only()))
+        return NeuronResult(ok=False, reply="I could not establish an answer from the available governed sources.",
+                            confidence=0.0, intent=intent, source="neuron", artifacts={}, trace=trace, actions=[])
 
     if intent == "identity":
         try:
@@ -3791,6 +3988,9 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
 
     if vision_request and str(vision_request.get("action_expectation") or "answer_only") == "answer_only":
         vision_res = _try_vision_lane(inp.text, meta=inp.meta, adv=adv)
+        if vision_res is None:
+            return NeuronResult(ok=False, reply="The local vision analysis worker is unavailable.",
+                                confidence=0.0, intent="vision", source="vision", artifacts={}, trace=trace)
     if vision_res is not None:
         trace.setdefault("tiers", []).extend(list((vision_res.trace or {}).get("tiers") or []))
         _trace_primary_lane(trace, "answer", "SarahMemorySOBJE")
@@ -3886,7 +4086,10 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
                 # Tier-2: Research lane (evidence-backed)
                 research_data = None
                 use_research_lane = bool(intent == "research" or _looks_like_general_knowledge_query(inp.text, intent))
-                if bool(allowed_tiers.get("tier2", True)) and use_research_lane:
+                research_local_only = bool(inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only())
+                if (bool(allowed_tiers.get("tier2", True)) and use_research_lane
+                        and not (research_local_only and trace.get("local_research_attempted"))):
+                    trace["research_attempted"] = True
                     research_data = _try_research(
                         inp.text,
                         local_only=bool(inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only()),
@@ -3917,6 +4120,18 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
                             artifacts={},
                             trace=trace,
                         )
+
+    # A failed answer is a knowledge gap, not a draft to calibrate or store.
+    # Explicit action/security holds return earlier and are not recoverable here.
+    if not res.ok and res.source == "neuron":
+        trace["knowledge_gap"] = True
+        trace["failure_reason"] = "answer_sources_exhausted"
+        trace["local_only"] = bool(inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only())
+        res.reply = "I could not establish an answer from the available governed sources."
+        res.confidence = 0.0
+        _log_event("route", intent, res.confidence, res.source, {"input": inp.text, "trace": trace, "artifacts_keys": list(res.artifacts.keys())})
+        res.trace = trace
+        return res
 
     # Graph link
     try:
@@ -3965,7 +4180,10 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
 
     # Compare-based QA gate
     try:
-        cd, cart = _qa_compare_gate(inp.text, draft, intent)
+        local_compare = bool(res.source == "vision" or inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only())
+        cd, cart = _qa_compare_gate(inp.text, draft, intent,
+                                    allow_web=not local_compare and bool(allowed_tiers.get("tier2", True)),
+                                    allow_api=not local_compare and bool(allowed_tiers.get("tier3", True)))
         if cart:
             res.artifacts.update(cart)
         conf = float(max(0.0, min(0.99, conf + float(cd))))
@@ -3975,7 +4193,11 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
 
     # Low-confidence evidence repair
     try:
-        if conf < 0.55 and bool(allowed_tiers.get("tier2", True)):
+        if (res.ok and res.source != "vision" and conf < 0.55 and bool(allowed_tiers.get("tier2", True))
+                and not trace.get("research_attempted")
+                and not (trace.get("local_research_attempted") and bool(inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only() or not bool(getattr(config, "WEB_RESEARCH_ENABLED", False))))
+                and _looks_like_general_knowledge_query(inp.text, intent)):
+            trace["research_attempted"] = True
             rdata = _try_research(
                 inp.text,
                 local_only=bool(inp.meta.get("local_only") or inp.meta.get("offline") or _is_local_only() or not bool(getattr(config, "WEB_RESEARCH_ENABLED", False))),
@@ -4027,10 +4249,11 @@ def neuron_route(user_text: str, meta: Optional[Dict[str, Any]] = None, policy: 
             if best_candidate:
                 draft = best_candidate
                 _draft_str = best_candidate
-                res.ok = True
-                if getattr(res, "source", "neuron") in ("neuron", "", None):
+                # Do not promote an unsuccessful route based on an artifact alone.
+                if res.ok and getattr(res, "source", "neuron") in ("neuron", "", None):
                     res.source = "research"
-                conf = float(max(conf, 0.58))
+                if res.ok:
+                    conf = float(max(conf, 0.58))
     except Exception:
         pass
 

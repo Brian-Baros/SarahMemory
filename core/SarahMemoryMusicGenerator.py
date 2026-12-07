@@ -1108,6 +1108,50 @@ class MIDIPattern:
 # AUDIO TRACK
 # ============================================================================
 
+def _world_instrument_note(instrument, midi, duration, velocity, sample_rate):
+    """Bounded procedural instrument voices; no samples, external data or global RNG."""
+    n = int(duration * sample_rate)
+    if n <= 0:
+        return np.zeros(0)
+    t = np.arange(n, dtype=np.float64) / sample_rate
+    p = 2 * np.pi * MusicTheory.midi_to_freq(midi) * t
+    attack, release = .012, .065
+    if instrument == "world_kick":
+        sound = np.sin(2*np.pi*(48*t+38*(1-np.exp(-t*35))/35))*np.exp(-t*15)
+        attack, release = .003, .02
+    elif instrument in ("world_snare", "world_hat", "world_metal"):
+        noise = np.random.default_rng(midi*100003+n).uniform(-1,1,n)
+        if instrument == "world_hat":
+            sound = (noise-np.roll(noise,1))*.5*np.exp(-t*40)
+        elif instrument == "world_metal":
+            sound = (.55*np.sin(2*np.pi*310*t)+.25*np.sin(2*np.pi*517*t)+.2*noise)*np.exp(-t*12)
+        else:
+            sound = (.65*noise+.35*np.sin(2*np.pi*175*t))*np.exp(-t*18)
+        attack, release = .003, .025
+    elif instrument == "world_chip":
+        sound = .70*np.sin(p)+.24*np.sin(3*p)+.12*np.sin(5*p)
+        sound = np.round(sound*15)/15
+    elif instrument == "world_organ":
+        sound = .55*np.sin(p)+.24*np.sin(2*p)+.16*np.sin(3*p)+.05*np.sin(4*p)
+    elif instrument == "world_strings":
+        p = p+.13*np.sin(2*np.pi*5.1*t)
+        sound = .54*np.sin(p)+.22*np.sin(2*p)+.14*np.sin(3*p)+.08*np.sin(4*p)
+        attack, release = .07,.13
+    elif instrument == "world_brass":
+        sound = np.tanh(1.6*(np.sin(p)+.35*np.sin(2*p)))
+        attack, release = .035,.09
+    elif instrument == "world_fm":
+        sound = np.sin(p+(1.8*np.exp(-t*2)+.35)*np.sin(2*p))*.8
+    elif instrument == "world_bass":
+        sound = .7*np.sin(p)+.22*np.sin(2*p)+.08*np.sin(3*p)
+    elif instrument == "world_guitar":
+        sound = np.tanh(2.5*(np.sin(p)+.3*np.sin(2*p)+.12*np.sin(3*p)))*np.exp(-t*2)
+    else: # struck keys / mallet
+        sound = (.65*np.sin(p)+.22*np.sin(2*p)+.13*np.sin(3.01*p))*np.exp(-t*3.5)
+    env = np.minimum(1, t/attack)*np.minimum(1, np.maximum(0,(duration-t)/release))
+    return sound*env*velocity
+
+
 class AudioTrack:
     """Represents an audio track with instrument and effects"""
     
@@ -1129,6 +1173,7 @@ class AudioTrack:
         
         # Synthesizer
         self.synthesizer = Synthesizer(sample_rate=sample_rate)
+        self.waveform = WaveformType.SINE  # Existing tracks retain the original default.
         
         # MIDI patterns
         self.patterns = []
@@ -1245,10 +1290,10 @@ class AudioTrack:
                         break
                     
                     # Synthesize note
-                    note_audio = self.synthesizer.synthesize_note(
+                    note_audio = _world_instrument_note(self.instrument_type, note.midi_number, note_duration, note.velocity, self.sample_rate) if self.instrument_type.startswith("world_") else self.synthesizer.synthesize_note(
                         note.midi_number,
                         note_duration,
-                        note.velocity
+                        note.velocity, waveform=self.waveform
                     )
                     
                     # Add to track audio
@@ -1625,6 +1670,137 @@ class MusicStudio:
     # AI COMPOSITION HELPERS
     # ========================================================================
     
+    def compose_world_score(self, *, seed: int, season: int, daylight: int, motion: bool, weather=None, style=None, pace=None):
+        """Original, bounded score from simulated context; no genre preset or external audio.
+
+        Four-bar patterns deliberately match the existing AudioTrack beat conversion.
+        A dedicated RNG avoids modifying unrelated generation state. No training or I/O here.
+        """
+        if type(seed) is not int or not 0 <= seed <= 0xffffffff:
+            raise ValueError("invalid_world_music_seed")
+        if type(season) is not int or not 0 <= season <= 3:
+            raise ValueError("invalid_world_music_season")
+        if type(daylight) is not int or not 0 <= daylight <= 100 or type(motion) is not bool:
+            raise ValueError("invalid_world_music_context")
+        rng = random.Random(seed)
+        tempo = min(116, max(68, 72 + daylight // 5 + (12 if motion else 0) + rng.randrange(-4, 9)))
+        presentation = None
+        if weather is not None or style is not None or pace is not None:
+            if weather not in ("clear", "cloudy", "rain", "storm") or style not in ("adaptive","ambient","energetic","cinematic","electronic","retro","gothic","industrial","percussive","orchestral","hybrid","random") or pace not in ("auto", "slow", "medium", "fast"):
+                raise ValueError("invalid_world_music_presentation")
+            from SarahMemoryRhythmCognition import world_music_rhythm
+            selected_style = rng.choice(("ambient","energetic","cinematic","electronic","retro","gothic","industrial","percussive","orchestral","hybrid")) if style == "random" else style
+            presentation = world_music_rhythm(daylight=daylight, weather=weather, motion=motion, style=selected_style, pace=pace)
+            tempo = max(68, min(160, presentation["tempo_bpm"] + rng.randrange(-3, 4)))
+        if presentation is not None:
+            return self._compose_world_arrangement(seed, season, daylight, motion, weather, style, pace, rng, tempo, presentation)
+        tonic = rng.choice([48, 50, 53, 55, 57])
+        scale = [0, 2, 3, 5, 7, 8, 10] if daylight < 35 or season == 3 else [0, 2, 4, 5, 7, 9, 11]
+        if presentation is not None:
+            scale = [0, 2, 3, 5, 7, 8, 10] if presentation["minor"] or season == 3 else [0, 2, 4, 5, 7, 9, 11]
+        key = {48:"C", 50:"D", 53:"F", 55:"G", 57:"A"}[tonic % 60]
+        project = self.create_project("World original score", tempo=tempo, key=key)
+        project.duration = 32 * 60.0 / tempo
+        tracks = [project.add_track(name) for name in ("harmony", "bass", "melody", "pulse")]
+        for track, volume, adsr, waveform in zip(tracks, (.34,.28,.40,.12), ((.08,.12,.66,.16),(.025,.10,.50,.12),(.018,.12,.65,.13),(.006,.045,.20,.05)), (WaveformType.TRIANGLE,WaveformType.SINE,WaveformType.SINE,WaveformType.TRIANGLE)):
+            track.volume = volume
+            track.synthesizer.set_adsr(*adsr)
+            track.waveform = waveform
+        selected = presentation["style"] if presentation else "legacy"
+        if selected == "electronic":
+            tracks[1].waveform = WaveformType.TRIANGLE
+            tracks[2].waveform = WaveformType.TRIANGLE
+            tracks[3].volume = .20
+        elif selected == "energetic":
+            tracks[2].waveform = WaveformType.TRIANGLE
+            tracks[3].volume = .18
+        elif selected == "ambient":
+            tracks[0].synthesizer.set_adsr(.20, .22, .65, .30)
+            tracks[3].volume = .04
+        elif selected == "cinematic":
+            tracks[0].waveform = WaveformType.SINE
+            tracks[2].synthesizer.set_adsr(.05, .22, .70, .18)
+        def pitch(degree, octave=0):
+            return tonic + scale[degree % 7] + 12 * (degree // 7 + octave)
+        motif = [rng.randrange(7) for _ in range(4)]
+        for phrase in range(2):
+            patterns = [MIDIPattern(f"World phrase {phrase + 1} / {t.name}", 4) for t in tracks]
+            roots = [0, rng.choice([2,3,5]), rng.choice([1,3,5]), 4 if phrase == 0 else 0]
+            for bar, root in enumerate(roots):
+                beat = bar * 4
+                for degree in (root, root+2, root+4):
+                    patterns[0].add_note(pitch(degree), beat, 3.75, .55)
+                for step in (0, 2):
+                    patterns[1].add_note(pitch(root if step == 0 else root+4, -1), beat+step, 1.65, .65)
+                if phrase == 1 and bar == 3:
+                    patterns[2].add_note(pitch(0, 1), beat+1, 2.5, .68)
+                else:
+                    for step in range(4 if motion or selected in ("energetic", "electronic") else 2 if selected == "ambient" else 3):
+                        degree = (motif[step] + root + (phrase if step % 2 else 0)) % 7
+                        patterns[2].add_note(pitch(degree, 1), beat+step, rng.choice([.45,.70,.85]), rng.uniform(.48,.76))
+                if selected != "ambient" and (motion or daylight > 55 or selected in ("energetic", "electronic")):
+                    for step in ((0, 1, 2, 3) if selected in ("energetic", "electronic") else (0, 2)):
+                        patterns[3].add_note(pitch(root,-1), beat+step, .18, .55)
+            for track, pattern in zip(tracks, patterns):
+                track.add_midi_pattern(pattern, start_bar=phrase*4, loop=False)
+        return project, {**({"presentation": presentation, "requested_style": style, "pace": pace, "weather": weather} if presentation else {}), "composition":"world_original_score_v2" if presentation else "world_original_score_v1", "seed":seed, "season":season,
+                         "daylight":daylight, "motion":motion, "tempo":tempo, "key":key,
+                         "mode":"minor" if scale[2]==3 else "major", "bars":8,
+                         "duration_seconds":project.duration, "vocals_synthesized":False,
+                         "training_performed":False, "execution_authority":False}
+
+    def _compose_world_arrangement(self, seed, season, daylight, motion, weather, style, pace, rng, tempo, presentation):
+        """Twelve bars: theme, development, return; original motifs, seven timbres."""
+        selected = presentation["style"]
+        palettes = {
+            "ambient":("world_keys","world_strings","world_keys","world_hat"),
+            "energetic":("world_chip","world_guitar","world_fm","world_snare"),
+            "cinematic":("world_brass","world_strings","world_keys","world_metal"),
+            "electronic":("world_fm","world_organ","world_chip","world_snare"),
+            "retro":("world_chip","world_organ","world_chip","world_snare"),
+            "gothic":("world_organ","world_strings","world_brass","world_metal"),
+            "industrial":("world_guitar","world_fm","world_metal","world_metal"),
+            "percussive":("world_keys","world_organ","world_metal","world_metal"),
+            "orchestral":("world_brass","world_strings","world_keys","world_metal"),
+            "hybrid":("world_fm","world_strings","world_brass","world_snare"),
+        }
+        lead, harmony, counter, snare = palettes[selected]
+        # Bound output under the existing 4 MiB WAV contract (44.1 kHz mono).
+        tempo = max(76, tempo)
+        tonic = rng.choice([48,50,53,55,57]); minor = presentation["minor"] or season == 3
+        scale = [0,2,3,5,7,8,10] if minor else [0,2,4,5,7,9,11]
+        project = self.create_project("World original arrangement",tempo=tempo,key={48:"C",50:"D",53:"F",55:"G",57:"A"}[tonic])
+        project.duration = 48*60/tempo
+        voices = (harmony,"world_bass",lead,counter,"world_kick",snare,"world_hat")
+        tracks = [project.add_track(name,instrument_type=voice) for name,voice in zip(("harmony","bass","lead","counter","kick","snare","hat"),voices)]
+        for tr, vol in zip(tracks,(.17,.27,.30,.13,.28,.18,.08)): tr.volume=vol
+        motif = [0,rng.choice([2,4,5]),rng.choice([1,3,6]),rng.choice([2,4]),rng.randrange(7),rng.choice([1,2,5]),4,2]
+        def pitch(d,octave=0):return tonic+scale[d%7]+12*(d//7+octave)
+        quiet=selected=="ambient"; driving=selected in ("retro","energetic","industrial","electronic","percussive","hybrid")
+        progressions = ((0,5,3,4),(5,3,1,4),(0,3,4,0)) if minor else ((0,4,5,3),(5,1,3,4),(0,3,4,0))
+        for section,roots in enumerate(progressions):
+            pats=[MIDIPattern(f"World section {section+1} / {tr.name}",4) for tr in tracks]
+            for bar,root in enumerate(roots):
+                b=bar*4
+                for d in (root,root+2,root+4):pats[0].add_note(pitch(d),b,3.65,.52)
+                for i in range(8 if driving else 4):
+                    at=i*(.5 if driving else 1);pats[1].add_note(pitch(root+(4 if i%4==2 else 0),-1),b+at,.38 if driving else .72,.7 if i%2==0 else .5)
+                for i in range(8 if driving else 4):
+                    at=i*(.5 if driving else 1)
+                    if (section==1 and i%4==3) or (quiet and i%2):continue
+                    d=motif[(i+bar+section*2)%8];d=(6-d if section==1 else d)
+                    pats[2].add_note(pitch((d+root)%7,1+(1 if section==2 and i>=4 else 0)),b+at,.38 if driving else .77,.68 if i%2==0 else .53)
+                if section>0:
+                    for i in (0,2):pats[3].add_note(pitch(root+(2 if i else 4),1),b+i,1.35,.48)
+                if not quiet or section==2:
+                    for i in ((0,1.5,2,3.5) if driving else (0,2)):pats[4].add_note(36,b+i,.28,.85 if i==0 else .65)
+                    for i in (1,3):pats[5].add_note(38,b+i,.22,.76)
+                    for i in range(8):pats[6].add_note(42,b+i*.5,.10,.62 if i%2==0 else .37)
+                    if section==1 and bar==3:
+                        for i in (2.5,3.25,3.5,3.75):pats[5].add_note(38,b+i,.15,.55)
+            for tr,pat in zip(tracks,pats):tr.add_midi_pattern(pat,start_bar=section*4,loop=False)
+        return project, {"presentation":presentation,"requested_style":style,"pace":pace,"weather":weather,"composition":"world_original_score_v3","seed":seed,"season":season,"daylight":daylight,"motion":motion,"tempo":tempo,"key":project.key,"mode":"minor" if minor else "major","bars":12,"instruments":list(voices),"duration_seconds":project.duration,"vocals_synthesized":False,"training_performed":False,"execution_authority":False}
+
     def generate_chord_progression(self, key: str, style: str = "pop", bars: int = 4) -> MIDIPattern:
         """
         Generate a chord progression

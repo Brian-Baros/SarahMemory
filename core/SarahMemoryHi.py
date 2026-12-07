@@ -600,6 +600,31 @@ def get_boot_environment_snapshot(force_refresh: bool = False, refresh_reason: s
         _BOOT_ENVIRONMENT_BUILDING = False
 
 
+def get_existing_boot_environment_snapshot() -> Dict[str, Any]:
+    """Return a same-boot inventory if already available; never run a new scan.
+
+    World views may use this non-authorizing snapshot without delaying the
+    renderer or repeating expensive Windows device enumeration. Unknown or
+    prior-boot evidence is not substituted for the current machine.
+    """
+    boot_id = _current_os_boot_id()
+    if not boot_id or boot_id.endswith("::unknown"):
+        return {}
+    cached = _BOOT_ENVIRONMENT_CACHE.get("snapshot")
+    if isinstance(cached, dict) and cached.get("ok") and cached.get("boot_id") == boot_id:
+        return json.loads(json.dumps(cached, ensure_ascii=False))
+    path = _environment_snapshot_json_path()
+    try:
+        if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+            return {}
+    except OSError:
+        return {}
+    snapshot = _read_json_file(path)
+    if isinstance(snapshot, dict) and snapshot.get("ok") and snapshot.get("boot_id") == boot_id:
+        return snapshot
+    return {}
+
+
 def get_cached_boot_environment_snapshot() -> Dict[str, Any]:
     return get_boot_environment_snapshot(force_refresh=False, refresh_reason="cached")
 

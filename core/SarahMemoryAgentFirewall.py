@@ -1429,6 +1429,11 @@ def smagentx_review_simulation_summary(summary: Any) -> Dict[str, Any]:
     Browser claims remain untrusted until independently replayed and evaluated.
     No prompts, paths, code, arbitrary IDs, or per-move logs are accepted.
     """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryAgentFirewall")
+    except Exception:
+        pass
     names = frozenset((
         "CHESS", "3D CHESS", "CHECKERS", "BACKGAMMON", "TIC-TAC-TOE",
         "TRON", "GO", "MAHJONG", "POKER", "BLACKJACK", "BACCARAT",
@@ -1439,7 +1444,8 @@ def smagentx_review_simulation_summary(summary: Any) -> Dict[str, Any]:
         "TOWER OF HANOI", "PIPE CONNECTION", "CIRCUIT LOGIC", "SLIDING PUZZLE",
         "SIMON MEMORY", "BREAKOUT", "TRAFFIC MANAGEMENT", "FACTORY FLOW",
         "COOPERATIVE ROBOTS", "SHAPE MATCHING", "PROPERTY TRADING", "TANGRAM FIT",
-        "LIGHT CIVILIZATION", "VOYAGER", "MATRIX", "VIBRANT",
+        "LIGHT CIVILIZATION", "VOYAGER", "MATRIX", "VIBRANT", "HACK THE PLANET",
+        "OCR / LETTER LAB", "SCRABBLE / WORD RACK", "CROSSWORD", "WORD FINDER", "MOTOR TRACKING LAB", "VOCABULARY PRACTICE",
     ))
     fields = {"game", "rounds", "clears", "best", "level"}
     valid = type(summary) is dict and set(summary) == fields
@@ -2212,6 +2218,106 @@ def generate_security_assurance_report() -> Dict[str, Any]:
     return report
 
 
+# Local browser camera transport is binary evidence, not agent instructions.
+# Keep the ordinary text inspection budget unchanged. Only this exact schema
+# can be projected into a bounded firewall envelope; all other fields are denied.
+def inspect_local_camera_payload(payload: Any, *, remote_addr: str, host_url: str,
+                                 origin: str, fetch_site: str = "") -> Dict[str, Any]:
+    import base64
+    import binascii
+    from urllib.parse import urlsplit
+
+    def deny(reason: str) -> Dict[str, Any]:
+        return {"ok": False, "verdict": "DENY", "reason": reason,
+                "risk_tier": "HIGH", "containment_state": "BLOCKED",
+                "execution_authority": False, "inspection_complete": False}
+
+    try:
+        host = urlsplit(host_url)
+        if (remote_addr not in {"127.0.0.1", "::1"}
+                or host.hostname not in {"127.0.0.1", "localhost", "::1"}
+                or host.scheme not in {"http", "https"}
+                or not origin or origin.rstrip("/") != host_url.rstrip("/")
+                or fetch_site not in {"", "same-origin"}):
+            return deny("camera_requires_same_origin_loopback")
+        body = payload.get("json") if isinstance(payload, dict) else None
+        if not isinstance(body, dict) or payload.get("method") != "POST" or payload.get("args"):
+            return deny("invalid_camera_request_envelope")
+        route_sources = {
+            "/api/vision/frame/submit": {"webcam_overlay", "vision_screen_live_submit"},
+            "/api/vision/analyze": {"hal_theme_observation", "vision_screen_analyze"},
+        }
+        if body.get("source") not in route_sources.get(payload.get("path"), set()):
+            return deny("invalid_camera_source_route")
+        images = {"imageBase64", "data_url"}
+        flags = {"cache_only", "analyze", "avatar_attention", "avatar_mimic", "learning_allowed"}
+        fields = images | flags | {"source", "question", "width", "height", "mime", "ts"}
+        if set(body) - fields:
+            return deny("unsupported_camera_control_field")
+        if any(type(body[k]) is not bool for k in flags & body.keys()):
+            return deny("invalid_camera_boolean")
+        if body.get("learning_allowed", False) is not False:
+            return deny("camera_observation_cannot_authorize_learning")
+        if any(k in body and (type(body[k]) is not int or not 1 <= body[k] <= 4096) for k in ("width", "height")):
+            return deny("invalid_camera_dimensions")
+        if "ts" in body and (type(body["ts"]) not in (int, float) or not 0 <= body["ts"] <= 1e15):
+            return deny("invalid_camera_timestamp")
+        if body.get("mime", "image/jpeg") != "image/jpeg":
+            return deny("unsupported_camera_mime")
+        question = body.get("question", "")
+        if not isinstance(question, str) or len(question) > 1000:
+            return deny("invalid_camera_question")
+        raw = body.get("imageBase64") or body.get("data_url")
+        if not isinstance(raw, str) or not raw.startswith("data:image/jpeg;base64,") or len(raw) > 1800000:
+            return deny("invalid_or_oversized_camera_image")
+        if any(not isinstance(body[k], str) or body[k] != raw for k in images & body.keys()):
+            return deny("conflicting_camera_images")
+        blob = base64.b64decode(raw.split(",", 1)[1], validate=True)
+        if not blob.startswith(b"\xff\xd8") or not blob.endswith(b"\xff\xd9"):
+            return deny("invalid_camera_jpeg")
+        # Bound decoded dimensions before OpenCV allocation. Only baseline and
+        # progressive 8-bit JPEG are accepted from the browser capture lane.
+        pos = 2
+        dimensions = None
+        while pos + 4 <= len(blob):
+            if blob[pos] != 255:
+                break
+            while pos < len(blob) and blob[pos] == 255:
+                pos += 1
+            if pos >= len(blob):
+                break
+            code = blob[pos]; pos += 1
+            if code in (0xDA, 0xD9) or pos + 2 > len(blob):
+                break
+            length = int.from_bytes(blob[pos:pos+2], "big")
+            if length < 2 or pos + length > len(blob):
+                break
+            if code in (0xC0, 0xC2):
+                if length < 8 or blob[pos+2] != 8:
+                    break
+                h = int.from_bytes(blob[pos+3:pos+5], "big")
+                w = int.from_bytes(blob[pos+5:pos+7], "big")
+                dimensions = (w, h)
+                break
+            pos += length
+        if dimensions is None or not all(1 <= n <= 4096 for n in dimensions) or dimensions[0] * dimensions[1] > 4194304:
+            return deny("invalid_or_oversized_decoded_camera_dimensions")
+        metadata = {k: v for k, v in body.items() if k not in images}
+        # No raw image bytes in agent reports, no instruction fields omitted.
+        metadata["camera_evidence"] = {"mime": "image/jpeg", "sha256": hashlib.sha256(blob).hexdigest(),
+                                       "bytes": len(blob), "width": dimensions[0], "height": dimensions[1]}
+        # Inspect all permitted textual metadata as normal, including the question.
+        # The firewall is still the verdict owner; endpoint policy/decode follows.
+        envelope = {"path": payload["path"], "method": "POST", "args": {}, "json": metadata,
+                    "text": question}
+        verdict = inspect_payload(envelope, source="api.server.app.before_request", remote_addr=remote_addr)
+        verdict["camera_evidence"] = metadata["camera_evidence"]
+        verdict["execution_authority"] = False
+        return verdict
+    except (ValueError, TypeError, KeyError, AttributeError, binascii.Error, OverflowError):
+        return deny("invalid_camera_payload")
+
+
 def inspect_payload(payload: Any, *, source: str = "unknown", remote_addr: str = "") -> Dict[str, Any]:
     """Return deterministic anti-hijack and passport-border verdict evidence."""
     text, payload_oversized = _smfw_bounded_payload_text(payload)
@@ -2905,3 +3011,57 @@ def sml_authorize_packet(packet, decision="Pending", granted_authority=None, rea
                                           organ='SarahMemoryAgentFirewall', reasons=safe_reasons)
 
 # --- SML FIREWALL SPECIALIZATION END ---
+
+
+def smagentx_cryptology_learning_context():
+    """Explicit read-only defensive curriculum coverage; never used as an allow/deny signal."""
+    try:
+        from SarahMemorySynapes import get_verified_simulation_htp_knowledge
+        result = get_verified_simulation_htp_knowledge()
+        if result.get('ok') is not True:
+            raise ValueError('evidence_unavailable')
+        records = result['records']
+        coverage = {name: sum(r['algorithm'] == aid for r in records) for aid, name in
+                    ((4, 'SHA-256'), (5, 'SHA-512'), (9, 'SHA-384'), (10, 'HMAC-SHA256'))}
+        # C04: the same readback is consumed by an independent integrity replay, never by enforcement.
+        from SarahMemorySynapes import get_verified_simulation_pathfinder_knowledge
+        routing=get_verified_simulation_pathfinder_knowledge()
+        advice=smagentx_integrity_curriculum_benchmark(records)
+        return {'ok': True, 'scope': 'defensive_curriculum_coverage_only', 'coverage': coverage,
+                'integrity_replay':advice, 'verified_relay_records':len(routing.get('records',[])) if routing.get('ok') is True else None,
+                'verified_fixtures': len(records), 'fixture_capacity': 36, 'records': records,
+                'enforcement_modified': False, 'execution_authority': False, 'promotion_authority': False}
+    except Exception:
+        return {'ok': False, 'reason': 'evidence_unavailable', 'records': [], 'execution_authority': False,
+                'enforcement_modified': False, 'promotion_authority': False}
+
+
+def smagentx_integrity_curriculum_benchmark(records):
+    """Read-only replay of verified public fixture references and deterministic negative controls.
+
+    Baseline checks digest syntax only. Candidate checks exact independently replayed
+    fixture content. This is a lab comparison, not a real AgentX detector benchmark.
+    """
+    from SarahMemoryCompare import compare_simulation_htp_evidence
+    if type(records) is not list or len(records)>36:
+        return {'ok':False,'execution_authority':False}
+    seen=set(); tests=valid=baseline_rejections=candidate_rejections=0
+    for row in records:
+        if type(row) is not dict or row.get('execution_authority') is not False:
+            return {'ok':False,'execution_authority':False}
+        item={k:row.get(k) for k in ('algorithm','fixture','proof')}
+        if not compare_simulation_htp_evidence([item]).get('verified'):
+            return {'ok':False,'execution_authority':False}
+        key=(item['algorithm'],item['fixture'])
+        if key in seen:return {'ok':False,'execution_authority':False}
+        seen.add(key)
+        proof=item['proof']; bad=('0' if proof[0]!='0' else '1')+proof[1:]
+        for sample, genuine in ((proof,True),(bad,False)):
+            tests+=1
+            baseline=len(sample)==len(proof) and all(c in '0123456789abcdef' for c in sample)
+            accepted=compare_simulation_htp_evidence([{**item,'proof':sample}]).get('verified') is True
+            if genuine:valid+=int(accepted)
+            else:baseline_rejections+=int(not baseline);candidate_rejections+=int(not accepted)
+    return {'ok':True,'scope':'public_fixture_replay_only','fixtures':len(seen),'tests':tests,
+            'valid_accepted':valid,'baseline_tamper_rejected':baseline_rejections,
+            'candidate_tamper_rejected':candidate_rejections,'enforcement_modified':False,'execution_authority':False}

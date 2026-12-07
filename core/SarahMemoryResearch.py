@@ -641,6 +641,8 @@ def _looks_like_local_no_answer(text: str) -> bool:
         "i couldn't find reliable information",
         "could not find reliable information",
         "no engine produced an answer",
+        "i could not establish an answer",
+        "the knowledge gap remains unresolved",
         "local llm failed",
         "api key missing",
         "blocked by safety/local-only mode",
@@ -1219,8 +1221,8 @@ def _local_llm_generation_available() -> bool:
         for category in ("reasoning", "coder"):
             active = getattr(_SMLLM, "get_active_model_for_api", lambda _c: {}) (category) or {}
             if isinstance(active, dict):
-                local_dir = os.path.abspath(os.path.expanduser(str(active.get("local_dir") or "")))
-                if local_dir and os.path.isdir(local_dir):
+                raw_dir = str(active.get("local_dir") or "").strip()
+                if raw_dir and os.path.isdir(os.path.abspath(os.path.expanduser(raw_dir))):
                     return True
     except Exception:
         pass
@@ -1253,6 +1255,7 @@ class LocalResearch:
             ResearchResult if found, None otherwise
         """
         start_time = time.time()
+        model_attempted = False
         research_debug_logger.debug(f"[LOCAL SEARCH START] Query: '{query}' | Intent: {intent}")
         
         try:
@@ -1288,6 +1291,7 @@ class LocalResearch:
                     research_debug_logger.debug(f"[LOCAL SUCCESS] Source: Static How-To, Latency: {result.latency_ms}ms")
                     return result
 
+                model_attempted = True
                 result = LocalResearch._search_llm_ensemble(query, intent)
                 if result:
                     result.latency_ms = int((time.time() - start_time) * 1000)
@@ -1301,7 +1305,8 @@ class LocalResearch:
             # Priority 5: Local LLM generation for low-risk general knowledge.
             # WAVE7: Use the selected local model before broad DB/vector scans so
             # general questions do not grind storage and do not fall back to static seeds.
-            if bool(getattr(config, "LOCAL_LLM_FIRST_FOR_GENERAL", True)):
+            if not model_attempted and bool(getattr(config, "LOCAL_LLM_FIRST_FOR_GENERAL", True)):
+                model_attempted = True
                 result = LocalResearch._search_llm_ensemble(query, intent)
                 if result:
                     result.latency_ms = int((time.time() - start_time) * 1000)
@@ -1342,11 +1347,12 @@ class LocalResearch:
                     return result
 
             # Priority 9: Offline LLM Ensemble final attempt
-            result = LocalResearch._search_llm_ensemble(query, intent)
-            if result:
-                result.latency_ms = int((time.time() - start_time) * 1000)
-                research_debug_logger.debug(f"[LOCAL SUCCESS] Source: LLM Ensemble, Latency: {result.latency_ms}ms")
-                return result
+            if not model_attempted:
+                result = LocalResearch._search_llm_ensemble(query, intent)
+                if result:
+                    result.latency_ms = int((time.time() - start_time) * 1000)
+                    research_debug_logger.debug(f"[LOCAL SUCCESS] Source: LLM Ensemble, Latency: {result.latency_ms}ms")
+                    return result
             
             # Priority 10: WebSYM Semantic Synthesis
             result = LocalResearch._search_websym(query, intent)
@@ -1365,31 +1371,22 @@ class LocalResearch:
     
     @staticmethod
     def _search_qa_cache(query: str, intent: str) -> Optional[ResearchResult]:
-        """Search QA cache with semantic similarity."""
+        """Recall only independently checked exact retained records."""
         try:
-            cached_answers = search_answers(query)
-            if cached_answers:
-                clean_answers = [a for a in cached_answers if not _is_low_quality_research_text(a)]
-                if not clean_answers:
-                    research_debug_logger.debug("[QA CACHE QUARANTINE] Only low-quality fallback answers matched; skipping QA cache.")
-                    return None
-                answer = clean_answers[0]
-                research_debug_logger.debug(f"[QA CACHE HIT] Result: {answer[:100]}")
-                logger.info("[Class 1] Found valid match in QA Cache")
-                
-                return ResearchResult(
-                    source=ResearchSource.LOCAL_QA_CACHE,
-                    content=answer,
-                    confidence=0.95,
-                    query=query,
-                    intent=intent,
-                    metadata={"file": "QA Cache", "method": "direct_match"}
-                )
+            from SarahMemoryDatabase import get_verified_exact_answer
+            from SarahMemoryCompare import compare_candidate_release
+            record = get_verified_exact_answer(query)
+            if isinstance(record, dict):
+                answer = str(record.get("answer") or "").strip()
+                verdict = compare_candidate_release(query, {"answer": answer, "source_type": "verified_local_qa_cache"}, intent=intent)
+                if verdict.get("accepted") is True and verdict.get("decision") == "PASS_RETAINED_MEMORY":
+                    return ResearchResult(source=ResearchSource.LOCAL_QA_CACHE, content=answer,
+                                          confidence=0.65, query=query, intent=intent,
+                                          metadata={"method": "verified_exact_recall", "do_not_learn": True})
         except Exception as e:
-            research_debug_logger.debug(f"[QA CACHE ERROR] {str(e)}")
-        
+            research_debug_logger.debug("[QA EXACT ERROR] %s", type(e).__name__)
         return None
-    
+
     @staticmethod
     def _search_personality(query: str, intent: str) -> Optional[ResearchResult]:
         """Search personality response database."""
@@ -1418,6 +1415,29 @@ class LocalResearch:
         return None
     
     @staticmethod
+    def _search_installed_lexicon(query: str, intent: str) -> Optional[ResearchResult]:
+        """Optional offline WordNet corpus; no download, network, or memory write."""
+        import re
+        match = re.fullmatch(r"\s*(?:what\s+(?:is|are)|define|meaning\s+of)\s+(?:(?:a|an|the)\s+)?([a-zA-Z][a-zA-Z -]{0,60})[?!. ]*", query, re.I)
+        if not match:
+            return None
+        term = match.group(1).strip().lower()
+        try:
+            from nltk.corpus import wordnet
+            senses = wordnet.synsets(term.replace(" ", "_"), pos="n")[:3]
+            excerpts = [{"source": "local:WordNet:" + sense.name(),
+                         "text": term + " (noun sense " + str(i + 1) + "): " + sense.definition().strip()}
+                        for i, sense in enumerate(senses) if sense.definition().strip()]
+            if excerpts:
+                return ResearchResult(source=ResearchSource.LOCAL_DATASETS,
+                    content="\n\n".join(row["text"] for row in excerpts), confidence=0.65,
+                    query=query, intent=intent, metadata={"method": "installed_wordnet_lexicon",
+                        "r31_dataset_excerpts": excerpts, "do_not_learn": True})
+        except (ImportError, LookupError, OSError):
+            pass
+        return None
+
+    @staticmethod
     def _search_sqlite_dataset_pool(query: str, intent: str) -> Optional[ResearchResult]:
         """Search the local SQLite dataset pool directly.
 
@@ -1428,7 +1448,7 @@ class LocalResearch:
         try:
             if not callable(search_local_dataset_pool):
                 research_debug_logger.debug("[SQLITE POOL] search_local_dataset_pool unavailable")
-                return None
+                return LocalResearch._search_installed_lexicon(query, intent)
 
             pool = search_local_dataset_pool(
                 query,
@@ -1439,17 +1459,17 @@ class LocalResearch:
                 max_db_files=int(getattr(config, "LOCAL_DATASET_POOL_MAX_DBS", 12) or 12),
             )
             if not isinstance(pool, dict) or not pool.get("ok"):
-                return None
+                return LocalResearch._search_installed_lexicon(query, intent)
 
             hits = pool.get("hits") if isinstance(pool.get("hits"), list) else []
             hits = [h for h in hits if not _is_low_quality_research_text(h.get("snippet"))]
             if not hits:
                 research_debug_logger.debug("[SQLITE POOL QUARANTINE] Only low-quality fallback rows matched; skipping SQLite pool.")
-                return None
+                return LocalResearch._search_installed_lexicon(query, intent)
 
             best_score = float(hits[0].get("score") or 0.0)
             if best_score < 0.42:
-                return None
+                return LocalResearch._search_installed_lexicon(query, intent)
 
             combined = "\n\n".join([
                 f"From {h.get('db')}::{h.get('table')} [score={float(h.get('score') or 0.0):.2f}]: {h.get('snippet')}"
@@ -1458,7 +1478,7 @@ class LocalResearch:
             ]).strip()
 
             if not combined:
-                return None
+                return LocalResearch._search_installed_lexicon(query, intent)
 
             return ResearchResult(
                 source=ResearchSource.LOCAL_DATASETS,
@@ -1473,11 +1493,13 @@ class LocalResearch:
                     "tables_checked": pool.get("tables_checked"),
                     "phase7_required": False,
                     "files": [f"{h.get('db')}::{h.get('table')}" for h in hits[:8]],
+                    "r31_dataset_excerpts": [{"source": "dataset:" + str(h.get("db") or "unknown") + "::" + str(h.get("table") or "unknown"),
+                                               "text": str(h.get("snippet") or "")[:4096]} for h in hits[:3]],
                 },
             )
         except Exception as e:
             research_debug_logger.debug(f"[SQLITE POOL ERROR] {str(e)}")
-            return None
+            return LocalResearch._search_installed_lexicon(query, intent)
 
 
     @staticmethod
@@ -1488,7 +1510,7 @@ class LocalResearch:
                 research_debug_logger.debug("[VECTOR MEMORY] Disabled by LOCAL_VECTOR_SEARCH_ENABLED=False")
                 return None
             top_n = max(1, min(3, int(getattr(config, "LOCAL_VECTOR_SEARCH_TOP_N", 3) or 3)))
-            qa_hits = vector_search_qa_cache(query, top_n=top_n) or []
+            qa_hits = []  # R15: QA records are owned by exact verified recall, not vector recall.
             mem_hits = vector_search(query, top_n=top_n) or []
 
             combined = []
@@ -1571,51 +1593,9 @@ class LocalResearch:
 
     @staticmethod
     def _search_llm_ensemble(query: str, intent: str) -> Optional[ResearchResult]:
-        """Generate an answer with the configured local text-generation LLM.
-
-        Earlier builds only proved an embedding model could process the query and
-        returned a status sentence. That did not answer general knowledge questions.
-        This lane now calls SarahMemoryAPI provider='local_llm' when enabled and
-        returns the actual generated answer. No web/API provider is used here.
-        """
-        try:
-            if not _local_llm_generation_available():
-                research_debug_logger.debug("[LOCAL LLM] No enabled or user-selected local text-generation model discovered; skipping local generation")
-                return None
-
-            logger.info("[Class 1] Attempting local LLM response synthesis")
-            prompt = (
-                "Answer the user's question using your local model knowledge. "
-                "Do not claim live web access. If local evidence is insufficient, say so briefly.\n\n"
-                f"Question: {query}"
-            )
-            response = _send_to_api_with_resolver(
-                prompt,
-                provider="local_llm",
-                intent=intent or "question",
-                tone="neutral",
-                complexity="adult",
-            )
-            if isinstance(response, dict):
-                text = str(response.get("data") or response.get("reply") or "").strip()
-                if text and not _looks_like_local_no_answer(text):
-                    return ResearchResult(
-                        source=ResearchSource.LOCAL_LLM_ENSEMBLE,
-                        content=text,
-                        confidence=0.66,
-                        query=query,
-                        intent=intent,
-                        metadata={
-                            "method": "local_llm_generation",
-                            "provider": response.get("source") or "local_llm",
-                            "model_used": response.get("model_used"),
-                        },
-                    )
-                if response.get("error"):
-                    research_debug_logger.debug(f"[LOCAL LLM ERROR] {response.get('error')}")
-        except Exception as e:
-            research_debug_logger.debug(f"[LOCAL LLM ENSEMBLE ERROR] {str(e)}")
-        return None
+        """Compatibility wrapper; the staged route also receives failure metadata."""
+        result, _ = _r16_local_model_candidate(query, intent)
+        return result
 
     @staticmethod
     def _search_websym(query: str, intent: str) -> Optional[ResearchResult]:
@@ -1734,23 +1714,10 @@ class WebResearch:
     @staticmethod
     def preprocess_query(query: str) -> str:
         """Preprocess query for web search optimization."""
-        prefixes = [
-            "what is", "who is", "tell me about", "give me information on",
-            "explain", "define", "describe", "how does", "why does",
-            "when did", "where is", "which is"
-        ]
-        
-        query_lower = query.lower().strip()
-        for prefix in prefixes:
-            if query_lower.startswith(prefix):
-                query = query_lower[len(prefix):].strip()
-                break
-        
-        # Remove punctuation at end
-        query = query.rstrip('?.!')
-        
-        research_debug_logger.debug(f"[PREPROCESS] '{query_lower}' → '{query}'")
-        return query
+        original = str(query or "").strip()
+        query = re.sub(r"^(?:what (?:is|are)|who (?:is|are|was|were)|tell me about|give me information on|explain|define|describe|how does|why does|when did|where is|which is)\s+", "", original, flags=re.I).rstrip("?.!").strip()
+        return query or original
+
     
     @staticmethod
     async def _fetch_current_weather(query: str) -> Optional[ResearchResult]:
@@ -1917,7 +1884,7 @@ class WebResearch:
         )
 
     @staticmethod
-    async def fetch_sources(query: str) -> Optional[ResearchResult]:
+    async def fetch_sources(query: str, *, raw_only: bool = False) -> Optional[ResearchResult]:
         """
         Fetch information from multiple web sources concurrently.
         
@@ -1951,7 +1918,7 @@ class WebResearch:
         # Cache reads must honor the active WEB gate and source lane. Use the
         # locked TTL/freshness helper rather than accessing the shared cache
         # dictionary directly; never return local/API evidence as WEB evidence.
-        cached_result = get_cached_result(query)
+        cached_result = None if raw_only else get_cached_result(query)
         if cached_result:
             cached_source = (cached_result.source.value
                              if isinstance(cached_result.source, ResearchSource)
@@ -2017,6 +1984,24 @@ class WebResearch:
                     source_name, content = result
                     raw[source_name] = content
         
+        if raw_only and raw:
+            artifacts = []
+            for name, content in raw.items():
+                if not isinstance(content, str) or len(content.strip()) < 30:
+                    continue
+                source = "web_" + str(name).strip().lower()
+                artifacts.append(_sml_evidence_artifact_from_research_dict({
+                    "source": source, "data": content[:4096], "confidence": 0.70,
+                    "metadata": {"source_family": "web_research", "raw_source_name": name, "method": "web_fetch"}}, query=query))
+            if artifacts and _external_research_allowed("web"):
+                # Compare evaluates every raw artifact; first text is only a
+                # transport candidate and does not imply source selection.
+                return ResearchResult(source=ResearchSource.WEB_WIKIPEDIA,
+                    content=str(artifacts[0].get("content") or ""), confidence=0.70,
+                    query=query, intent="research", latency_ms=int((time.time()-start_time)*1000),
+                    metadata={"sources": list(raw.keys()), "source_family": "web_research", "raw_source_artifacts": artifacts, "method": "raw_web_acquisition"})
+            return None
+
         # Synthesize response from collected data
         if raw:
             combined_raw_text = "\n\n".join([
@@ -2058,7 +2043,7 @@ class WebResearch:
                 return result
             
             # If synthesis failed, return first valid raw result
-            for val in raw.values():
+            for raw_name, val in raw.items():
                 if val and isinstance(val, str):
                     latency_ms = int((time.time() - start_time) * 1000)
                     
@@ -2071,7 +2056,11 @@ class WebResearch:
                         query=query,
                         intent="research",
                         latency_ms=latency_ms,
-                        metadata={"sources": list(raw.keys()), "source_family": "web_research"}
+                        metadata={"sources": [raw_name], "source_family": "web_research",
+                                  "raw_source_artifacts": [_sml_evidence_artifact_from_research_dict({
+                                      "source": f"web_{str(raw_name).strip().lower()}", "data": val,
+                                      "confidence": 0.70, "metadata": {"source_family": "web_research",
+                                          "raw_source_name": raw_name, "method": "web_fetch"}}, query=query)]}
                     )
                     
                     if not _external_research_allowed("web"):
@@ -2083,20 +2072,42 @@ class WebResearch:
     
     @staticmethod
     async def _fetch_wikipedia(query: str) -> Optional[Tuple[str, str]]:
-        """Fetch from Wikipedia API."""
+        """Resolve canonical titles with the existing Wikipedia source.
+
+        Search snippets alone are not answers. Fetch the selected article's
+        extract and let Compare inspect its relevance and source authority.
+        """
+        if not _external_research_allowed("web"):
+            return None
         try:
-            url = WIKIPEDIA_API + query.replace(" ", "_")
-            data = await WebResearch.fetch_json(url, timeout=HTTP_TIMEOUT_SHORT)
-            
-            if data and "extract" in data:
-                extract = data["extract"]
-                research_debug_logger.debug(f"[WIKIPEDIA] Found: {extract[:100]}")
-                return ("Wikipedia", extract)
-        except Exception as e:
-            research_debug_logger.debug(f"[WIKIPEDIA ERROR] {str(e)}")
-        
+            title = str(query or "").strip()[:300]
+            if not title:
+                return None
+            data = await WebResearch.fetch_json(WIKIPEDIA_API + urllib.parse.quote(title.replace(" ", "_"), safe=""), timeout=HTTP_TIMEOUT_SHORT)
+            if not _external_research_allowed("web"):
+                return None
+            if isinstance(data, dict) and data.get("type") != "disambiguation" and data.get("extract"):
+                return ("Wikipedia", str(data["extract"])[:4096])
+            # REST title lookups are case-sensitive and do not follow redirects.
+            # A single official MediaWiki search recovers canonical titles.
+            data = await WebResearch.fetch_json("https://en.wikipedia.org/w/api.php", params={
+                "action": "query", "generator": "search", "gsrsearch": title,
+                "gsrlimit": 3, "prop": "extracts|pageprops", "exintro": 1,
+                "explaintext": 1, "exchars": 1200, "format": "json", "formatversion": 2,
+            }, timeout=HTTP_TIMEOUT_SHORT)
+            if not _external_research_allowed("web"):
+                return None
+            pages = (data.get("query") or {}).get("pages") or [] if isinstance(data, dict) else []
+            for page in sorted((p for p in pages[:3] if isinstance(p, dict)), key=lambda p: p.get("index", 99)):
+                if "disambiguation" in (page.get("pageprops") or {}):
+                    continue
+                extract = str(page.get("extract") or "").strip()
+                if len(extract) >= 30:
+                    return ("Wikipedia", extract[:4096])
+        except Exception:
+            pass
         return None
-    
+
     @staticmethod
     async def _fetch_duckduckgo(query: str) -> Optional[Tuple[str, str]]:
         """Fetch from DuckDuckGo HTML."""
@@ -2288,7 +2299,7 @@ class WebResearch:
 def _send_to_api_with_resolver(query: str, *, provider: str, intent: str, tone: str = "neutral", complexity: str = "adult") -> Optional[Dict[str, Any]]:
     """Call SarahMemoryAPI.send_to_api with non-breaking resolver hints.
     - Adds meta.sm_model_resolve + meta.preferred_model_repo when possible.
-    - Never assumes send_to_api signature; retries without extra kwargs on TypeError.
+    - Uses the inspected API signature; preserves lane and retention constraints.
     """
     meta2: Dict[str, Any] = {}
     try:
@@ -2301,32 +2312,12 @@ def _send_to_api_with_resolver(query: str, *, provider: str, intent: str, tone: 
     except Exception:
         pass
 
-    # Attempt: send meta (newer signature)
     try:
-        return send_to_api(
-            query,
-            provider=provider,
-            intent=intent,
-            tone=tone,
-            complexity=complexity,
-            meta=meta2,
-        )
-    except TypeError:
-        pass
+        meta2.update(lane="api", do_not_persist=True, no_cache=True)
+        return send_to_api(query, provider=provider, intent=intent, tone=tone,
+                           complexity=complexity, meta=meta2, do_not_persist=True, no_cache=True)
     except Exception:
-        # allow caller to handle provider fallback
-        return None
-
-    # Fallback: legacy signature
-    try:
-        return send_to_api(
-            query,
-            provider=provider,
-            intent=intent,
-            tone=tone,
-            complexity=complexity,
-        )
-    except Exception:
+        # Do not retry a failed provider by stripping its lane/retention contract.
         return None
 
 
@@ -2377,6 +2368,8 @@ class APIResearch:
             
             # Try each provider in order
             for provider in provider_priority:
+                if not _external_research_allowed("api"):
+                    return None
                 try:
                     logger.info(f"[API] Attempting provider: {provider}")
                     
@@ -2388,7 +2381,11 @@ class APIResearch:
                         complexity="adult"
                     )
                     
-                    if result and result.get("data"):
+                    if not _external_research_allowed("api"):
+                        return None
+                    if (isinstance(result, dict) and result.get("ok") is not False
+                            and not result.get("error") and result.get("data")
+                            and not _looks_like_local_no_answer(result.get("data"))):
                         latency_ms = int((time.time() - start_time) * 1000)
                         
                         # Map provider to ResearchSource. Unknown providers remain
@@ -2456,7 +2453,7 @@ class APIResearch:
             n = str(name or "").strip().lower()
             if n in ("llama", "llama_api", "meta_ai", "meta.ai"):
                 n = "meta"
-            if not n or n in {"local", "local_llm"}:
+            if not n or n in {"local", "local_llm", "ollama"}:
                 return
             if n not in enabled:
                 enabled.append(n)
@@ -2746,6 +2743,11 @@ def get_local_research_data(query: str, intent: Optional[str] = None, *, allow_l
     correct fallback for /api/chat when the UI is in ANY mode but Globals has
     Web/API disabled or LOCAL_ONLY_MODE is active.
     """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryResearch")
+    except Exception:
+        pass
     started = time.time()
     q = str(query or "").strip()
     if not q:
@@ -2825,6 +2827,126 @@ def get_local_research_data(query: str, intent: Optional[str] = None, *, allow_l
         }
 
 
+def _r16_model_failure_code(error):
+    """Categorize provider errors without exporting paths, prompts or secrets."""
+    text = str(error or "").lower()
+    for code, needles in (
+        ("provider_disabled", ("provider_disabled", "ollama_disabled")),
+        ("circuit_open", ("circuit_open",)),
+        ("runtime_missing", ("missing torch", "missing transformers", "runtime not available", "gguf_runtime_not_installed", "llama_cpp", "llama-cpp", "no module named", "requests_unavailable")),
+        ("model_path_denied", ("path_not_approved", "path blocked", "path not allowed", "path is not allowed", "not approved", "not_loopback", "outside approved")),
+        ("model_missing", ("gguf_not_found", "not found", "no local model", "no model", "no repo selected", "not installed", "does not exist", "no such file")),
+        ("out_of_memory", ("out of memory", "cuda error: out of memory", "allocation failed")),
+        ("timeout", ("timeout", "timed out")),
+        ("connection_failed", ("connection refused", "connection error", "failed to establish", "connection aborted")),
+        ("empty_output", ("empty", "filtered response", "no usable")),
+    ):
+        if any(x in text for x in needles):
+            return code
+    return "provider_error" if text else "empty_output"
+
+
+def _r16_local_model_budget():
+    try:
+        return max(1.0, min(60.0, float(os.getenv("SARAH_R16_LOCAL_MODEL_SECONDS", "45"))))
+    except (TypeError, ValueError, OverflowError):
+        return 45.0
+
+
+def _r16_local_model_candidate(query, intent):
+    """Use configured local generation providers only; no recursive DB lane.
+
+    The public API owns provider eligibility and circuit breakers. The local
+    provider is a retrieval adapter, not a separate inference runtime.
+    """
+    started = time.monotonic()
+    attempts = []
+    deadline = started + _r16_local_model_budget()
+    providers = ("local_llm", "ollama")
+    for provider in providers:
+        if time.monotonic() >= deadline:
+            break
+        began = time.monotonic()
+        code = "provider_error"
+        result = None
+        try:
+            # Never turn on a disabled Ollama provider; API rechecks its live
+            # flag and loopback URL. The registry-backed local_llm eligibility
+            # remains owned by the API, not by a duplicate directory scan.
+            if provider == "ollama" and not bool(getattr(config, "OLLAMA_API", False)):
+                code = "provider_disabled"
+            else:
+                response = send_to_api(query, provider=provider, intent=intent or "question",
+                    tone="neutral", complexity="adult", max_tokens=256, temperature=0.2,
+                    do_not_persist=True, no_cache=True,
+                    meta={"lane": "local", "local_only": True, "do_not_persist": True, "no_cache": True})
+                if isinstance(response, dict):
+                    text = str(response.get("data") or response.get("reply") or "").strip()
+                    if response.get("ok") is not False and not response.get("error") and text and not _looks_like_local_no_answer(text):
+                        code = "output"
+                        result = ResearchResult(source=ResearchSource.LOCAL_LLM_ENSEMBLE,
+                            content=text, confidence=0.66, query=query, intent=intent,
+                            metadata={"method": "local_llm_generation", "provider": provider,
+                                      "model_used": response.get("model_used")})
+                    else:
+                        code = _r16_model_failure_code(response.get("error"))
+                else:
+                    code = "invalid_result"
+        except Exception as exc:
+            code = _r16_model_failure_code(str(exc))
+        elapsed = round((time.monotonic() - began) * 1000, 1)
+        attempts.append({"provider": provider, "reason": code, "duration_ms": elapsed})
+        try:
+            diag = __import__("sys").modules.get("SarahMemoryDiagnostics")
+            record = getattr(diag, "record_cognitive_stage", None)
+            if callable(record):
+                record("model", "hit" if code == "output" else "unavailable" if code == "provider_disabled" else "miss", elapsed)
+            detail = getattr(diag, "record_r16_model_attempt", None)
+            if callable(detail):
+                detail(provider, code, elapsed)
+        except Exception:
+            pass
+        if result is not None:
+            result.metadata["model_attempts"] = list(attempts)
+            return result, attempts
+    return None, attempts
+
+
+def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question") -> Dict[str, Any]:
+    """One bounded-source acquisition request; no cross-lane fallback or writes.
+
+    Neuron owns the stage sequence and permission checks. Research rechecks
+    its own global gates. Returned data is a candidate, never a release.
+    """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryResearch")
+    except Exception:
+        pass
+    q = str(query or "").strip()
+    if not q or len(q) > 2000:
+        return {}
+    if stage in {"memory", "model", "dataset"}:
+        if not bool(getattr(config, "LOCAL_DATA_ENABLED", False)) and stage != "model":
+            return {}
+        if stage == "model":
+            result, attempts = _r16_local_model_candidate(q, intent)
+            return result.to_dict() if result is not None else {"confidence": 0.0, "metadata": {"model_attempts": attempts}}
+        method = {"memory": LocalResearch._search_qa_cache,
+                  "dataset": LocalResearch._search_sqlite_dataset_pool}[stage]
+        result = method(q, intent)
+        return result.to_dict() if isinstance(result, ResearchResult) else {}
+    if stage in {"web", "api"} and _external_research_allowed(stage):
+        # Neuron already owns a bounded single-flight circuit and source order.
+        # Do not run a second coordinator or perform unnecessary web synthesis.
+        candidate = asyncio.run(WebResearch.fetch_sources(q, raw_only=True)) if stage == "web" else APIResearch.query(q, intent)
+        if isinstance(candidate, ResearchResult) and _external_research_allowed(stage):
+            result = candidate.to_dict()
+            if str(result.get("source") or "").startswith(stage + "_"):
+                return result
+    return {}
+
+
 def get_research_data(query: str, *, mode: str = "any") -> Dict[str, Any]:
     """
     Main entry point for research operations (backward compatible).
@@ -2838,6 +2960,11 @@ def get_research_data(query: str, *, mode: str = "any") -> Dict[str, Any]:
     Returns:
         Dictionary with research results in legacy format
     """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryResearch")
+    except Exception:
+        pass
     logger.info(f"[RESEARCH] Query: '{query}'")
     research_debug_logger.debug(f"[ENTRY POINT] get_research_data called with: {query}")
     

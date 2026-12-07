@@ -677,6 +677,28 @@ class SystemIndexAutoLearner:
 # Dual-Brain Local Model Forge + Hardware Safety Governor
 # ---------------------------------------------------------------------------
 
+# R28: latest already-observed governor reading, not a new hardware scan.
+_AVATAR_THERMAL_OBSERVATION = None
+
+
+def get_avatar_thermal_observation():
+    """Read a bounded, expiring GPU telemetry observation without probing devices."""
+    import math
+    sample = _AVATAR_THERMAL_OBSERVATION
+    if not isinstance(sample, dict):
+        return {"status": "unavailable", "execution_authority": False}
+    try:
+        age = time.monotonic() - sample["observed_monotonic"]
+        temp, soft, hard = (float(sample[k]) for k in ("temperature_c", "soft_c", "hard_c"))
+        if not all(math.isfinite(v) for v in (age, temp, soft, hard)) or not (0 <= age <= 30 and 0 <= temp <= 130 and 0 < soft < hard <= 130):
+            return {"status": "stale_or_invalid", "execution_authority": False}
+        return {"status": "hot" if temp >= hard else "warm" if temp >= soft else "normal",
+                "temperature_c": temp, "age_seconds": round(age, 2), "source": "SelfAware.NVML.gpu0",
+                "soft_c": soft, "hard_c": hard, "execution_authority": False}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {"status": "unavailable", "execution_authority": False}
+
+
 class ThermalResourceGovernor:
     """
     Workload governor to prevent GPU overheating / VRAM thrash.
@@ -717,9 +739,13 @@ class ThermalResourceGovernor:
             )
             if snap["gpu_mem_total"] > 0:
                 snap["gpu_mem_pct"] = float(snap["gpu_mem_used"] / snap["gpu_mem_total"] * 100.0)
+            global _AVATAR_THERMAL_OBSERVATION
+            _AVATAR_THERMAL_OBSERVATION = {"temperature_c": snap["gpu_temp_c"],
+                "soft_c": self.gpu_temp_soft_c, "hard_c": self.gpu_temp_hard_c,
+                "observed_monotonic": time.monotonic()}
             return snap
         except Exception:
-            pass
+            _AVATAR_THERMAL_OBSERVATION = None
 
         # CPU fallback
         try:

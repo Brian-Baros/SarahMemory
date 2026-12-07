@@ -129,6 +129,93 @@ def get_diagnostics_timing_snapshot(prefix: str | None = None, limit: int = 100)
         "entries": rows,
     }
 
+# R14: shared cognitive diagnostics; no prompts, answers, model paths or credentials.
+_COGNITIVE_STAGES = {
+    "chat": {"answered", "gap", "held", "error", "unknown"},
+    "model": {"hit", "miss", "error", "unavailable", "bad_result"},
+    "research": {"hit", "miss", "timeout", "error", "cached", "unavailable"},
+    "recovery": {"accepted", "rejected", "skipped", "miss", "error"},
+    "compare": {"accepted", "rejected", "unavailable"},
+}
+
+
+def record_cognitive_stage(stage: str, outcome: str, elapsed_ms=0.0) -> dict:
+    if not isinstance(stage, str) or not isinstance(outcome, str) or stage not in _COGNITIVE_STAGES or outcome not in _COGNITIVE_STAGES[stage]:
+        return {}
+    try:
+        import math
+        elapsed = float(elapsed_ms)
+        if not math.isfinite(elapsed) or elapsed < 0:
+            return {}
+    except (ValueError, TypeError, OverflowError):
+        return {}
+    return record_diagnostics_timing("cognitive." + stage, min(elapsed, 3600000),
+                                     ok=outcome in {"answered", "hit", "cached", "accepted"},
+                                     detail=outcome)
+
+
+# R15: fixed-size module entry telemetry, not disk IO or a global Python profiler.
+_CORE_ENTRY_NAMES = frozenset(('SarahMemoryAdvCU', 'SarahMemoryAgentFirewall', 'SarahMemoryCognitiveThinker', 'SarahMemoryCompare', 'SarahMemoryDatabase', 'SarahMemoryNeuron', 'SarahMemoryResearch', 'SarahMemorySynapes'))
+_CORE_ENTRY_METRICS = {}
+
+
+def record_core_entry(module):
+    if not isinstance(module, str) or module not in _CORE_ENTRY_NAMES:
+        return
+    with _DIAGNOSTICS_TIMING_LOCK:
+        previous = _CORE_ENTRY_METRICS.get(module, (0, 0.0))
+        _CORE_ENTRY_METRICS[module] = (min(previous[0] + 1, 9007199254740991), time.time())
+
+
+def get_core_entry_snapshot():
+    with _DIAGNOSTICS_TIMING_LOCK:
+        return {name + '.py': {'calls': count, 'lastAt': stamp * 1000}
+                for name, (count, stamp) in _CORE_ENTRY_METRICS.items()}
+
+
+def record_r16_model_attempt(provider, reason, elapsed_ms):
+    if not isinstance(provider, str) or not isinstance(reason, str) or provider not in {"local_llm", "ollama"} or reason not in {"output", "provider_disabled", "circuit_open", "runtime_missing", "model_missing", "model_path_denied", "out_of_memory", "timeout", "connection_failed", "empty_output", "provider_error", "invalid_result"}:
+        return
+    try:
+        import math
+        elapsed = float(elapsed_ms)
+        if not math.isfinite(elapsed) or not 0 <= elapsed <= 3600000:
+            return
+    except (TypeError, ValueError, OverflowError):
+        return
+    record_diagnostics_timing("cognitive.model_detail." + provider, elapsed, ok=reason == "output", detail=reason)
+
+
+def get_cognitive_diagnostics_snapshot() -> dict:
+    """Read-only process-local rolling window, never launches probes or scans."""
+    rows = get_diagnostics_timing_snapshot("cognitive.", 512)["entries"]
+    now = time.monotonic()
+    rows = [row for row in rows if 0 <= now - row["monotonic"] <= 900]
+    def stage(name):
+        selected = [row for row in rows if row["name"] == "cognitive." + name
+                    and row.get("detail") in _COGNITIVE_STAGES[name]]
+        counts = {key: sum(row["detail"] == key for row in selected)
+                  for key in sorted(_COGNITIVE_STAGES[name])}
+        return {"count": len(selected), "outcomes": counts,
+                "last": selected[-1]["detail"] if selected else None,
+                "lastMs": selected[-1]["elapsed_ms"] if selected else None,
+                "meanMs": round(sum(row["elapsed_ms"] for row in selected) / len(selected), 2) if selected else None}
+    mcp = None
+    try:
+        fn = getattr(sys.modules.get("SarahNetMCP_Diagnostics"), "get_mcp_diagnostics_snapshot", None)
+        if callable(fn):
+            mcp = fn()
+    except Exception:
+        pass
+    model_details = {}
+    for row in rows:
+        if row["name"] in {"cognitive.model_detail.local_llm", "cognitive.model_detail.ollama"}:
+            model_details[row["name"].rsplit(".", 1)[-1]] = {"reason": row.get("detail"), "elapsedMs": row.get("elapsed_ms")}
+    return {"scope": "process_local", "windowSeconds": 900, "maxEvents": 512,
+            "modelDetails": model_details, "stages": {name: stage(name) for name in _COGNITIVE_STAGES},
+            "mcp": mcp, "execution_authority": False}
+
+
 # Core functional files that must be present in the V9 root/core layout
 # SARAHMEMORY_PATCH_NOTE: v9 diagnostics file manifest uses CORE_DIR, not BASE_DIR.
 # BASE_DIR is the project root; SarahMemory*.py organs live under BASE_DIR/core.
@@ -3263,6 +3350,7 @@ def run_full_diagnostics_suite(write_aggregate_log: bool = False) -> dict:
     _print_ui_report(ui_report)
     reports["ui"] = ui_report
 
+    reports["cognitive_runtime"] = get_cognitive_diagnostics_snapshot()
     logger.info("Full diagnostics suite completed.")
 
     if write_aggregate_log:
@@ -4071,6 +4159,7 @@ def sml_diagnostics():
     return {
         "status": "OK",
         "component": 'SarahMemoryDiagnostics',
+        "cognitive_runtime": get_cognitive_diagnostics_snapshot(),
         "sml_adapter": True,
         "metadata": __import__("copy").deepcopy(SML_ORGAN_METADATA),
         "health": sml_health(),

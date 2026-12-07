@@ -831,7 +831,29 @@ class SimulationLearningExecutor(BaseExecutor):
                     or contract.origin!='api.server.appself.simulation_learning' or contract.requires_confirmation
                     or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only() or p.get('consent') is not True):
                 return False, {'ok':False,'reason':'scope_or_consent_denied'}
-            review=evaluate_simulation_ttt_candidate(p.get('summary'),p.get('actions'),user_consented=True)
+            if p.get('domain')=='pathfinder':
+                from SarahMemorySynapes import evaluate_simulation_pathfinder_candidate, simulation_pathfinder_dataset
+                if contract.target_ref!=simulation_pathfinder_dataset(p.get('actions')): return False, {'ok':False,'reason':'wrong_dataset'}
+                review=evaluate_simulation_pathfinder_candidate(p.get('summary'),p.get('actions'),user_consented=True)
+            elif p.get('domain')=='htp':
+                from SarahMemorySynapes import evaluate_simulation_htp_candidate
+                if contract.target_ref!='sm_simulation_htp_integrity_v1': return False, {'ok':False,'reason':'wrong_dataset'}
+                review=evaluate_simulation_htp_candidate(p.get('summary'),p.get('actions'),user_consented=True)
+            elif p.get('domain')=='motor':
+                from SarahMemorySynapes import evaluate_simulation_motor_candidate
+                if contract.target_ref!='sm_simulation_motor_v1': return False, {'ok':False,'reason':'wrong_dataset'}
+                review=evaluate_simulation_motor_candidate(p.get('summary'),p.get('weights'),user_consented=True)
+            elif p.get('domain')=='vocabulary':
+                from SarahMemorySynapes import evaluate_simulation_vocabulary_candidate
+                if contract.target_ref!='sm_simulation_vocabulary_v1': return False, {'ok':False,'reason':'wrong_dataset'}
+                review=evaluate_simulation_vocabulary_candidate(p.get('summary'),p.get('weights'),user_consented=True)
+            elif p.get('domain')=='ocr':
+                from SarahMemorySynapes import evaluate_simulation_ocr_candidate
+                if contract.target_ref!='sm_simulation_ocr_v1': return False, {'ok':False,'reason':'wrong_dataset'}
+                review=evaluate_simulation_ocr_candidate(p.get('summary'),p.get('weights'),user_consented=True)
+            else:
+                if contract.target_ref!='sm_simulation_ttt_v1': return False, {'ok':False,'reason':'wrong_dataset'}
+                review=evaluate_simulation_ttt_candidate(p.get('summary'),p.get('actions'),user_consented=True)
             return review.get('ok') is True, {'ok':review.get('ok') is True,'reason':'independent_comparison_and_scope'}
         except Exception:
             return False, {'ok':False,'reason':'verification_unavailable'}
@@ -839,6 +861,31 @@ class SimulationLearningExecutor(BaseExecutor):
     def execute(self, contract):
         from SarahMemorySynapes import evaluate_simulation_ttt_candidate, _commit_simulation_ttt_evidence
         p=contract.metadata['simulation_candidate']
+        if p.get('domain')=='pathfinder':
+            from SarahMemorySynapes import evaluate_simulation_pathfinder_candidate, _commit_simulation_pathfinder_evidence, simulation_pathfinder_dataset
+            review=evaluate_simulation_pathfinder_candidate(p['summary'],p['actions'],user_consented=p['consent'])
+            if not review.get('ok') or contract.target_ref!=simulation_pathfinder_dataset(p['actions']) or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
+            return _commit_simulation_pathfinder_evidence(review['evidence'],contract.contract_id)
+        if p.get('domain')=='htp':
+            from SarahMemorySynapes import evaluate_simulation_htp_candidate, _commit_simulation_htp_evidence
+            review=evaluate_simulation_htp_candidate(p['summary'],p['actions'],user_consented=p['consent'])
+            if not review.get('ok') or contract.target_ref!='sm_simulation_htp_integrity_v1' or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
+            return _commit_simulation_htp_evidence(review['evidence'],contract.contract_id)
+        if p.get('domain')=='motor':
+            from SarahMemorySynapes import evaluate_simulation_motor_candidate, _commit_simulation_motor_evidence
+            review=evaluate_simulation_motor_candidate(p['summary'],p['weights'],user_consented=p['consent'])
+            if not review.get('ok') or contract.target_ref!='sm_simulation_motor_v1' or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
+            return _commit_simulation_motor_evidence(p['weights'],review['evidence'],contract.contract_id)
+        if p.get('domain')=='vocabulary':
+            from SarahMemorySynapes import evaluate_simulation_vocabulary_candidate, _commit_simulation_vocabulary_evidence
+            review=evaluate_simulation_vocabulary_candidate(p['summary'],p['weights'],user_consented=p['consent'])
+            if not review.get('ok') or contract.target_ref!='sm_simulation_vocabulary_v1' or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
+            return _commit_simulation_vocabulary_evidence(p['weights'],review['evidence'],contract.contract_id)
+        if p.get('domain')=='ocr':
+            from SarahMemorySynapes import evaluate_simulation_ocr_candidate, _commit_simulation_ocr_evidence
+            review=evaluate_simulation_ocr_candidate(p['summary'],p['weights'],user_consented=p['consent'])
+            if not review.get('ok') or contract.target_ref!='sm_simulation_ocr_v1' or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
+            return _commit_simulation_ocr_evidence(p['weights'],review['evidence'],contract.contract_id)
         review=evaluate_simulation_ttt_candidate(p['summary'],p['actions'],user_consented=p['consent'])
         if not review.get('ok') or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'executed':False,'reason':'candidate_denied'}
         return _commit_simulation_ttt_evidence(review['evidence'],contract.contract_id)
@@ -848,6 +895,62 @@ class SimulationLearningExecutor(BaseExecutor):
             from SarahMemorySynapes import get_verified_simulation_knowledge, evaluate_simulation_ttt_candidate, _simulation_ttt_rows
             from SarahMemoryLedger import record_governance_receipt
             p=contract.metadata['simulation_candidate']
+            if p.get('domain')=='pathfinder':
+                from SarahMemorySynapes import evaluate_simulation_pathfinder_candidate, _simulation_pathfinder_rows, get_verified_simulation_pathfinder_knowledge, simulation_pathfinder_dataset
+                if contract.target_ref!=simulation_pathfinder_dataset(p.get('actions')):return False, {'reason':'wrong_dataset'}
+                review=evaluate_simulation_pathfinder_candidate(p['summary'],p['actions'],user_consented=p['consent'])
+                if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
+                expected=_simulation_pathfinder_rows(review['evidence'])[0][2]
+                read=get_verified_simulation_pathfinder_knowledge()
+                if not read.get('ok') or execution_result.get('hashes')!=[expected] or expected not in {r['sha256'] for r in read['records']}: return False, {'reason':'readback_failed'}
+                if execution_result.get('inserted'):
+                    receipt=record_governance_receipt('simulation_learning','RETENTION_VERIFIED',subject_id=contract.contract_id,verdict='VERIFIED',payload={'hashes':[expected],'precommit_receipt':execution_result.get('receipt_id')},summary='Synthetic relay policy; no production routing promotion')
+                    if receipt.get('ok') is not True or not receipt.get('receipt_id'): return False, {'reason':'audit_failed'}
+                return True, {'ok':True,'verified':True,'records':1,'new_records':len(execution_result.get('inserted',[])),'execution_authority':False}
+            if p.get('domain')=='htp':
+                from SarahMemorySynapes import evaluate_simulation_htp_candidate, _simulation_htp_rows, get_verified_simulation_htp_knowledge
+                review=evaluate_simulation_htp_candidate(p['summary'],p['actions'],user_consented=p['consent'])
+                if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
+                expected={r[2] for r in _simulation_htp_rows(review['evidence'])}
+                read=get_verified_simulation_htp_knowledge()
+                if not read.get('ok') or set(execution_result.get('hashes',[]))!=expected or not expected.issubset({r['sha256'] for r in read['records']}): return False, {'reason':'readback_failed'}
+                if execution_result.get('inserted'):
+                    receipt=record_governance_receipt('simulation_learning','RETENTION_VERIFIED',subject_id=contract.contract_id,verdict='VERIFIED',payload={'hashes':sorted(expected),'precommit_receipt':execution_result.get('receipt_id')},summary='Public integrity fixture replay; no production policy promotion')
+                    if receipt.get('ok') is not True or not receipt.get('receipt_id'): return False, {'reason':'audit_failed'}
+                return True, {'ok':True,'verified':True,'records':len(expected),'new_records':len(execution_result.get('inserted',[])),'execution_authority':False}
+            if p.get('domain')=='motor':
+                from SarahMemorySynapes import evaluate_simulation_motor_candidate, _simulation_motor_row, get_verified_simulation_motor_knowledge
+                review=evaluate_simulation_motor_candidate(p['summary'],p['weights'],user_consented=p['consent'])
+                if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
+                expected=_simulation_motor_row(p['weights'],review['evidence'])[2]
+                read=get_verified_simulation_motor_knowledge()
+                if not read.get('ok') or execution_result.get('hashes')!=[expected] or expected not in {r['sha256'] for r in read['records']}: return False, {'reason':'readback_failed'}
+                if execution_result.get('inserted'):
+                    receipt=record_governance_receipt('simulation_learning','RETENTION_VERIFIED',subject_id=contract.contract_id,verdict='VERIFIED',payload={'hashes':[expected],'precommit_receipt':execution_result.get('receipt_id')},summary='Synthetic tracking benchmark and readback; no general model promotion')
+                    if receipt.get('ok') is not True or not receipt.get('receipt_id'): return False, {'reason':'audit_failed'}
+                return True, {'ok':True,'verified':True,'records':1,'new_records':len(execution_result.get('inserted',[])),'execution_authority':False}
+            if p.get('domain')=='vocabulary':
+                from SarahMemorySynapes import evaluate_simulation_vocabulary_candidate, _simulation_vocabulary_row, get_verified_simulation_vocabulary_knowledge
+                review=evaluate_simulation_vocabulary_candidate(p['summary'],p['weights'],user_consented=p['consent'])
+                if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
+                expected=_simulation_vocabulary_row(p['weights'],review['evidence'])[2]
+                read=get_verified_simulation_vocabulary_knowledge()
+                if not read.get('ok') or execution_result.get('hashes')!=[expected] or expected not in {r['sha256'] for r in read['records']}: return False, {'reason':'readback_failed'}
+                if execution_result.get('inserted'):
+                    receipt=record_governance_receipt('simulation_learning','RETENTION_VERIFIED',subject_id=contract.contract_id,verdict='VERIFIED',payload={'hashes':[expected],'precommit_receipt':execution_result.get('receipt_id')},summary='Curated vocabulary reference and readback; no general model promotion')
+                    if receipt.get('ok') is not True or not receipt.get('receipt_id'): return False, {'reason':'audit_failed'}
+                return True, {'ok':True,'verified':True,'records':1,'new_records':len(execution_result.get('inserted',[])),'execution_authority':False}
+            if p.get('domain')=='ocr':
+                from SarahMemorySynapes import evaluate_simulation_ocr_candidate, _simulation_ocr_row, get_verified_simulation_ocr_knowledge
+                review=evaluate_simulation_ocr_candidate(p['summary'],p['weights'],user_consented=p['consent'])
+                if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
+                expected=_simulation_ocr_row(p['weights'],review['evidence'])[2]
+                read=get_verified_simulation_ocr_knowledge()
+                if not read.get('ok') or execution_result.get('hashes')!=[expected] or expected not in {r['sha256'] for r in read['records']}: return False, {'reason':'readback_failed'}
+                if execution_result.get('inserted'):
+                    receipt=record_governance_receipt('simulation_learning','RETENTION_VERIFIED',subject_id=contract.contract_id,verdict='VERIFIED',payload={'hashes':[expected],'precommit_receipt':execution_result.get('receipt_id')},summary='Synthetic glyph benchmark and readback; no general model promotion')
+                    if receipt.get('ok') is not True or not receipt.get('receipt_id'): return False, {'reason':'audit_failed'}
+                return True, {'ok':True,'verified':True,'records':1,'new_records':len(execution_result.get('inserted',[])),'execution_authority':False}
             review=evaluate_simulation_ttt_candidate(p['summary'],p['actions'],user_consented=p['consent'])
             if not review.get('ok') or execution_result.get('ok') is not True: return False, {'reason':'retention_failed'}
             expected={r[2] for r in _simulation_ttt_rows(review['evidence'])}
@@ -862,6 +965,23 @@ class SimulationLearningExecutor(BaseExecutor):
             return False, {'reason':'verification_unavailable'}
 
     def rollback(self, contract, execution_result):
+        if contract.metadata.get('simulation_candidate',{}).get('domain')=='pathfinder':
+            from SarahMemorySynapes import _rollback_simulation_pathfinder_evidence, simulation_pathfinder_dataset
+            dataset=simulation_pathfinder_dataset(contract.metadata['simulation_candidate'].get('actions'))
+            if contract.target_ref!=dataset:return {'ok':False,'rolled_back':False,'reason':'wrong_dataset'}
+            return _rollback_simulation_pathfinder_evidence(execution_result.get('inserted',[]),version=2 if dataset=='sm_simulation_pathfinder_v2' else 1)
+        if contract.metadata.get('simulation_candidate',{}).get('domain')=='htp':
+            from SarahMemorySynapes import _rollback_simulation_htp_evidence
+            return _rollback_simulation_htp_evidence(execution_result.get('inserted',[]))
+        if contract.metadata.get('simulation_candidate',{}).get('domain')=='motor':
+            from SarahMemorySynapes import _rollback_simulation_motor_evidence
+            return _rollback_simulation_motor_evidence(execution_result.get('inserted',[]))
+        if contract.metadata.get('simulation_candidate',{}).get('domain')=='vocabulary':
+            from SarahMemorySynapes import _rollback_simulation_vocabulary_evidence
+            return _rollback_simulation_vocabulary_evidence(execution_result.get('inserted',[]))
+        if contract.metadata.get('simulation_candidate',{}).get('domain')=='ocr':
+            from SarahMemorySynapes import _rollback_simulation_ocr_evidence
+            return _rollback_simulation_ocr_evidence(execution_result.get('inserted',[]))
         from SarahMemorySynapes import _rollback_simulation_ttt_evidence
         return _rollback_simulation_ttt_evidence(execution_result.get('inserted',[]))
 
@@ -2417,5 +2537,107 @@ def retain_verified_simulation_ttt(summary, actions, *, user_consented=False):
     contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
     contract.metadata['simulation_candidate']={'summary':summary,'actions':actions,'consent':True}
     contract.metadata['verification_confidence']=1.0  # from exact proof of retained individual decisions, not overall agent intelligence
+    result=core.process_contract(contract)
+    return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'benchmark':review['evidence'],'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}
+
+
+def retain_verified_simulation_ocr(summary, weights, *, user_consented=False):
+    """Explicit local retention; all apply operations use existing OperatorCore gates."""
+    from SarahMemorySynapes import evaluate_simulation_ocr_candidate
+    if user_consented is not True or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'reason':'consent_or_safe_mode','execution_authority':False}
+    review=evaluate_simulation_ocr_candidate(summary,weights,user_consented=True)
+    if review.get('ok') is not True: return {'ok':False,'reason':'independent_ocr_benchmark_failed','benchmark':review.get('evidence'),'execution_authority':False}
+    core=get_operator_core()
+    contract=core.build_action_contract('Retain independently benchmarked synthetic glyph weights',origin='api.server.appself.simulation_learning',execution_mode=MODE_APPLY,proposed_action={'action_type':'retain_simulation_evidence','target':'synapses.db simulation evidence','deadline_seconds':45})
+    contract.action_type='retain_simulation_evidence';contract.target='synapses.db';contract.target_ref='sm_simulation_ocr_v1';contract.capability_name=SimulationLearningExecutor.capability;contract.executor_name=SimulationLearningExecutor.name
+    contract.risk_level=RISK_TIER_2;contract.required_permissions=['FilesystemWrite'];contract.requires_confirmation=False
+    contract.preconditions=['Explicit user consent; independent Compare benchmark; Compass scope; existing dataset schema']
+    contract.expected_result='Verified synthetic glyph weights committed and independently read back'
+    contract.verification_checks=[VerificationCheck('simulation_readback','Repeat synthetic benchmark and hash readback')]
+    contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
+    contract.metadata['simulation_candidate']={'domain':'ocr','summary':summary,'weights':weights,'consent':True}
+    contract.metadata['verification_confidence']=review['evidence']['candidate']/review['evidence']['fixtures']
+    result=core.process_contract(contract)
+    return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'benchmark':review['evidence'],'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}
+
+
+def retain_verified_simulation_motor(summary, weights, *, user_consented=False):
+    """Explicit local retention; all apply operations use existing OperatorCore gates."""
+    from SarahMemorySynapes import evaluate_simulation_motor_candidate
+    if user_consented is not True or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'reason':'consent_or_safe_mode','execution_authority':False}
+    review=evaluate_simulation_motor_candidate(summary,weights,user_consented=True)
+    if review.get('ok') is not True: return {'ok':False,'reason':'independent_motor_benchmark_failed','benchmark':review.get('evidence'),'execution_authority':False}
+    core=get_operator_core()
+    contract=core.build_action_contract('Retain independently benchmarked synthetic visual tracking gain',origin='api.server.appself.simulation_learning',execution_mode=MODE_APPLY,proposed_action={'action_type':'retain_simulation_evidence','target':'synapses.db simulation evidence','deadline_seconds':45})
+    contract.action_type='retain_simulation_evidence';contract.target='synapses.db';contract.target_ref='sm_simulation_motor_v1';contract.capability_name=SimulationLearningExecutor.capability;contract.executor_name=SimulationLearningExecutor.name
+    contract.risk_level=RISK_TIER_2;contract.required_permissions=['FilesystemWrite'];contract.requires_confirmation=False
+    contract.preconditions=['Explicit user consent; independent Compare benchmark; Compass scope; existing dataset schema']
+    contract.expected_result='Verified synthetic visual tracking gain committed and independently read back'
+    contract.verification_checks=[VerificationCheck('simulation_readback','Repeat synthetic tracking benchmark and hash readback')]
+    contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
+    contract.metadata['simulation_candidate']={'domain':'motor','summary':summary,'weights':weights,'consent':True}
+    contract.metadata['verification_confidence']=1.0
+    result=core.process_contract(contract)
+    return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'benchmark':review['evidence'],'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}
+
+
+def retain_verified_simulation_vocabulary(summary, weights, *, user_consented=False):
+    """Explicit local retention; all apply operations use existing OperatorCore gates."""
+    from SarahMemorySynapes import evaluate_simulation_vocabulary_candidate
+    if user_consented is not True or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only(): return {'ok':False,'reason':'consent_or_safe_mode','execution_authority':False}
+    review=evaluate_simulation_vocabulary_candidate(summary,weights,user_consented=True)
+    if review.get('ok') is not True: return {'ok':False,'reason':'independent_vocabulary_benchmark_failed','benchmark':review.get('evidence'),'execution_authority':False}
+    core=get_operator_core()
+    contract=core.build_action_contract('Retain independently benchmarked curated vocabulary reference',origin='api.server.appself.simulation_learning',execution_mode=MODE_APPLY,proposed_action={'action_type':'retain_simulation_evidence','target':'synapses.db simulation evidence','deadline_seconds':45})
+    contract.action_type='retain_simulation_evidence';contract.target='synapses.db';contract.target_ref='sm_simulation_vocabulary_v1';contract.capability_name=SimulationLearningExecutor.capability;contract.executor_name=SimulationLearningExecutor.name
+    contract.risk_level=RISK_TIER_2;contract.required_permissions=['FilesystemWrite'];contract.requires_confirmation=False
+    contract.preconditions=['Explicit user consent; independent Compare benchmark; Compass scope; existing dataset schema']
+    contract.expected_result='Verified curated vocabulary reference committed and independently read back'
+    contract.verification_checks=[VerificationCheck('simulation_readback','Repeat curated vocabulary reference and hash readback')]
+    contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
+    contract.metadata['simulation_candidate']={'domain':'vocabulary','summary':summary,'weights':weights,'consent':True}
+    contract.metadata['verification_confidence']=1.0
+    result=core.process_contract(contract)
+    return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'benchmark':review['evidence'],'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}
+
+
+def retain_verified_simulation_htp(summary, actions, *, user_consented=False):
+    """Use existing consent, SecurityGovernor, AssuranceGate and OperatorCore path."""
+    from SarahMemorySynapes import evaluate_simulation_htp_candidate
+    if user_consented is not True or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only():
+        return {'ok':False,'reason':'consent_or_safe_mode','execution_authority':False}
+    review=evaluate_simulation_htp_candidate(summary,actions,user_consented=True)
+    if review.get('ok') is not True: return {'ok':False,'reason':'independent_integrity_replay_failed','execution_authority':False}
+    core=get_operator_core()
+    contract=core.build_action_contract('Retain independently verified public integrity fixtures',origin='api.server.appself.simulation_learning',execution_mode=MODE_APPLY,proposed_action={'action_type':'retain_simulation_evidence','target':'synapses.db simulation evidence','deadline_seconds':45})
+    contract.action_type='retain_simulation_evidence'; contract.target='synapses.db'; contract.target_ref='sm_simulation_htp_integrity_v1'; contract.capability_name=SimulationLearningExecutor.capability; contract.executor_name=SimulationLearningExecutor.name
+    contract.risk_level=RISK_TIER_2; contract.required_permissions=['FilesystemWrite']; contract.requires_confirmation=False
+    contract.preconditions=['Explicit user consent; public fixture replay; Compass scope; existing dataset schema']
+    contract.expected_result='Verified public integrity evidence committed and read back'
+    contract.verification_checks=[VerificationCheck('simulation_readback','Repeat integrity fixture and hash readback')]
+    contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
+    contract.metadata['simulation_candidate']={'domain':'htp','summary':summary,'actions':actions,'consent':True}
+    contract.metadata['verification_confidence']=1.0
+    result=core.process_contract(contract)
+    return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}
+
+
+def retain_verified_simulation_pathfinder(summary, actions, *, user_consented=False):
+    """Use existing consent, SecurityGovernor, AssuranceGate and OperatorCore path."""
+    from SarahMemorySynapes import evaluate_simulation_pathfinder_candidate, simulation_pathfinder_dataset
+    if user_consented is not True or _safe_mode() or not _flag('NEOSKYMATRIX') or not _local_only():
+        return {'ok':False,'reason':'consent_or_safe_mode','execution_authority':False}
+    review=evaluate_simulation_pathfinder_candidate(summary,actions,user_consented=True)
+    if review.get('ok') is not True: return {'ok':False,'reason':'independent_relay_benchmark_failed','execution_authority':False}
+    core=get_operator_core()
+    contract=core.build_action_contract('Retain independently verified synthetic relay policy',origin='api.server.appself.simulation_learning',execution_mode=MODE_APPLY,proposed_action={'action_type':'retain_simulation_evidence','target':'synapses.db simulation evidence','deadline_seconds':45})
+    contract.action_type='retain_simulation_evidence'; contract.target='synapses.db'; contract.target_ref=simulation_pathfinder_dataset(actions); contract.capability_name=SimulationLearningExecutor.capability; contract.executor_name=SimulationLearningExecutor.name
+    contract.risk_level=RISK_TIER_2; contract.required_permissions=['FilesystemWrite']; contract.requires_confirmation=False
+    contract.preconditions=['Explicit user consent; matched synthetic relay benchmark; Compass scope; existing dataset schema']
+    contract.expected_result='Verified synthetic relay evidence committed and read back'
+    contract.verification_checks=[VerificationCheck('simulation_readback','Repeat relay benchmark and hash readback')]
+    contract.rollback_plan=[RollbackStep('simulation_rollback','Delete only newly inserted simulation evidence rows',True)]
+    contract.metadata['simulation_candidate']={'domain':'pathfinder','summary':summary,'actions':actions,'consent':True}
+    contract.metadata['verification_confidence']=1.0
     result=core.process_contract(contract)
     return {'ok':result.success,'reason':result.summary,'decision':result.decision,'audit_id':result.audit_id,'benchmark':review['evidence'],'verification':result.verification_result,'rollback':result.rollback_result,'execution_authority':False,'model_modified':False}

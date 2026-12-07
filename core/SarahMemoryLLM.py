@@ -554,17 +554,18 @@ _DOMAIN_LABELS = {
 _ALLOWED_CATEGORIES = tuple(_CATEGORY_UI_LABELS.keys())
 
 
-def _settings_dir() -> str:
+def _settings_dir(*, create: bool = True) -> str:
     try:
         d = getattr(G, "SETTINGS_DIR", os.path.join(getattr(G, "DATA_DIR", os.path.join(BASE_DIR, "data")), "settings"))
     except Exception:
         d = os.path.join(BASE_DIR, "data", "settings")
-    os.makedirs(d, exist_ok=True)
+    if create:
+        os.makedirs(d, exist_ok=True)
     return d
 
 
-def model_registry_path() -> str:
-    return os.path.join(_settings_dir(), "model_registry.json")
+def model_registry_path(*, create: bool = True) -> str:
+    return os.path.join(_settings_dir(create=create), "model_registry.json")
 
 
 def _now_iso() -> str:
@@ -725,7 +726,7 @@ def infer_model_adapter(path: str) -> Tuple[str, str]:
 
 
 def _load_model_registry() -> Dict[str, Any]:
-    path = model_registry_path()
+    path = model_registry_path(create=False)
     try:
         if os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
@@ -1041,10 +1042,10 @@ def get_active_model_for_api(category: str) -> Dict[str, Any]:
     cat = _normalize_category(category)
     if cat not in ("reasoning", "coder"):
         return {}
+    # Chat is a read-only consumer of the registry. A missing selection must
+    # not trigger full directory scans and registry writes for each question.
+    # Model Manager refresh/set_active_model remains the owner of discovery.
     rec = get_active_model_record(cat, refresh=False)
-    if not rec:
-        # One refresh covers first-run generation or newly copied folders.
-        rec = get_active_model_record(cat, refresh=True)
     if not rec:
         return {}
     # SarahMemoryAPI.py supports HF Transformers and, through a separate adapter,
@@ -1063,6 +1064,55 @@ def get_active_model_for_api(category: str) -> Dict[str, Any]:
         "source": "model_registry",
         "record": rec,
     }
+
+
+def get_generation_selection_status() -> Dict[str, Any]:
+    """Bounded metadata preflight; no model loading, downloads or registry writes.
+
+    A selected record and present artifacts are not proof of inference health.
+    Never expose filesystem paths or credentials to the UI.
+    """
+    import importlib.util
+    registry = _load_model_registry()
+    active = registry.get("active_models") or {}
+    records = registry.get("models") or {}
+    result = {}
+    for category in ("reasoning", "coder"):
+        model_id = str(active.get(category) or "") if isinstance(active, dict) else ""
+        row = records.get(model_id) if isinstance(records, dict) else None
+        if not model_id or not isinstance(row, dict):
+            result[category] = {"status": "no_active_selection", "catalog_fallback_possible": True}
+            continue
+        adapter = str(row.get("adapter_type") or "").lower()
+        path = str(row.get("path") or "")
+        status = "metadata_present"
+        if not row.get("installed") or row.get("missing") or not path or not os.path.isdir(path):
+            status = "model_missing"
+        elif adapter not in {"transformers", "gguf"}:
+            status = "unsupported_generation_adapter"
+        else:
+            modules = ("llama_cpp",) if adapter == "gguf" else ("torch", "transformers")
+            try:
+                if any(importlib.util.find_spec(m) is None for m in modules):
+                    status = "runtime_missing"
+            except (ImportError, ValueError, AttributeError):
+                status = "runtime_unknown"
+            # Check only immediate entries in the selected model directory.
+            # No recursive walk, weight reads, hashing or filesystem mutation.
+            if status == "metadata_present":
+                try:
+                    from itertools import islice
+                    with os.scandir(path) as entries:
+                        names = {e.name.lower() for e in islice(entries, 256) if e.is_file() and e.stat().st_size > 0}
+                    weights = any(n.endswith(".gguf") for n in names) if adapter == "gguf" else any(n.endswith((".safetensors", ".bin")) for n in names)
+                    if not weights or (adapter == "transformers" and "config.json" not in names):
+                        status = "artifacts_not_observed"
+                except OSError:
+                    status = "artifacts_unreadable"
+        result[category] = {"status": status, "adapter": adapter[:40],
+                            "model": str(row.get("display_name") or row.get("repo") or model_id)[:120],
+                            "inference_verified": False}
+    return result
 
 
 def set_active_model(category: str, model_id: str = "", repo: str = "") -> Dict[str, Any]:

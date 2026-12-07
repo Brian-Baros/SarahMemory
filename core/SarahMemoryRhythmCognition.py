@@ -604,6 +604,22 @@ def _mode_parameters(mode: str, urgency: float, speech_pressure: float, personal
     return p
 
 
+def world_music_rhythm(*, daylight: int, weather: str, motion: bool, style: str, pace: str) -> Dict[str, Any]:
+    """Presentation-only tempo derived from Adaptive, not a system cadence update."""
+    from SarahMemoryAdaptive import world_music_affect
+    if style not in ("adaptive","ambient","energetic","cinematic","electronic","retro","gothic","industrial","percussive","orchestral","hybrid") or pace not in ("auto", "slow", "medium", "fast"):
+        raise ValueError("invalid_world_music_style")
+    affect = world_music_affect(daylight=daylight, weather=weather, motion=motion)
+    selected = style if style != "adaptive" else {"calm": "electronic", "reflective": "gothic", "tense": "industrial", "bright": "energetic" if motion else "hybrid"}[affect["mood"]]
+    base = {"ambient": 84, "energetic": 138, "cinematic": 112, "electronic": 134, "retro": 150, "gothic": 126, "industrial": 142, "percussive": 128, "orchestral": 116, "hybrid": 136}[selected]
+    if style == "adaptive":
+        base = round(94 + 52 * affect["arousal"])
+    tempo = {"slow": 76, "medium": 104, "fast": 144}.get(pace, base)
+    return {"source": "SarahMemoryRhythmCognition.world_music_rhythm", "affect": affect,
+            "style": selected, "tempo_bpm": tempo, "minor": affect["valence"] < 0 or daylight < 35,
+            "execution_authority": False}
+
+
 def build_rhythm_cadence_packet(context: Optional[Dict[str, Any]] = None, *, force_refresh: bool = False) -> Dict[str, Any]:
     """Build the governed cadence packet. This function has no action authority."""
     global _LAST_PACKET_TS, _LAST_PACKET
@@ -1057,6 +1073,7 @@ def build_avatar_rhythm_state(
     *,
     avatar_state: Optional[Dict[str, Any]] = None,
     now_monotonic: Optional[float] = None,
+    visual_render_only: bool = False,
 ) -> Dict[str, Any]:
     """Produce timing channels for the live avatar renderer.
 
@@ -1066,7 +1083,12 @@ def build_avatar_rhythm_state(
     ctx = dict(context or {})
     state = dict(avatar_state or {})
     t = float(now_monotonic if now_monotonic is not None else time.monotonic())
-    cadence = build_rhythm_cadence_packet(ctx)
+    # Rendering uses only in-memory presentation state, not the full adaptive /
+    # personality / energy preflight path on every UI poll. This cadence cannot
+    # authorize work or change system power policy.
+    cadence = ({"rhythm_mode": RHYTHM_CALM, "speech_pressure": _safe_float(state.get("speaking_energy"), 0.0, 0.0, 1.0),
+                "urgency_score": 0.0, "execution_authority": False, "source": "visual_render_only"}
+               if visual_render_only else build_rhythm_cadence_packet(ctx))
     try:
         import SarahMemoryLogicCalc as _LC  # type: ignore
         harmonic = _LC.sml_harmonic_oscillator
