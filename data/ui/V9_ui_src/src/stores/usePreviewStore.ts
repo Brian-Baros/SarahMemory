@@ -29,6 +29,10 @@ export interface PreviewState {
 interface PreviewStoreState {
   current: PreviewState;
   previous: PreviewState | null;
+  // One-shot user navigation intent, not a persisted setting or UI bus action.
+  worldLaunchPending: boolean;
+  requestWorldLaunch: () => void;
+  consumeWorldLaunch: () => boolean;
   
   // Set preview with intent pattern
   setPreview: (type: PreviewType, options?: Omit<PreviewState, 'type'>) => void;
@@ -59,6 +63,13 @@ const defaultPreview: PreviewState = {
 export const usePreviewStore = create<PreviewStoreState>((set, get) => ({
   current: { ...defaultPreview },
   previous: null,
+  worldLaunchPending: false,
+  requestWorldLaunch: () => set({ worldLaunchPending: true }),
+  consumeWorldLaunch: () => {
+    if (!get().worldLaunchPending) return false;
+    set({ worldLaunchPending: false });
+    return true;
+  },
   
   setPreview: (type, options = {}) => {
     const current = get().current;

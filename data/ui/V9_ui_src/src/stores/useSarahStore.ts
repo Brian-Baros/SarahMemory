@@ -149,6 +149,15 @@ const DEFAULT_TASKBAR = {
 };
 
 const DEFAULT_AUDIO_SETTINGS = {
+  worldMusicEnabled: true,
+  worldAmbientEnabled: true,
+  lightThemeMusicEnabled: true,
+  worldEffectsEnabled: true,
+  worldMusicStyle: "adaptive" as const,
+  worldMusicPace: "auto" as const,
+  lightWorldRunning: true,
+  worldMusicVolume: 65,
+  worldEffectsVolume: 45,
   masterVolume: 78,
   outputVolume: 82,
   inputVolume: 70,
@@ -194,10 +203,34 @@ function ensureCommandRailSettings(s: any): any {
     next.taskbar.items = next.taskbar.items.map((x: any) => String(x));
   }
 
+  // Local-only appearance preferences; never alter the original wallpaper or authority.
+  next.themeWallpaperOverride = next.themeWallpaperOverride === undefined ? !String(next.wallpaperUrl || "").trim() : next.themeWallpaperOverride === true;
+  next.themeSceneAnimated = next.themeSceneAnimated !== false;
+  next.themeSceneLiveActivity = next.themeSceneLiveActivity === true;
+  next.themeSceneSound = next.themeSceneSound === true;
+  next.themeSceneLearning = next.themeSceneLearning === true;
+  next.themeSceneRememberLearning = next.themeSceneRememberLearning !== false;
+  next.themeSceneVolume = clampNumber(next.themeSceneVolume, 35, 0, 100);
+  next.themeSceneSeed = typeof next.themeSceneSeed === "number" && Number.isFinite(next.themeSceneSeed) ? next.themeSceneSeed >>> 0 : 314159;
+  next.themeSceneIntensity = ["low", "medium", "high"].includes(next.themeSceneIntensity) ? next.themeSceneIntensity : "medium";
+  next.themeSceneReduceMotion = next.themeSceneReduceMotion === true;
+  next.themeScenePauseOnBattery = next.themeScenePauseOnBattery !== false;
+  next.themeScenePauseCovered = next.themeScenePauseCovered !== false;
+  next.avatarModelQuality = ["auto", "low", "high"].includes(next.avatarModelQuality) ? next.avatarModelQuality : "auto";
+  next.avatarBackgroundMode = ["light", "matrix", "tron", "dark", "skynet", "hal2000", "vibrant", "wargames", "hacktheplanet", "none", "custom", "media"].includes(next.avatarBackgroundMode) ? next.avatarBackgroundMode : "light";
   next.backgroundBrightness = clampNumber(next.backgroundBrightness, 82, 20, 125);
   next.backgroundOverlay = clampNumber(next.backgroundOverlay, 42, 0, 85);
   next.backgroundBlur = clampNumber(next.backgroundBlur, 0, 0, 18);
   next.panelOpacity = clampNumber(next.panelOpacity, 82, 45, 100);
+  next.worldMusicEnabled = next.worldMusicEnabled !== false;
+  next.worldAmbientEnabled = next.worldAmbientEnabled !== false;
+  next.lightThemeMusicEnabled = next.lightThemeMusicEnabled !== false;
+  next.worldEffectsEnabled = next.worldEffectsEnabled !== false;
+  next.lightWorldRunning = next.lightWorldRunning !== false;
+  next.worldMusicStyle = ["adaptive","ambient","energetic","cinematic","electronic","retro","gothic","industrial","percussive","orchestral","hybrid","random"].includes(next.worldMusicStyle)?next.worldMusicStyle:"adaptive";
+  next.worldMusicPace = ["auto","slow","medium","fast"].includes(next.worldMusicPace)?next.worldMusicPace:"auto";
+  next.worldMusicVolume = clampNumber(next.worldMusicVolume, DEFAULT_AUDIO_SETTINGS.worldMusicVolume, 0, 100);
+  next.worldEffectsVolume = clampNumber(next.worldEffectsVolume, DEFAULT_AUDIO_SETTINGS.worldEffectsVolume, 0, 100);
   next.masterVolume = clampNumber(next.masterVolume, DEFAULT_AUDIO_SETTINGS.masterVolume, 0, 100);
   next.outputVolume = clampNumber(next.outputVolume, DEFAULT_AUDIO_SETTINGS.outputVolume, 0, 100);
   next.inputVolume = clampNumber(next.inputVolume, DEFAULT_AUDIO_SETTINGS.inputVolume, 0, 100);
@@ -668,6 +701,8 @@ export const useSarahStore = create<SarahState>()(
         { id: "hal2000", name: "HAL 2000", filename: "HAL2000_Theme.css" },
         { id: "skynet", name: "Skynet", filename: "Skynet_Theme.css" },
         { id: "vibrant", name: "Vibrant", filename: "Vibrant_Theme.css" },
+        { id: "wargames", name: "WarGames", filename: "WarGames_Theme.css" },
+        { id: "hacktheplanet", name: "Hack the Planet", filename: "HackThePlanet_Theme.css" },
       ],
       setVoices: (voices) => set({ voices }),
       setThemes: (themes) => set({ themes }),
@@ -1021,8 +1056,8 @@ export const useSarahStore = create<SarahState>()(
           const s: any = (state as any)?.settings;
           if (state && (state as any).updateSettings) {
             const ensured = ensureCommandRailSettings(s);
-            if (JSON.stringify(ensured?.taskbar) !== JSON.stringify(s?.taskbar)) {
-              (state as any).updateSettings({ taskbar: ensured.taskbar } as any);
+            if (JSON.stringify(ensured?.taskbar) !== JSON.stringify(s?.taskbar) || s?.themeSceneRememberLearning === undefined || s?.themeWallpaperOverride === undefined) {
+              (state as any).updateSettings({ taskbar: ensured.taskbar, ...(s?.themeSceneRememberLearning === undefined ? { themeSceneRememberLearning: true } : {}), ...(s?.themeWallpaperOverride === undefined ? { themeWallpaperOverride: ensured.themeWallpaperOverride } : {}) } as any);
             }
           }
         } catch {

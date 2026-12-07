@@ -104,18 +104,18 @@ function workspaceBounds() {
     const root = getComputedStyle(document.documentElement);
     const dock = root.getPropertyValue("--taskbar-dock").trim();
     const taskbarSize = parseInt(root.getPropertyValue("--taskbar-size").trim() || "56", 10) || 56;
-    const width = Math.max(MIN_WINDOW_WIDTH, window.innerWidth - (dock === "left" || dock === "right" ? taskbarSize : 0));
-    const height = Math.max(MIN_WINDOW_HEIGHT, window.innerHeight - (dock === "top" || dock === "bottom" ? taskbarSize : 0));
+    const width = Math.max(1, window.innerWidth - (dock === "left" || dock === "right" ? taskbarSize : 0));
+    const height = Math.max(1, window.innerHeight - (dock === "top" || dock === "bottom" ? taskbarSize : 0));
     return { width, height };
   } catch {
-    return { width: Math.max(MIN_WINDOW_WIDTH, window.innerWidth || 1280), height: Math.max(MIN_WINDOW_HEIGHT, window.innerHeight || 720) };
+    return { width: Math.max(1, window.innerWidth || 1280), height: Math.max(1, window.innerHeight || 720) };
   }
 }
 
 function clampWindowRect(x: number, y: number, width: number, height: number) {
   const bounds = workspaceBounds();
-  const safeWidth = Math.max(MIN_WINDOW_WIDTH, Math.min(Math.floor(width), bounds.width));
-  const safeHeight = Math.max(MIN_WINDOW_HEIGHT, Math.min(Math.floor(height), bounds.height));
+  const safeWidth = Math.min(bounds.width, Math.max(MIN_WINDOW_WIDTH, Math.floor(width)));
+  const safeHeight = Math.min(bounds.height, Math.max(MIN_WINDOW_HEIGHT, Math.floor(height)));
   const safeX = Math.max(0, Math.min(Math.floor(x), Math.max(0, bounds.width - safeWidth)));
   const safeY = Math.max(0, Math.min(Math.floor(y), Math.max(0, bounds.height - safeHeight)));
   return { x: safeX, y: safeY, width: safeWidth, height: safeHeight };

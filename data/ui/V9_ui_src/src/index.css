@@ -321,8 +321,8 @@ body {
 }
 
 .sarah-viewport-shell {
-  width: 100vw;
-  width: 100dvw;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   isolation: isolate;
 }
@@ -331,6 +331,7 @@ body {
   padding-top: var(--safe-top);
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
+  padding-bottom: var(--safe-bottom);
 }
 
 .sarah-viewport-shell[data-shell-mode="desktop"] {
@@ -414,15 +415,40 @@ body {
   box-shadow: 0 14px 34px rgb(0 0 0 / 0.26);
 }
 
+/* Apply shell sizing in both orientations; keep a fallback for older browsers. */
+.sarah-viewport-shell[data-shell-mode="mobile"] {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  max-height: 100dvh;
+}
+
+.sarah-mobile-tools-panel {
+  max-height: 30vh;
+  max-height: 30dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+.sarah-mobile-tools button {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .sarah-mobile-tools {
+    padding-block: 0.25rem;
+  }
+  .sarah-mobile-tools-panel {
+    max-height: 25vh;
+    max-height: 25dvh;
+  }
+}
+
 @media (max-width: 767px) and (orientation: portrait) {
   :root {
     --dock-h: 56px;
     --composer-h: 76px;
-  }
-
-  .sarah-viewport-shell {
-    min-height: 100svh;
-    max-height: 100svh;
   }
 
   .sarah-desktop-grid {
@@ -526,4 +552,95 @@ svg {
 
 .sarah-avatar-happy img {
   filter: saturate(1.08) brightness(1.04);
+}
+
+/* Optional procedural desktop artwork, below windows, shortcuts and input. */
+.sarah-theme-scene { position: absolute; inset: 0; overflow: hidden; pointer-events: none; background: var(--sarah-theme-scene-fallback, #060b15); }
+.sarah-theme-scene[data-scene="light"] { background: linear-gradient(166deg,#a9def7 0%,#e5f5fa 52%,#a4bd76 53%,#527942 100%); }
+.sarah-theme-scene[data-scene="tron"] { background: repeating-linear-gradient(0deg,transparent 0 24px,#164060 25px 26px),repeating-linear-gradient(90deg,#071b2f 0 24px,#164060 25px 26px); }
+.sarah-theme-scene[data-scene="matrix"] { background: radial-gradient(ellipse at bottom,#133d2a,#020b07 65%); }
+.sarah-theme-scene[data-scene="dark"] { background: radial-gradient(ellipse at 60% 35%,#263859,#050a18 70%); }
+.sarah-theme-scene[data-scene="vibrant"] { background: linear-gradient(130deg,#273979,#9b477d,#ca8b60); }
+.sarah-theme-scene[data-scene="hacktheplanet"] { background: radial-gradient(ellipse at 50% 40%,#28104e,#07031a 75%); }
+.sarah-theme-scene[data-scene="wargames"],.sarah-theme-scene[data-scene="skynet"],.sarah-theme-scene[data-scene="hal2000"] { background: radial-gradient(ellipse at 50% 40%,#243845,#070d16 75%); }
+.sarah-theme-scene > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.sarah-orbit-field.sarah-live-theme::before, .sarah-orbit-field.sarah-live-theme::after { display: none; }
+.sarah-live-theme [aria-label="Desktop shortcuts"] button { text-shadow: 0 1px 2px hsl(var(--background)), 0 0 5px hsl(var(--background)); }
+
+/* S26: shared mobile surface contract. Scoped to actual shell/portal surfaces. */
+.sarah-viewport-dialog {
+  box-sizing: border-box;
+  max-height: calc(100vh - 1rem);
+  max-height: calc(100dvh - max(.5rem, var(--safe-top)) - max(.5rem, var(--safe-bottom)));
+  overscroll-behavior-y: contain;
+  align-content: start;
+}
+.sarah-viewport-dialog:not(.overflow-hidden) { overflow-y: auto; }
+.sarah-viewport-dialog > * { min-width: 0; }
+.sarah-mobile-drawer {
+  box-sizing: border-box;
+  height: 100vh;
+  height: 100dvh;
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+  overflow: hidden;
+}
+.sarah-mobile-drawer-body { overscroll-behavior-y: contain; min-width: 0; }
+.sarah-viewport-shell[data-shell-mode="mobile"] .sarah-mobile-header button { min-width: 44px; min-height: 44px; }
+.sarah-viewport-shell[data-shell-mode="mobile"] .sarah-mobile-screen-content {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sarah-viewport-shell[data-shell-mode="mobile"] .sarah-mobile-screen-content > * { min-width: 0; max-width: 100%; }
+.sarah-viewport-shell[data-shell-mode="mobile"] .sarah-mobile-composer {
+  max-height: 55vh;
+  max-height: 55dvh;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.sarah-viewport-shell[data-shell-mode="mobile"] .sarah-avatar-preview {
+  height: clamp(200px, 55dvh, 520px);
+}
+@media (max-width: 767px), (max-height: 520px) {
+  .sarah-viewport-dialog {
+    width: calc(100% - max(.5rem, var(--safe-left)) - max(.5rem, var(--safe-right)));
+    padding: 1rem;
+  }
+  .sarah-viewport-dialog button:not([role="switch"]):not([role="checkbox"]) { min-height: 44px; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .sarah-mobile-dock > div > div { min-height: 48px; margin-bottom: 0; }
+}
+
+/* Keep Vision chrome and controls reachable on short touch viewports. */
+.sarah-vision-layout {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: .375rem;
+  padding: max(.375rem, var(--safe-top, 0px)) max(.375rem, var(--safe-right, 0px)) max(.375rem, var(--safe-bottom, 0px)) max(.375rem, var(--safe-left, 0px));
+  min-width: 0;
+  min-height: 0;
+}
+.sarah-vision-body, .sarah-vision-controls {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sarah-vision-controls {
+  max-height: 45vh;
+  max-height: 45dvh;
+}
+.sarah-vision-controls button { min-width: 44px; min-height: 44px; }
+@media (max-height: 320px) {
+  .sarah-vision-layout {
+    grid-template-rows: auto auto auto;
+    grid-auto-rows: auto;
+    align-content: start;
+    overflow-y: auto;
+  }
+  .sarah-vision-controls { max-height: none; }
 }

@@ -8,7 +8,8 @@
 
 import { supabase } from "@/integrations/supabase/client";
 
-import { config, apiFetch, type SarahRequestInit } from "./config";
+import { config, apiFetch, getApiBase, type SarahRequestInit } from "./config";
+import { isLocalWorldHardwareOrigin } from "./worldResolution";
 
 // ============================================================================
 // Types for API responses
@@ -591,8 +592,8 @@ function cloudFallbackAllowed(): boolean {
   // operator flag. This preserves offline-first operation and prevents outside
   // services from becoming silent authority.
   try {
+    if ((window as any).SARAH_LOCAL_ONLY === true || (window as any).SARAH_UI_BOOT?.localOnly === true || isLocalOnlyRuntime()) return false;
     if ((window as any).SARAH_ALLOW_CLOUD_FALLBACK === true) return true;
-    if ((window as any).SARAH_LOCAL_ONLY === true) return false;
   } catch {}
   return String(import.meta.env.VITE_ENABLE_SUPABASE_FALLBACK || "false").toLowerCase() === "true";
 }
@@ -635,6 +636,9 @@ async function tryDirectEndpoints<T>(
       return { endpoint: ep, data };
     } catch (err) {
       lastErr = err;
+      // A timed-out POST may still be running in the backend. Never replay
+      // it through a route alias after timeout or explicit cancellation.
+      if (endpoints[0] === "/api/chat" && (options.signal?.aborted || ![404, 405].includes(Number((err as any)?.status)))) throw err;
     }
   }
   throw lastErr || new Error("All endpoints failed");
@@ -911,35 +915,48 @@ export const chatApi = {
       complexity?: string;
       lane?: string;
       localOnly?: boolean;
+      communicationTarget?: "gcaios" | "world_avatar";
+      worldObservation?: import("@/lib/worldFixedStep").WorldObservation & {capturedAtMs:number};
       signal?: AbortSignal;
     },
   ): Promise<ChatResponse> {
     const lastUserMessage = messages.filter((m) => m.role === "user").pop();
     const text = lastUserMessage?.content || "";
-    const selectedLane = String(options?.lane || "any").trim().toLowerCase() || "any";
+    const requestedLane = String(options?.lane || "any").trim().toLowerCase();
+    const selectedLane = ["any", "auto", "local", "web", "api"].includes(requestedLane) ? requestedLane : "local";
+    const worldTarget = options?.communicationTarget === "world_avatar";
+    const requestLocal = worldTarget || options?.localOnly === true || selectedLane === "local" || isLocalOnlyRuntime();
+    if(worldTarget && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)) {
+      const content="World Avatar conversation requires a same-origin local GCAIOS backend. No World evidence was sent.";
+      return {ok:false,content,reply:content,source:"sarah_backend",meta:{communication_target:"world_avatar"}};
+    }
 
     try {
       const { data } = await tryDirectEndpoints<any>(["/api/chat", "/chat", "/api/v1/chat"], {
         method: "POST",
         signal: options?.signal,
-        timeoutMs: 45000,
+        ...(worldTarget?{redirect:"error" as const}:{}),
+        timeoutMs: 180000,
+        allowStatuses: [400, 401, 403, 409, 422, 429],
         body: JSON.stringify({
           text,
           messages,
           intent: options?.intent || "question",
           tone: options?.tone || "friendly",
           complexity: options?.complexity || "adult",
-          lane: options?.lane || "any",
-          api_mode: options?.lane || "any",
-          local_only: Boolean(options?.localOnly || options?.lane === "local"),
-          external_api_allowed_by_ui_lane: Boolean(options?.lane && ["any", "auto", "web", "api"].includes(String(options.lane).toLowerCase())),
+          lane: requestLocal ? "local" : selectedLane,
+          api_mode: requestLocal ? "local" : selectedLane,
+          local_only: requestLocal,
+          external_api_allowed_by_ui_lane: !requestLocal && Boolean(options?.lane) && ["any", "auto", "web", "api"].includes(selectedLane),
           conversation_id: options?.conversationId,
           thread_id: options?.conversationId,
           research_mode: options?.researchMode || false,
+          communication_target: worldTarget ? "world_avatar" : "gcaios",
+          ...(worldTarget ? {world_observation:options?.worldObservation} : {}),
         }),
       });
 
-      const ok = isTruthySuccess(data) || Boolean(data.ok);
+      const ok = data?.ok === false ? false : (data?.ok === true || isTruthySuccess(data));
       const reply = extractChatReplyText(data);
       const governanceEvidence = formatGovernanceEvidence(data);
       const content = governanceEvidence && !reply.includes("Governance evidence:")
@@ -1015,7 +1032,10 @@ export const chatApi = {
         throw error instanceof Error ? error : new Error("SarahMemory chat request stopped by user");
       }
       console.warn("[Chat] Direct local backend call failed; cloud fallback remains governed:", error);
-      if (Boolean(options?.localOnly || selectedLane === "local")) {
+      if (error instanceof Error && /timeout|abort/i.test(error.message)) {
+        return {ok:false, content:"The local chat request timed out or stopped before a governed response was returned. It was not replayed to another provider.", source:"sarah_backend", error:error.message};
+      }
+      if (worldTarget || requestLocal || (window as any).SARAH_LOCAL_ONLY === true || (window as any).SARAH_UI_BOOT?.localOnly === true || !options?.lane) {
         const directMessage = error instanceof Error && error.message ? error.message : String(error);
         const localFailure = `Local mode failed before SarahMemory returned a usable response.\n\n${directMessage}`;
         return {
@@ -1043,6 +1063,12 @@ export const chatApi = {
             },
           },
         };
+      }
+      // Never replay a possibly executed chat or a rejected governance decision
+      // against a separate provider. Only a definitive missing route qualifies.
+      if (![404, 405].includes(Number((error as any)?.status))) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return { ok: false, content: `SarahMemory backend did not return a usable response. No alternate provider was invoked.\n\n${detail}`, source: "sarah_backend", error: detail };
       }
       try {
         return await invokeEdgeFunction<ChatResponse>("chat", {
@@ -2196,6 +2222,8 @@ export const governanceApi = {
 
 export const commandActionsApi = {
   async approve(pendingActionId?: string | null): Promise<ChatResponse> {
+    // A missing identifier must never approve the server's latest unrelated action.
+    if (!String(pendingActionId || "").trim()) throw new Error("pending_action_id_required");
     const data: any = await directCall("/api/actions/approve", {
       method: "POST",
       body: JSON.stringify({ pending_action_id: pendingActionId || "" }),
@@ -2204,6 +2232,7 @@ export const commandActionsApi = {
   },
 
   async deny(pendingActionId?: string | null): Promise<ChatResponse> {
+    if (!String(pendingActionId || "").trim()) throw new Error("pending_action_id_required");
     const data: any = await directCall("/api/actions/deny", {
       method: "POST",
       body: JSON.stringify({ pending_action_id: pendingActionId || "" }),
@@ -2212,6 +2241,7 @@ export const commandActionsApi = {
   },
 
   async resume(pendingActionId: string, approved = true): Promise<ChatResponse> {
+    if (!String(pendingActionId || "").trim()) throw new Error("pending_action_id_required");
     const data: any = await directCall("/api/actions/resume", {
       method: "POST",
       body: JSON.stringify({ pending_action_id: pendingActionId, approved }),
@@ -2264,7 +2294,7 @@ export const commandCapabilitiesApi = {
 function normalizeCommandResponse(data: any): ChatResponse {
   const reply = data?.reply ?? data?.content ?? data?.response ?? data?.presentation_reply ?? "";
   return {
-    ok: Boolean(isTruthySuccess(data) || data?.ok),
+    ok: data?.ok === false ? false : Boolean(isTruthySuccess(data) || data?.ok),
     blocked: Boolean(data?.blocked),
     reason: data?.reason ?? data?.error ?? null,
     reply,

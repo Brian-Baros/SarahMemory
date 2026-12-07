@@ -165,7 +165,7 @@ export async function apiFetch<T = unknown>(
   const statusAllowed = Array.isArray(allowStatuses) && allowStatuses.includes(response.status);
   if (!response.ok && !statusAllowed) {
     const errorMessage = (data as any)?.error || `Backend returned ${response.status}`;
-    throw new Error(errorMessage);
+    throw Object.assign(new Error(errorMessage), { status: response.status });
   }
   
   return data as T;
