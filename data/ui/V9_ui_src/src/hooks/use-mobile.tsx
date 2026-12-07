@@ -36,9 +36,9 @@ function getViewportProfile(): ViewportProfile {
     };
   }
 
-  const visualViewport = window.visualViewport;
-  const width = Math.max(1, Math.round(visualViewport?.width ?? window.innerWidth ?? 1024));
-  const height = Math.max(1, Math.round(visualViewport?.height ?? window.innerHeight ?? 768));
+  // Shell selection uses layout dimensions, not the zoom/keyboard-sensitive visual viewport.
+  const width = Math.max(1, Math.round(window.innerWidth ?? 1024));
+  const height = Math.max(1, Math.round(window.innerHeight ?? 768));
   const isPortrait = height >= width;
   const isLandscape = !isPortrait;
   const isPhoneWidth = width < MOBILE_BREAKPOINT;
@@ -50,7 +50,7 @@ function getViewportProfile(): ViewportProfile {
 
   /**
    * Single SarahMemory viewport contract:
-   * - Portrait phone/tablet uses the mobile shell.
+   * - Phone-width layouts and portrait tablets use the mobile shell.
    * - Compact landscape phone/tablet uses the mobile shell to avoid cramped,
    *   overlapping desktop windows.
    * - Larger landscape tablet and desktop use the desktop shell.
@@ -58,8 +58,10 @@ function getViewportProfile(): ViewportProfile {
    * This keeps horizontal device posture aligned with the desktop-style shell
    * while keeping vertical phone posture aligned with the mobile shell.
    */
+  // Native workstation windows remain desktop surfaces even when narrowed.
+  const nativeShell = new URLSearchParams(window.location.search).get("sarah_shell") === "native" || Boolean((window as any).pywebview);
   const shellMode: ShellMode =
-    (isPortrait && (isPhoneWidth || isTabletPortrait)) || isCompactLandscape ? "mobile" : "desktop";
+    !nativeShell && (isPhoneWidth || isTabletPortrait || isCompactLandscape) ? "mobile" : "desktop";
 
   return {
     width,
@@ -85,7 +87,6 @@ function subscribeViewport(callback: () => void) {
 
   window.addEventListener("resize", notify, { passive: true });
   window.addEventListener("orientationchange", notify, { passive: true });
-  window.visualViewport?.addEventListener("resize", notify, { passive: true });
 
   const orientationQuery = window.matchMedia?.("(orientation: portrait)");
   try {
@@ -98,7 +99,6 @@ function subscribeViewport(callback: () => void) {
     window.cancelAnimationFrame(frame);
     window.removeEventListener("resize", notify);
     window.removeEventListener("orientationchange", notify);
-    window.visualViewport?.removeEventListener("resize", notify);
     try {
       orientationQuery?.removeEventListener?.("change", notify);
     } catch {

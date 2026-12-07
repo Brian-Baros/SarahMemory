@@ -186,16 +186,17 @@ export function useChatSend() {
     } catch {}
 
     try {
-      const messageHistory = messages.map((m) => ({ role: m.role, content: m.content }));
+      const messageHistory = messages.filter(m=>m.meta?.communication_target!=="world_avatar").map((m) => ({ role: m.role, content: m.content }));
       messageHistory.push({ role: "user" as const, content: clean });
 
-      const response = await api.chat.sendMessage(messageHistory, { conversationId: activeThreadId || undefined });
+      const current = useSarahStore.getState().settings;
+      const response = await api.chat.sendMessage(messageHistory, { conversationId: activeThreadId || undefined, lane: String(current.mode || "any"), localOnly: Boolean(current.localOnlyMode || current.mode === "local") });
 
       setTyping(false);
 
       if (response.error) {
         toast.error(response.error);
-        addMessage({ role: "assistant", content: "I'm sorry, I encountered an error. Please try again." });
+        addMessage({ role: "assistant", content: response.content || response.reply || response.error });
         return;
       }
 
