@@ -141,6 +141,7 @@ _LIVE_AVATAR_LOCK = threading.RLock()
 _LIVE_AVATAR_CONTROLLER: Any = None
 _LIVE_AVATAR_CANVAS: Any = None
 _AVATAR_EVENT_LOCK = threading.RLock()
+_WORLD_SCORE_LOCK = threading.Lock()
 _AVATAR_EVENT_STREAM: Any = deque(maxlen=240)
 
 def _live_avatar_runtime() -> Tuple[Any, Any]:
@@ -995,6 +996,23 @@ def media_job_status():
         return _err("job_not_found", 404, job_id=job_id)
     return _ok(job={"job_id": job_id, "status": m.get("status", "unknown"), "kind": m.get("kind"), "manifest": m})
 
+def _valid_world_score_context(context):
+    if not isinstance(context, dict):
+        return False
+    required = {"seed", "season", "daylight", "motion"}
+    extended = required | {"weather", "style", "pace"}
+    if set(context) not in (required, extended):
+        return False
+    if not (type(context["seed"]) is int and 0 <= context["seed"] <= 0xffffffff
+            and type(context["season"]) is int and 0 <= context["season"] <= 3
+            and type(context["daylight"]) is int and 0 <= context["daylight"] <= 100
+            and type(context["motion"]) is bool):
+        return False
+    return set(context) == required or (context["weather"] in ("clear", "cloudy", "rain", "storm")
+        and context["style"] in ("adaptive","ambient","energetic","cinematic","electronic","retro","gothic","industrial","percussive","orchestral","hybrid","random")
+        and context["pace"] in ("auto", "slow", "medium", "fast"))
+
+
 @bp.post("/api/media/job/render")
 def media_job_render():
     """Render entrypoint for Creative Studio.
@@ -1009,6 +1027,17 @@ def media_job_render():
 
     payload = _j()
     kind = (payload.get("kind") or "generic").strip().lower()
+
+    music_request = payload.get("music")
+    if isinstance(music_request, dict) and "world_score" in music_request:
+        # Refuse invalid or remote World requests before creating any job files.
+        context = music_request["world_score"]
+        if request.remote_addr not in ("127.0.0.1", "::1", "localhost"):
+            return _err("world_score_local_only", 403, execution_authority=False)
+        output = payload.get("output") or {}
+        if (kind != "music" or not isinstance(output, dict) or output.get("format", "wav") != "wav"
+                or payload.get("lyrics") or payload.get("inline_b64") or not _valid_world_score_context(context)):
+            return _err("invalid_world_score_context", 400, execution_authority=False)
 
     for k in ("prompt", "lyrics"):
         if k in payload and isinstance(payload[k], str) and len(payload[k]) > MAX_PROMPT_CHARS:
@@ -1147,75 +1176,98 @@ def media_job_render():
                     studio = studio_cls()
 
                     m = payload.get("music") or {}
-                    duration = float(m.get("duration") or payload.get("duration") or 15.0)
-                    style = (m.get("style") or payload.get("style") or "default").strip()
-                    tempo = int(m.get("tempo") or payload.get("tempo") or 120)
+                    if "world_score" in m:
+                        # Explicit local creative request; keep the existing authenticated job,
+                        # export root, manifest, download and cancellation contracts.
+                        if request.remote_addr not in ("127.0.0.1", "::1", "localhost"):
+                            raise PermissionError("world_score_local_only")
+                        if fmt != "wav" or payload.get("lyrics"):
+                            raise ValueError("world_score_wav_instrumental_only")
+                        context = m["world_score"]
+                        if not _valid_world_score_context(context):
+                            raise ValueError("invalid_world_score_context")
+                        if not _WORLD_SCORE_LOCK.acquire(blocking=False):
+                            raise RuntimeError("world_score_busy")
+                        try:
+                            project, evidence = studio.compose_world_score(**context)
+                            if not studio.export_project(project, out_path, format="WAV", quality="high"):
+                                raise RuntimeError("world_score_export_declined")
+                            if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 44:
+                                raise RuntimeError("world_score_export_missing")
+                            manifest["music_render"] = evidence
+                            manifest.setdefault("notes", []).append("original_local_world_score_not_trained_diffusion")
+                        finally:
+                            _WORLD_SCORE_LOCK.release()
+                    else:
+                        duration = float(m.get("duration") or payload.get("duration") or 15.0)
+                        style = (m.get("style") or payload.get("style") or "default").strip()
+                        tempo = int(m.get("tempo") or payload.get("tempo") or 120)
 
-                    # The CORE music engine owns composition and PCM export.  Its
-                    # legacy module-level generate_song(filename) is not a
-                    # duration/style/tempo API; calling it that way fails before
-                    # generating a single playable artifact.
-                    if payload.get("lyrics"):
-                        raise ValueError("lyrics_to_song_render_not_yet_integrated")
-                    if fmt != "wav":
-                        raise ValueError("music_engine_supports_wav_only")
-                    if not math.isfinite(duration) or not (0.25 <= duration <= 60.0):
-                        raise ValueError("music_duration_out_of_bounds")
-                    if not (40 <= tempo <= 240):
-                        raise ValueError("music_tempo_out_of_bounds")
+                        # The CORE music engine owns composition and PCM export.  Its
+                        # legacy module-level generate_song(filename) is not a
+                        # duration/style/tempo API; calling it that way fails before
+                        # generating a single playable artifact.
+                        if payload.get("lyrics"):
+                            raise ValueError("lyrics_to_song_render_not_yet_integrated")
+                        if fmt != "wav":
+                            raise ValueError("music_engine_supports_wav_only")
+                        if not math.isfinite(duration) or not (0.25 <= duration <= 60.0):
+                            raise ValueError("music_duration_out_of_bounds")
+                        if not (40 <= tempo <= 240):
+                            raise ValueError("music_tempo_out_of_bounds")
 
-                    supported_styles = getattr(MG, "CHORD_PROGRESSIONS", {})
-                    if not isinstance(supported_styles, dict) or not supported_styles:
-                        raise RuntimeError("music_styles_unavailable")
-                    requested_style = str(m.get("style") or payload.get("style") or "").strip().lower()
-                    prompt = str(payload.get("prompt") or "")
-                    if not requested_style:
-                        for token in re.findall(r"[a-z]+", prompt.lower()):
-                            if token in supported_styles:
-                                requested_style = token
-                                break
-                    if requested_style not in supported_styles:
-                        # No claim that an unrelated fixed tune fulfills an
-                        # arbitrary natural-language composition request.
-                        raise ValueError("unsupported_freeform_music_prompt")
+                        supported_styles = getattr(MG, "CHORD_PROGRESSIONS", {})
+                        if not isinstance(supported_styles, dict) or not supported_styles:
+                            raise RuntimeError("music_styles_unavailable")
+                        requested_style = str(m.get("style") or payload.get("style") or "").strip().lower()
+                        prompt = str(payload.get("prompt") or "")
+                        if not requested_style:
+                            for token in re.findall(r"[a-z]+", prompt.lower()):
+                                if token in supported_styles:
+                                    requested_style = token
+                                    break
+                        if requested_style not in supported_styles:
+                            # No claim that an unrelated fixed tune fulfills an
+                            # arbitrary natural-language composition request.
+                            raise ValueError("unsupported_freeform_music_prompt")
 
-                    key = str(m.get("key") or "C")
-                    get_scale = getattr(getattr(MG, "MusicTheory", None), "get_scale_notes", None)
-                    if not callable(get_scale) or not get_scale(key, "major"):
-                        raise ValueError("unsupported_music_key")
-                    project = studio.create_project(
-                        f"Job {job_id}", tempo=tempo, key=key,
-                        time_signature=(4, 4),
-                    )
-                    project.duration = duration
-                    chord_track = project.add_track("chords", instrument_type="synth")
-                    chord_track.add_midi_pattern(
-                        studio.generate_chord_progression(key, requested_style, bars=4), loop=True,
-                    )
-                    melody_track = project.add_track("melody", instrument_type="synth")
-                    melody_track.add_midi_pattern(
-                        studio.generate_melody(key, "major", length=16), loop=True,
-                    )
-                    drum_track = project.add_track("percussion", instrument_type="synth")
-                    drum_track.add_midi_pattern(
-                        studio.generate_drum_pattern(requested_style, bars=4), loop=True,
-                    )
-                    if not studio.export_project(project, out_path, format="WAV", quality="high"):
-                        raise RuntimeError("music_export_declined_by_core")
-                    if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 44:
-                        raise RuntimeError("music_export_missing_or_empty")
-                    # Identify the limited, score-based composition honestly;
-                    # this is not full free-form text-to-music synthesis.
-                    manifest.setdefault("notes", []).append(
-                        "music_rendered_using_local_score_engine_style_only"
-                    )
-                    manifest["music_render"] = {
-                        "style": requested_style,
-                        "tempo": tempo,
-                        "duration_seconds": duration,
-                        "prompt_semantics": "genre_token_only",
-                        "vocals_synthesized": False,
-                    }
+                        key = str(m.get("key") or "C")
+                        get_scale = getattr(getattr(MG, "MusicTheory", None), "get_scale_notes", None)
+                        if not callable(get_scale) or not get_scale(key, "major"):
+                            raise ValueError("unsupported_music_key")
+                        project = studio.create_project(
+                            f"Job {job_id}", tempo=tempo, key=key,
+                            time_signature=(4, 4),
+                        )
+                        project.duration = duration
+                        chord_track = project.add_track("chords", instrument_type="synth")
+                        chord_track.add_midi_pattern(
+                            studio.generate_chord_progression(key, requested_style, bars=4), loop=True,
+                        )
+                        melody_track = project.add_track("melody", instrument_type="synth")
+                        melody_track.add_midi_pattern(
+                            studio.generate_melody(key, "major", length=16), loop=True,
+                        )
+                        drum_track = project.add_track("percussion", instrument_type="synth")
+                        drum_track.add_midi_pattern(
+                            studio.generate_drum_pattern(requested_style, bars=4), loop=True,
+                        )
+                        if not studio.export_project(project, out_path, format="WAV", quality="high"):
+                            raise RuntimeError("music_export_declined_by_core")
+                        if not os.path.isfile(out_path) or os.path.getsize(out_path) <= 44:
+                            raise RuntimeError("music_export_missing_or_empty")
+                        # Identify the limited, score-based composition honestly;
+                        # this is not full free-form text-to-music synthesis.
+                        manifest.setdefault("notes", []).append(
+                            "music_rendered_using_local_score_engine_style_only"
+                        )
+                        manifest["music_render"] = {
+                            "style": requested_style,
+                            "tempo": tempo,
+                            "duration_seconds": duration,
+                            "prompt_semantics": "genre_token_only",
+                            "vocals_synthesized": False,
+                        }
 
                     if _job_cancel_requested(job_id):
                         result = _cancelled_result(job_id, kind, payload, manifest)

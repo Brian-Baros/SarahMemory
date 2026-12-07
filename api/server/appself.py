@@ -4438,6 +4438,37 @@ def _simulation_learning_local(write=False):
 def self_simulation_learning_status():
     if not _simulation_learning_local(): return jsonify({'ok':False,'error':'local_authorization_required'}),403
     try:
+        if getattr(request,'args',{}).get('domain')=='pathfinder':
+            from SarahMemoryCompare import compare_simulation_pathfinder_policy, compare_simulation_pathfinder_experiment
+            from SarahMemorySynapes import get_verified_simulation_pathfinder_knowledge
+            first=compare_simulation_pathfinder_policy([1])
+            benchmark=first if first.get('selected')==1 else compare_simulation_pathfinder_policy([2])
+            experiment=compare_simulation_pathfinder_experiment()
+            candidate_v2=compare_simulation_pathfinder_policy([2,experiment['selected']])
+            from SarahMemoryNetwork import pathfinder_verified_reuse_report
+            response=jsonify({'ok':True,'benchmark':benchmark,'experiment':experiment,'candidate_v2':candidate_v2,'knowledge':get_verified_simulation_pathfinder_knowledge(),'reuse':pathfinder_verified_reuse_report(),'execution_authority':False})
+            response.headers['Cache-Control']='no-store'
+            return response
+        if getattr(request,'args',{}).get('domain')=='htp':
+            from SarahMemoryAgentFirewall import smagentx_cryptology_learning_context
+            response=jsonify(smagentx_cryptology_learning_context())
+            response.headers['Cache-Control']='no-store'
+            return response
+        if getattr(request,'args',{}).get('domain')=='ocr':
+            from SarahMemorySynapes import get_verified_simulation_ocr_knowledge
+            response=jsonify(get_verified_simulation_ocr_knowledge())
+            response.headers['Cache-Control']='no-store'
+            return response
+        if getattr(request,'args',{}).get('domain')=='vocabulary':
+            from SarahMemoryAdvCU import get_advcu_practiced_vocabulary
+            response=jsonify(get_advcu_practiced_vocabulary(approved_for_use=True))
+            response.headers['Cache-Control']='no-store'
+            return response
+        if getattr(request,'args',{}).get('domain')=='motor':
+            from SarahMemorySynapes import get_verified_simulation_motor_knowledge
+            response=jsonify(get_verified_simulation_motor_knowledge())
+            response.headers['Cache-Control']='no-store'
+            return response
         from SarahMemoryCompare import simulation_ttt_challenges
         from SarahMemoryCognitiveThinker import get_simulation_learning_context
         fixtures=[{k:v for k,v in f.items() if k!='values'} for f in simulation_ttt_challenges()]
@@ -4453,15 +4484,31 @@ def self_simulation_learning_submit():
     global _SIMULATION_LAST_SUBMIT
     if not _simulation_learning_local(write=True): return jsonify({'ok':False,'error':'local_learning_authorization_required'}),403
     data=request.get_json(silent=True)
-    if type(data) is not dict or set(data)!={'summary','actions','consent'} or data.get('consent') is not True:
+    if type(data) is not dict or set(data) not in ({'summary','actions','consent'},{'summary','weights','consent'}) or data.get('consent') is not True:
         return jsonify({'ok':False,'error':'explicit_consent_and_candidate_required'}),400
     if not _SIMULATION_LEARNING_LOCK.acquire(blocking=False): return jsonify({'ok':False,'error':'learning_busy'}),429
     try:
         now=_theme_time.monotonic()
         if _SIMULATION_LAST_SUBMIT and now-_SIMULATION_LAST_SUBMIT<30: return jsonify({'ok':False,'error':'learning_rate_limit_30_seconds'}),429
         _SIMULATION_LAST_SUBMIT=now
-        from SarahMemoryOperatorCore import retain_verified_simulation_ttt
-        result=retain_verified_simulation_ttt(data['summary'],data['actions'],user_consented=True)
+        if 'actions' in data and isinstance(data.get('summary'),dict) and data['summary'].get('game')=='VOYAGER':
+            from SarahMemoryOperatorCore import retain_verified_simulation_pathfinder
+            result=retain_verified_simulation_pathfinder(data['summary'],data['actions'],user_consented=True)
+        elif 'actions' in data and isinstance(data.get('summary'),dict) and data['summary'].get('game')=='HACK THE PLANET':
+            from SarahMemoryOperatorCore import retain_verified_simulation_htp
+            result=retain_verified_simulation_htp(data['summary'],data['actions'],user_consented=True)
+        elif 'weights' in data and isinstance(data.get('summary'),dict) and data['summary'].get('game')=='VOCABULARY PRACTICE':
+            from SarahMemoryOperatorCore import retain_verified_simulation_vocabulary
+            result=retain_verified_simulation_vocabulary(data['summary'],data['weights'],user_consented=True)
+        elif 'weights' in data and isinstance(data.get('summary'),dict) and data['summary'].get('game')=='MOTOR TRACKING LAB':
+            from SarahMemoryOperatorCore import retain_verified_simulation_motor
+            result=retain_verified_simulation_motor(data['summary'],data['weights'],user_consented=True)
+        elif 'weights' in data:
+            from SarahMemoryOperatorCore import retain_verified_simulation_ocr
+            result=retain_verified_simulation_ocr(data['summary'],data['weights'],user_consented=True)
+        else:
+            from SarahMemoryOperatorCore import retain_verified_simulation_ttt
+            result=retain_verified_simulation_ttt(data['summary'],data['actions'],user_consented=True)
         # Never expose full contracts, path details or governance internals to the UI.
         return jsonify(result)
     except Exception: return jsonify({'ok':False,'error':'learning_unavailable'}),503
@@ -4495,8 +4542,8 @@ def self_theme_activity():
              "Security": "SarahMemorySecurityGovernor", "Assurance": "SarahMemoryAssuranceGate",
              "Operator": "SarahMemoryOperatorCore", "Identity": "SarahMemoryCognitiveIdentityLayer",
              "Avatar": "UnifiedAvatarController", "Research": "SarahMemoryResearch",
-             "AgentX": "SarahMemoryAgentFirewall"}
-    modules = {name: sys.modules.get(module) for name, module in names.items()}
+             "AgentX": "SarahMemoryAgentFirewall", "Network": "SarahMemoryNetwork", "API": "SarahMemoryAPI", "WebSYM": "SarahMemoryWebSYM", "NetBridge": "appnet", "NetBridge2": "appnet2", "Cleanup": "SarahMemoryCleanup", "CleanupDaily": "SarahMemoryCleanupDaily", "Audit": "SarahMemoryAudit", "Diagnostics": "SarahMemoryDiagnostics", "MCP": "SarahNetMCP_Diagnostics"}
+    modules = {name: (sys.modules.get(module) or (sys.modules.get(f"{__package__}.{module}") if __package__ and name in {"NetBridge", "NetBridge2"} else None)) for name, module in names.items()}
     def running(module, attr):
         if module is None or not hasattr(module, attr):
             return None
@@ -4518,7 +4565,7 @@ def self_theme_activity():
                 try:
                     if len(neuron._CIRCUITS) <= 256:
                         in_flight = sum(int(rec.in_flight) for rec in neuron._CIRCUITS.values())
-                        groups = {"Research": {"research_local", "research_web"}, "Compare": {"compare_qa"},
+                        groups = {"Research": {"research_local", "research_web", "research_exact_memory", "research_dataset"}, "Compare": {"compare_qa"},
                                   "API": {"api_generation"}, "Vision": {"appvision_frame_helper"},
                                   "AdvCU": {"advcu"}, "Governance": {"cognitive_governor"}, "Thought": set()}
                         circuits = {label: {"calls": 0, "active": 0, "lastMs": None} for label in groups}
@@ -4577,7 +4624,36 @@ def self_theme_activity():
             sample_commits = fn()
     except Exception:
         pass
-    result = {"ok": True, "activityEpoch": _THEME_ACTIVITY_EPOCH, "circuits": circuits,
+    diagnostics = None
+    try:
+        fn = getattr(sys.modules.get("SarahMemoryDiagnostics"), "get_cognitive_diagnostics_snapshot", None)
+        if callable(fn):
+            diagnostics = fn()
+    except Exception:
+        pass
+    core_entries = None
+    try:
+        fn = getattr(sys.modules.get("SarahMemoryDiagnostics"), "get_core_entry_snapshot", None)
+        if callable(fn):
+            core_entries = fn()
+    except Exception:
+        pass
+    maintenance = None
+    try:
+        fn = getattr(modules["CleanupDaily"], "theme_maintenance_snapshot", None)
+        if callable(fn):
+            maintenance = fn()
+        audit_fn = getattr(modules["Audit"], "theme_audit_snapshot", None)
+        if callable(audit_fn):
+            audit = audit_fn()
+            if maintenance is None:
+                maintenance = {"tickets": None, "poison": None, "execution_authority": False}
+            maintenance["audit"] = audit
+    except Exception:
+        pass
+    result = {"ok": True, "activityEpoch": _THEME_ACTIVITY_EPOCH, "circuits": circuits, "maintenance": maintenance,
+              "coreEntries": core_entries,
+              "diagnostics": diagnostics,
               "memoryOps": memory_ops, "sampleCommits": sample_commits, "organs": {name: module is not None for name, module in modules.items()},
               "neuronRunning": running(neuron, "_NEURON_THREAD"), "neuronQueue": queue_size,
               "neuronInFlight": in_flight, "synapesRunning": running(synapes, "_BACKGROUND_SERVICES_THREAD"),
@@ -4592,6 +4668,50 @@ def self_theme_activity():
 def self_body():
     if request.method == "OPTIONS":
         return _ok()
+    if request.args.get("view") in {"world_compute", "world_sources"}:
+        # Browser World uses only the existing, local inventory. Do not trigger
+        # a fresh device scan, or return raw serials, hostnames or device IDs.
+        from urllib.parse import urlsplit
+        try:
+            host = urlsplit("//" + request.host).hostname
+            origin = request.headers.get("Origin")
+            local = (request.remote_addr in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+                     and host in {"127.0.0.1", "localhost", "::1"}
+                     and not any(request.headers.get(h) for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))
+                     and (not origin or origin == request.host_url.rstrip("/"))
+                     and request.headers.get("Sec-Fetch-Site", "same-origin") in {"same-origin", "none"})
+        except Exception:
+            local = False
+        if not local:
+            return _err("world_compute_local_only", 403)
+        if request.args.get("view") == "world_sources":
+            try:
+                from SarahMemoryWorld import world_source_registry
+                from pathlib import Path
+                packet = world_source_registry(Path(__file__).resolve().parent, request.args.get("module", ""), int(request.args.get("offset", "0")))
+                response, status = _ok(packet)
+                response.headers["Cache-Control"] = "no-store"
+                return response, status
+            except (ValueError, OSError, SyntaxError):
+                return _err("world_source_unavailable", 400)
+            except Exception:
+                return _err("world_source_unavailable", 503)
+        try:
+            from SarahMemoryWorld import world_hardware_profile
+        except ImportError:
+            return _err("world_compute_unavailable", 503)
+        fn = getattr(_Hi, "get_existing_boot_environment_snapshot", None) if _Hi is not None else None
+        try:
+            snap = fn() if callable(fn) else {}
+            if not isinstance(snap, dict) or not snap.get("ok"):
+                return _ok(world_hardware_profile())
+            if not isinstance(snap.get("model_metrics"), dict) or not snap["model_metrics"]:
+                return _ok(world_hardware_profile(snap))
+            passport = _compute_passport({"source": "appself.world_compute"})
+            plan = _compute_plan("world_simulation", passport=passport, context={"source": "appself.world_compute"})
+            return _ok(world_hardware_profile(snap, passport, plan))
+        except Exception:
+            return _ok(world_hardware_profile())
     force = str(request.args.get("force", "false")).strip().lower() in {"1", "true", "yes", "on"}
     if force and _Hi is not None:
         try:
@@ -5190,3 +5310,15 @@ def sml_health():
 def sml_diagnostics():
     return {"status": "OK", "component": 'appself', "sml_adapter": True, "metadata": dict(SML_ORGAN_METADATA), "health": sml_health()}
 # --- SML ORGAN ADAPTER END ---
+
+
+@bp.get('/api/self/simulation-language')
+def self_simulation_language_status():
+    if not _simulation_learning_local(): return jsonify({'ok':False,'error':'local_authorization_required'}),403
+    try:
+        from SarahMemorySynapes import get_verified_simulation_ocr_knowledge
+        knowledge=get_verified_simulation_ocr_knowledge()
+        # No raw sensor data or execution authority; only benchmark metadata.
+        result={'ok':knowledge.get('ok') is True,'records':[{'sha256':r['sha256'],'benchmark':r['benchmark']} for r in knowledge.get('records',[])], 'execution_authority':False}
+        response=jsonify(result);response.headers['Cache-Control']='no-store';return response
+    except Exception: return jsonify({'ok':False,'error':'learning_unavailable'}),503

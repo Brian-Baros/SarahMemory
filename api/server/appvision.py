@@ -409,39 +409,126 @@ def _build_hud_packet(frame: Any = None, analysis: Optional[Dict[str, Any]] = No
     return packet
 
 
+def _local_camera_request() -> bool:
+    """Live avatar/HAL observations stay within the serving loopback body."""
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(request.host_url)
+        origin = request.headers.get("Origin")
+        return (request.remote_addr in {"127.0.0.1", "::1"}
+                and host.hostname in {"127.0.0.1", "localhost", "::1"}
+                and (not origin or origin.rstrip("/") == request.host_url.rstrip("/")))
+    except Exception:
+        return False
+
+
+def _fit_frame_policy(frame, policy):
+    width, height = frame.shape[1], frame.shape[0]
+    scale = min(1.0, max(1, min(1280, int(policy.get("max_width") or 640))) / width,
+                max(1, min(720, int(policy.get("max_height") or 360))) / height)
+    if scale < 1:
+        return _cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=_cv2.INTER_AREA)
+    return frame
+
+
 def _cache_frame(frame: Any, source: str, analysis: Optional[Dict[str, Any]] = None, hud_packet: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     meta = _frame_meta(frame, source=source)
-    encoded: Dict[str, Any] = {}
-    try:
-        policy = _read_policy()
-        encoded = _encode_frame_jpeg(frame, quality=float(policy.get("jpeg_quality", 0.7) or 0.7))
-    except Exception:
-        encoded = {"ok": False, "error": "frame_cache_encode_failed"}
+    encoded = _encode_frame_jpeg(frame, quality=float(_read_policy().get("jpeg_quality", 0.7) or 0.7))
+    if not encoded.get("ok"):
+        return {**meta, "cached": False, "error": "frame_cache_encode_failed"}
     with _FRAME_LOCK:
-        _FRAME_CACHE.update({
-            "has_frame": True,
-            "frame_id": meta.get("frame_id"),
-            "ts": meta.get("timestamp"),
-            "source": source,
-            "width": meta.get("width"),
-            "height": meta.get("height"),
-            "analysis": analysis,
-            "hud_packet": hud_packet,
-            "image_b64": encoded.get("image_b64") if isinstance(encoded, dict) and encoded.get("ok") else _FRAME_CACHE.get("image_b64"),
-            "data_url": encoded.get("data_url") if isinstance(encoded, dict) and encoded.get("ok") else _FRAME_CACHE.get("data_url"),
-            "mime": encoded.get("mime") if isinstance(encoded, dict) and encoded.get("ok") else _FRAME_CACHE.get("mime"),
-            "image_cached_ts": _utc_iso() if isinstance(encoded, dict) and encoded.get("ok") else _FRAME_CACHE.get("image_cached_ts"),
-        })
-    return meta
+        if source != "webcam_overlay" or _FRAME_CACHE.get("source") != source:
+            _FRAME_CACHE.pop("avatar_attention", None)
+        _FRAME_CACHE.update({"has_frame": True, "frame_id": meta["frame_id"],
+            "ts": meta["timestamp"], "source": source, "width": meta["width"], "height": meta["height"],
+            "analysis": analysis, "hud_packet": hud_packet, "image_b64": encoded.get("image_b64"),
+            "data_url": encoded.get("data_url"), "mime": encoded.get("mime"), "image_cached_ts": meta["timestamp"]})
+    return {**meta, "cached": True}
+
+
+def _observe_avatar_attention(frame, meta, policy, *, mimic=False):
+    """Sample at most every two seconds; retain a single anonymous visual target."""
+    now = time.monotonic()
+    interval = max(2.0, min(30.0, float(policy.get("background_analysis_interval_ms", 1500) or 1500) / 1000.0))
+    with _FRAME_LOCK:
+        if _FRAME_CACHE.get("frame_id") != meta.get("frame_id"):
+            return None
+        if now - float(_FRAME_CACHE.get("attention_sample_at", -1000.0)) < interval:
+            old = _FRAME_CACHE.get("avatar_attention")
+            if isinstance(old, dict) and not mimic:
+                old.pop("mimic", None)
+            return old
+        if _FRAME_CACHE.get("attention_busy"):
+            return None
+        _FRAME_CACHE.update(attention_busy=True, attention_sample_at=now)
+    target = {"ok": False, "status": "detector_unavailable", "source": "webcam_overlay", "frame_id": meta.get("frame_id"), "observed_monotonic": now}
+    try:
+        helper = getattr(_SOBJE, "observe_face_positions", None)
+        if callable(helper):
+            observed = helper(frame)
+            if observed.get("ok") is True:
+                boxes = observed.get("boxes", [])
+                target.update(ok=True, status="no_face", face_count=len(boxes))
+                if boxes:
+                    x, y, w, h = boxes[0]
+                    fw, fh = frame.shape[1], frame.shape[0]
+                    target.update(status="face_detected", x=max(-1.0, min(1.0, 2.0 * (x + w / 2) / fw - 1.0)),
+                                  y=max(-1.0, min(1.0, 1.0 - 2.0 * (y + h / 2) / fh)))
+        if mimic is True:
+            # No raw points, frames, or identities in the movement contract.
+            helper = getattr(_SOBJE, "observe_avatar_landmarks", None)
+            observed = helper(frame) if callable(helper) else {}
+            target["mimic"] = {"ok": observed.get("ok") is True,
+                "status": str(observed.get("status", "landmark_runtime_unavailable"))[:48],
+                "posture": observed.get("posture", "no_pose"),
+                "hands": observed.get("hands", 0), "hand_status": observed.get("hand_status", "unavailable")}
+    except Exception:
+        target["status"] = "detector_error"
+    finally:
+        with _FRAME_LOCK:
+            _FRAME_CACHE["attention_busy"] = False
+            if _FRAME_CACHE.get("frame_id") == meta.get("frame_id"):
+                _FRAME_CACHE["avatar_attention"] = target
+    return target
+
+
+def get_avatar_attention():
+    """Read only the local camera's recent anonymous face target, not its pixels."""
+    if not _local_camera_request():
+        return None
+    with _FRAME_LOCK:
+        if not _FRAME_CACHE.get("avatar_attention") or _FRAME_CACHE.get("source") != "webcam_overlay":
+            return None
+    policy = _read_policy()
+    if policy.get("enabled") is not True or policy.get("accept_frontend_frames") is not True or policy.get("background_analysis_enabled", True) is not True:
+        return None
+    with _FRAME_LOCK:
+        target = dict(_FRAME_CACHE.get("avatar_attention") or {})
+        if _FRAME_CACHE.get("source") != "webcam_overlay" or not _FRAME_CACHE.get("has_frame"):
+            return None
+        age = time.monotonic() - float(target.get("observed_monotonic", -1000.0))
+        if not 0 <= age <= min(4.0, max(1.0, float(policy.get("frame_ttl_seconds", 10)))):
+            return None
+        return target
+
+
+def _finish_cached_analysis(meta, analysis, hud_packet):
+    # Do not replace a newer frame with results from a slower analysis.
+    with _FRAME_LOCK:
+        if _FRAME_CACHE.get("frame_id") == meta.get("frame_id"):
+            _FRAME_CACHE.update(analysis=analysis, hud_packet=hud_packet)
 
 
 def _frame_status_payload() -> Dict[str, Any]:
+    fresh = get_latest_cached_frame_for_chat()
     with _FRAME_LOCK:
         packet = _FRAME_CACHE.get("hud_packet") if isinstance(_FRAME_CACHE.get("hud_packet"), dict) else None
+        current = bool(fresh.get("ok") and fresh.get("frame_id") == _FRAME_CACHE.get("frame_id"))
         return {
             "ok": True,
             "session_id": _FRAME_CACHE.get("session_id"),
-            "has_frame": bool(_FRAME_CACHE.get("has_frame")),
+            "has_frame": current,
+            "analysis_available": bool(current and _FRAME_CACHE.get("analysis")),
             "frame_id": _FRAME_CACHE.get("frame_id"),
             "ts": _FRAME_CACHE.get("ts"),
             "source": _FRAME_CACHE.get("source"),
@@ -449,7 +536,7 @@ def _frame_status_payload() -> Dict[str, Any]:
             "height": _FRAME_CACHE.get("height"),
             "hud_schema": SMHUD_SCHEMA_VERSION,
             "hud_packet_id": packet.get("packet_id") if packet else None,
-            "target_count": len(packet.get("active_targets") or []) if packet else 0,
+            "target_count": len(packet.get("active_targets") or []) if current and packet else 0,
         }
 
 
@@ -529,6 +616,7 @@ def _response(payload: Dict[str, Any], status: int = 200):
         body = json.dumps({"ok": False, "error": "json_serialization_failed", "detail": str(exc)})
         status = 500
     resp = Response(body, status=status, mimetype="application/json")
+    resp.headers["Cache-Control"] = "no-store"
     resp.headers["Access-Control-Allow-Origin"] = "*"
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Sarah-Signature, X-Session-Id"
@@ -785,9 +873,14 @@ def api_vision_frame_latest():
     It does not open hardware and does not authorize actions.
     """
     with _FRAME_LOCK:
-        has_frame = bool(_FRAME_CACHE.get("has_frame"))
-        data_url = _FRAME_CACHE.get("data_url")
-        image_b64 = _FRAME_CACHE.get("image_b64")
+        local_source = _FRAME_CACHE.get("source") in {"webcam_overlay", "hal_theme_observation", "vision_screen_live_submit", "vision_screen_analyze"}
+    if local_source and not _local_camera_request():
+        return _response({"ok": False, "has_frame": False, "error": "local_camera_origin_required"}, 403)
+    fresh = get_latest_cached_frame_for_chat()
+    with _FRAME_LOCK:
+        has_frame = bool(fresh.get("ok") and fresh.get("frame_id") == _FRAME_CACHE.get("frame_id"))
+        data_url = _FRAME_CACHE.get("data_url") if has_frame else None
+        image_b64 = _FRAME_CACHE.get("image_b64") if has_frame else None
         payload = {
             "ok": bool(has_frame and data_url),
             "has_frame": has_frame,
@@ -869,11 +962,34 @@ def api_vision_frame_submit():
     policy = _read_policy()
     if not bool(policy.get("enabled", True)):
         return _response({"ok": False, "error": "vision_disabled_by_backend_policy", "policy": policy}, 403)
+    if policy.get("accept_frontend_frames") is not True:
+        return _response({"ok": False, "error": "frontend_frames_disabled"}, 403)
     data = _payload()
+    if data.get("source") in {"webcam_overlay", "hal_theme_observation", "vision_screen_live_submit", "vision_screen_analyze"} and not _local_camera_request():
+        return _response({"ok": False, "error": "local_camera_origin_required"}, 403)
+    raw = _extract_image_value(data)
+    if not raw or len(raw) > min(1800000, int(policy.get("max_frame_chars") or 1800000)):
+        return _response({"ok": False, "error": "missing_or_oversized_frame"}, 400)
     frame, status = _decode_frame(data)
     if frame is None:
         return _response({"ok": False, "error": "no_decodable_frame", "decode_status": status}, 400)
-    analyze = bool(data.get("analyze"))
+    frame = _fit_frame_policy(frame, policy)
+    meta = _cache_frame(frame, str(data.get("source") or "frontend_frame_submit"))
+    if not meta.get("cached"):
+        return _response({"ok": False, "error": "frame_cache_encode_failed"}, 503)
+    # Avatar preview provides fresh frames without blocking on heavyweight detector initialization.
+    # Chat runs SOBJE on demand; HAL and the Vision Cockpit retain explicit analysis.
+    if data.get("source") == "webcam_overlay" and data.get("cache_only") is True:
+        attention = None
+        if data.get("avatar_attention") is True and policy.get("background_analysis_enabled", True) is True:
+            attention = _observe_avatar_attention(frame, meta, policy, mimic=data.get("avatar_mimic") is True)
+        else:
+            with _FRAME_LOCK:
+                if _FRAME_CACHE.get("frame_id") == meta.get("frame_id"):
+                    _FRAME_CACHE.pop("avatar_attention", None)
+        return _response({"ok": True, "frame": meta, "frame_status": _frame_status_payload(),
+                          "attention": attention, "analysis_pending": True, "source": "appvision.frame_submit"})
+    analyze = data.get("analyze") is True
     background_analysis = False
     try:
         now_ms = time.time() * 1000.0
@@ -890,9 +1006,8 @@ def api_vision_frame_submit():
     analysis = _analyze_frame(str(data.get("question") or "VR HUD observation pass"), frame, learning_allowed=False) if run_analysis else {"ok": True, "errors": [], "sobje": None, "facial": None, "background_analysis_skipped": True}
     if isinstance(analysis, dict):
         analysis["analysis_trigger"] = "explicit" if analyze else "background" if background_analysis else "skipped"
-    meta = _cache_frame(frame, str(data.get("source") or "frontend_frame_submit"), analysis=None, hud_packet=None)
     hud_packet = _build_hud_packet(frame, analysis, meta)
-    _cache_frame(frame, str(data.get("source") or "frontend_frame_submit"), analysis=analysis, hud_packet=hud_packet)
+    _finish_cached_analysis(meta, analysis, hud_packet)
     emergency_instinct = _maybe_evaluate_emergency_instinct_from_vision(data, analysis, hud_packet, meta)
     payload = {"ok": True, "frame": meta, "frame_status": _frame_status_payload(), "hud_packet": hud_packet, "source": "appvision.frame_submit"}
     if emergency_instinct is not None:
@@ -926,8 +1041,11 @@ def api_vision_hud_status():
 
 @bp.get("/api/vision/hud/packet")
 def api_vision_hud_packet():
+    fresh = get_latest_cached_frame_for_chat()
     with _FRAME_LOCK:
-        packet = _FRAME_CACHE.get("hud_packet") if isinstance(_FRAME_CACHE.get("hud_packet"), dict) else None
+        if _FRAME_CACHE.get("source") in {"webcam_overlay", "hal_theme_observation", "vision_screen_live_submit", "vision_screen_analyze"} and not _local_camera_request():
+            return _response({"ok": False, "error": "local_camera_origin_required"}, 403)
+        packet = _FRAME_CACHE.get("hud_packet") if fresh.get("ok") and fresh.get("frame_id") == _FRAME_CACHE.get("frame_id") and isinstance(_FRAME_CACHE.get("hud_packet"), dict) else None
     if not packet:
         packet = _build_hud_packet(None, {}, {"frame_id": "none", "timestamp": _utc_iso(), "source": "no_frame", "width": None, "height": None})
     return _response({"ok": True, "hud_packet": packet, "source": "appvision.hud_packet"})
@@ -961,8 +1079,11 @@ def get_latest_cached_frame_for_chat(max_age_s: Optional[int] = None) -> Dict[st
     It does not open camera hardware, does not probe Windows, does not authorize
     driver actions, and does not mutate policy/global state.
     """
-    max_age = int(max_age_s or _read_policy().get("frame_ttl_seconds") or DEFAULT_POLICY.get("frame_ttl_seconds") or 10)
-    max_age = max(1, max_age)
+    policy = _read_policy()
+    if policy.get("enabled") is not True or policy.get("accept_frontend_frames") is not True:
+        return {"ok": False, "has_frame": False, "error": "vision_policy_disabled"}
+    ttl = max(1, min(10, int(policy.get("frame_ttl_seconds") or 10)))
+    max_age = max(1, min(ttl, int(max_age_s or ttl)))
     with _FRAME_LOCK:
         rec = dict(_FRAME_CACHE)
 
@@ -978,12 +1099,12 @@ def get_latest_cached_frame_for_chat(max_age_s: Optional[int] = None) -> Dict[st
 
     ts_epoch = _smhud_chat_ts_epoch(rec.get("image_cached_ts") or rec.get("ts"))
     age_s = (time.time() - ts_epoch) if ts_epoch else None
-    if age_s is not None and age_s > max_age:
+    if age_s is None or age_s < 0 or age_s > max_age:
         return {
             "ok": False,
             "has_frame": True,
             "error": "cached_frame_stale",
-            "age_s": round(float(age_s), 3),
+            "age_s": round(float(age_s), 3) if age_s is not None else None,
             "max_age_s": max_age,
             "source": "appvision.chat_frame_bridge",
         }
@@ -1112,6 +1233,13 @@ def api_vision_analyze():
     if not bool(policy.get("enabled", True)):
         return _response({"ok": False, "error": "vision_disabled_by_backend_policy", "policy": policy}, 403)
     data = _payload()
+    if data.get("source") in {"webcam_overlay", "hal_theme_observation", "vision_screen_live_submit", "vision_screen_analyze"} and not _local_camera_request():
+        return _response({"ok": False, "error": "local_camera_origin_required"}, 403)
+    raw = _extract_image_value(data)
+    if raw and policy.get("accept_frontend_frames") is not True:
+        return _response({"ok": False, "error": "frontend_frames_disabled"}, 403)
+    if raw and len(raw) > min(1800000, int(policy.get("max_frame_chars") or 1800000)):
+        return _response({"ok": False, "error": "oversized_frame"}, 400)
     question = str(data.get("question") or data.get("text") or "What do you see?").strip() or "What do you see?"
     learning_allowed = bool(data.get("learning_allowed") and (data.get("user_authorized") or data.get("user_confirmed") or data.get("confirm") or data.get("approve"))) or (str(policy.get("learning_default") or "off").lower() in ("on", "true", "1", "yes") and bool(data.get("user_authorized") or data.get("user_confirmed") or data.get("confirm") or data.get("approve")))
     frame, status = _decode_frame(data)
@@ -1124,10 +1252,14 @@ def api_vision_analyze():
         frame, status = _decode_frame({"imageBase64": cap.get("data_url") or cap.get("image_b64")})
     if frame is None:
         return _response({"ok": False, "error": "no_decodable_frame", "decode_status": status}, 400)
+    if raw:
+        frame = _fit_frame_policy(frame, policy)
+    frame_meta = _cache_frame(frame, str(data.get("source") or "vision_analyze"))
+    if not frame_meta.get("cached"):
+        return _response({"ok": False, "error": "frame_cache_encode_failed"}, 503)
     analysis = _analyze_frame(question, frame, learning_allowed=learning_allowed)
-    frame_meta = _cache_frame(frame, str(data.get("source") or "vision_analyze"), analysis=None, hud_packet=None)
     hud_packet = _build_hud_packet(frame, analysis, frame_meta)
-    _cache_frame(frame, str(data.get("source") or "vision_analyze"), analysis=analysis, hud_packet=hud_packet)
+    _finish_cached_analysis(frame_meta, analysis, hud_packet)
     emergency_instinct = _maybe_evaluate_emergency_instinct_from_vision(data, analysis, hud_packet, frame_meta)
     sobje_packet = None
     try:
