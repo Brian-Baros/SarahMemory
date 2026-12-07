@@ -54,7 +54,6 @@ export function MusicSynthModule() {
       });
 
       clearInterval(progressInterval);
-      setProgress(100);
 
       if ((response as any)?.ok === false || (response as any)?.fallback) {
         throw new Error((response as any)?.error || 'music_backend_unavailable');
@@ -66,6 +65,7 @@ export function MusicSynthModule() {
       if (!resultUrl) {
         throw new Error('music_generation_returned_no_artifact');
       }
+      setProgress(100);
 
       const itemId = addItem('music', {
         type: 'music',

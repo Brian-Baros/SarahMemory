@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { apiFetch } from "@/lib/config";
+import { apiFetch, getApiBase } from "@/lib/config";
 import { Camera, EyeOff, Eye, AlertTriangle } from "lucide-react";
 
 type VisionPolicy = {
@@ -63,10 +63,23 @@ export function WebcamOverlay({
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [policy, setPolicy] = useState<VisionPolicy>(DEFAULT_VISION_POLICY);
+  const [policyReady, setPolicyReady] = useState(false);
+  const [ingest, setIngest] = useState("Awaiting local vision policy");
+  const [attentionEnabled, setAttentionEnabled] = useState(false);
+  const [mimicEnabled, setMimicEnabled] = useState(false);
+  const [pageVisible, setPageVisible] = useState(!document.hidden);
+  function localBody() {
+    try { const u = new URL(getApiBase(), window.location.href); return ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) && u.origin === window.location.origin && !u.username && !u.password && u.pathname === "/"; } catch { return false; }
+  }
+  useEffect(() => {
+    const changed = () => setPageVisible(!document.hidden);
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, []);
 
   const isInline = layout === "inline";
-  const backendAcceptsFrames = policy.enabled !== false && policy.accept_frontend_frames !== false;
-  const canStream = enabled && visible && backendAcceptsFrames && streamToBackend;
+  const backendAcceptsFrames = policyReady && policy.enabled === true && policy.accept_frontend_frames === true;
+  const canStream = enabled && visible && pageVisible && backendAcceptsFrames && streamToBackend && localBody();
   const backendMaxFps = clampNumber(policy.max_fps, DEFAULT_VISION_POLICY.max_fps, 0.25, 10);
   const effectiveMaxFps = policy.backend_controls_fps === false ? clampNumber(maxFps, DEFAULT_VISION_POLICY.max_fps, 0.25, 10) : backendMaxFps;
   const targetWidth = Math.round(clampNumber(policy.max_width, DEFAULT_VISION_POLICY.max_width, 160, 1280));
@@ -77,13 +90,17 @@ export function WebcamOverlay({
     let cancelled = false;
     const loadPolicy = async () => {
       try {
-        const data = await apiFetch<any>("/api/vision/policy", { method: "GET" });
+        if (!localBody()) throw new Error("Vision ingest requires a same-origin local backend");
+        const data = await apiFetch<any>("/api/vision/policy", { method: "GET", cache: "no-store", redirect: "error", timeoutMs: 4000 });
         const next = data?.policy && typeof data.policy === "object" ? data.policy : data;
-        if (!cancelled && next && typeof next === "object") {
+        if (!cancelled && data?.ok === true && next && typeof next === "object") {
           setPolicy({ ...DEFAULT_VISION_POLICY, ...next });
+          setPolicyReady(next.enabled === true && next.accept_frontend_frames === true);
+        } else if (!cancelled) {
+          setPolicyReady(false);
         }
       } catch {
-        // Policy endpoint is optional during transition; local defaults remain safe.
+        if (!cancelled) setPolicyReady(false);
       }
     };
     void loadPolicy();
@@ -99,7 +116,8 @@ export function WebcamOverlay({
     let cancelled = false;
 
     const start = async () => {
-      if (!enabled || !visible) return;
+      setReady(false);
+      if (!enabled || !visible || !pageVisible) return;
 
       setError(null);
       setReady(false);
@@ -118,11 +136,13 @@ export function WebcamOverlay({
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
+          if (cancelled) return;
           setReady(true);
+          stream.getVideoTracks().forEach(t => t.addEventListener("ended", () => { if (!cancelled) { setReady(false); setError("Camera stream ended"); } }, { once: true }));
         }
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : "Unable to access webcam";
-        setError(msg);
+        if (!cancelled) setError(msg);
       }
     };
 
@@ -132,81 +152,51 @@ export function WebcamOverlay({
       cancelled = true;
       if (stream) stream.getTracks().forEach((t) => t.stop());
     };
-  }, [enabled, visible, targetWidth, targetHeight]);
+  }, [enabled, visible, pageVisible, targetWidth, targetHeight]);
 
   useEffect(() => {
-    if (!canStream) return;
-
-    let raf = 0;
-    let lastSent = 0;
-    let sending = false;
-
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
-
-      const now = performance.now();
-      const minInterval = 1000 / Math.max(0.25, effectiveMaxFps);
-      if (now - lastSent < minInterval) return;
-      if (sending) return;
-
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-      if (!video || !canvas || !ready) return;
-      if (video.videoWidth <= 0 || video.videoHeight <= 0) return;
-
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      const sourceRatio = video.videoWidth / Math.max(1, video.videoHeight);
-      const policyRatio = targetWidth / Math.max(1, targetHeight);
-      let w = targetWidth;
-      let h = targetHeight;
-      if (Math.abs(sourceRatio - policyRatio) > 0.05) {
-        h = Math.round(w / sourceRatio);
-        if (h > targetHeight) {
-          h = targetHeight;
-          w = Math.round(h * sourceRatio);
-        }
+    if (!canStream || !ready) return;
+    let disposed = false;
+    let timer: number | undefined;
+    let controller: AbortController | undefined;
+    async function capture() {
+      if (disposed || document.hidden || !localBody()) return;
+      const video = videoRef.current, canvas = canvasRef.current;
+      if (!video || !canvas || video.readyState < 2 || !video.videoWidth || !video.videoHeight) {
+        timer = window.setTimeout(capture, 500); return;
       }
-
-      canvas.width = w;
-      canvas.height = h;
-      ctx.drawImage(video, 0, 0, w, h);
-
-      const dataUrl = canvas.toDataURL("image/jpeg", jpegQuality);
-      lastSent = now;
-      sending = true;
-
-      void apiFetch("/api/vision/frame/submit", {
-        method: "POST",
-        body: JSON.stringify({
-          imageBase64: dataUrl,
-          data_url: dataUrl,
-          source: "webcam_overlay",
-          analyze: false,
-          question: "VR HUD observation pass",
-          width: w,
-          height: h,
-          mime: "image/jpeg",
-          backendPolicy: {
-            max_fps: effectiveMaxFps,
-            max_width: targetWidth,
-            max_height: targetHeight,
-          },
-          ts: Date.now(),
-        }),
-      })
-        .catch(() => {
-          // Vision endpoint is optional; never break the UI.
-        })
-        .finally(() => {
-          sending = false;
+      controller = new AbortController();
+      let delay = Math.max(1000, 1000 / effectiveMaxFps);
+      try {
+        const scale = Math.min(1, targetWidth / video.videoWidth, targetHeight / video.videoHeight);
+        canvas.width = Math.max(1, Math.floor(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.floor(video.videoHeight * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Camera capture unavailable");
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const data = canvas.toDataURL("image/jpeg", jpegQuality);
+        const result = await apiFetch<{ok?: boolean; frame?: {cached?: boolean; frame_id?: string}; attention?: {status?: string; mimic?: {status?: string; posture?: string; hands?: number; hand_status?: string}}; hud_packet?: {active_targets?: Array<{label?: string}>; vision?: {errors?: unknown[]}}}>("/api/vision/frame/submit", {
+          method: "POST", signal: controller.signal, timeoutMs: 20000, redirect: "error", cache: "no-store",
+          body: JSON.stringify({imageBase64: data, source: "webcam_overlay", cache_only: true, analyze: false, avatar_attention: attentionEnabled || mimicEnabled, avatar_mimic: mimicEnabled, learning_allowed: false, question: "Observe objects in this frame."}),
         });
-    };
+        if (!disposed) {
+          if (result.ok !== true || result.frame?.cached !== true) throw new Error("Backend did not confirm frame acceptance");
+          const labels = (result.hud_packet?.active_targets || []).map(t => String(t.label || "")).filter(Boolean).slice(0, 4);
+          setIngest("CORE frame accepted " + new Date().toLocaleTimeString() + (attentionEnabled ? " · attention: " + (result.attention?.status || "waiting") : labels.length ? " · " + labels.join(", ") : " · analysis on visual request") + (mimicEnabled ? " · pose: " + (result.attention?.mimic?.status || "waiting") + " / " + (result.attention?.mimic?.posture || "-") + " · hands: " + (result.attention?.mimic?.hand_status === "observed" ? result.attention.mimic.hands : "unavailable") : ""));
+        }
+      } catch(e) {
+        delay = Math.max(delay, 3000);
+        if (!disposed) setIngest("Vision ingest: " + (e instanceof Error ? e.message.slice(0, 120) : "request failed"));
+      } finally {
+        if (!disposed) timer = window.setTimeout(capture, delay);
+      }
+    }
+    setIngest("Sending local camera frames…");
+    void capture();
+    return () => { disposed = true; controller?.abort(); if (timer !== undefined) window.clearTimeout(timer); };
+  }, [canStream, effectiveMaxFps, ready, targetWidth, targetHeight, jpegQuality, attentionEnabled, mimicEnabled]);
 
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, [canStream, effectiveMaxFps, ready, targetWidth, targetHeight, jpegQuality]);
+  useEffect(() => { if (!enabled || !visible || !pageVisible) { setAttentionEnabled(false); setMimicEnabled(false); } }, [enabled, visible, pageVisible]);
 
   if (!enabled) return null;
 
@@ -224,16 +214,18 @@ export function WebcamOverlay({
               </div>
             ) : (
               <>
-                <video ref={videoRef} className="block h-full w-full object-cover" playsInline muted />
+                <video ref={videoRef} className="block h-full w-full object-contain" playsInline muted />
                 <canvas ref={canvasRef} className="hidden" />
                 {!ready && (
                   <div className="absolute inset-0 flex items-center justify-center text-xs text-muted-foreground">
                     Starting camera…
                   </div>
                 )}
-                {ready && !backendAcceptsFrames && (
+                {ready && (
                   <div className="absolute bottom-2 left-2 rounded bg-background/70 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur">
-                    Backend frame ingest off
+                    {canStream ? ingest : "Preview only — local backend ingest not authorized"}
+                    {canStream && <label className="ml-2 inline-flex items-center gap-1"><input type="checkbox" checked={attentionEnabled} onChange={e => setAttentionEnabled(e.target.checked)} /> Follow face (local)</label>}
+                    {canStream && <label className="ml-2 inline-flex items-center gap-1"><input type="checkbox" checked={mimicEnabled} onChange={e => setMimicEnabled(e.target.checked)} /> Respond to observed poses (local)</label>}
                   </div>
                 )}
               </>
@@ -292,9 +284,9 @@ export function WebcamOverlay({
                     Starting camera…
                   </div>
                 )}
-                {ready && !backendAcceptsFrames && (
+                {ready && (
                   <div className="absolute bottom-1 left-1 rounded bg-background/70 px-1.5 py-0.5 text-[9px] text-muted-foreground backdrop-blur">
-                    ingest off
+                    {canStream ? ingest : "Preview only"}
                   </div>
                 )}
               </>

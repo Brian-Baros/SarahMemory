@@ -81,7 +81,6 @@ export function VideoStudioModule() {
       });
 
       clearInterval(progressInterval);
-      setProgress(100);
 
       if ((response as any)?.ok === false || (response as any)?.fallback) {
         throw new Error((response as any)?.error || 'video_backend_unavailable');
@@ -93,6 +92,7 @@ export function VideoStudioModule() {
       if (!resultUrl) {
         throw new Error('video_generation_returned_no_artifact');
       }
+      setProgress(100);
 
       const itemId = addItem('video', {
         type: 'video',

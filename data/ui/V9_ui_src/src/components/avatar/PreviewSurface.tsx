@@ -193,7 +193,8 @@ function CallPreview({ callId, onEndCall }: { callId?: string; onEndCall: () => 
   );
 }
 
-export function PreviewSurface() {
+export function PreviewSurface({ acceptWorldLaunch = false }: { acceptWorldLaunch?: boolean } = {}) {
+  const [worldVisible, setWorldVisible] = useState(false);
   const { current, restorePrevious, endCall } = usePreviewStore();
   const addMessage = useSarahStore((s) => s.addMessage);
 
@@ -213,10 +214,10 @@ export function PreviewSurface() {
   return (
     <div className="relative h-full min-h-0 w-full overflow-hidden">
       {/* Base layer: Always render AvatarPanel as the foundation */}
-      <AvatarPanel />
+      <AvatarPanel acceptWorldLaunch={acceptWorldLaunch} onWorldViewChange={setWorldVisible} />
 
       {/* Overlay layers based on preview type */}
-      {current.type === 'image' && (
+      {!worldVisible && current.type === 'image' && (
         <ImagePreview
           url={current.mediaUrl}
           base64={current.mediaBase64}
@@ -224,7 +225,7 @@ export function PreviewSurface() {
         />
       )}
 
-      {current.type === 'audio' && (
+      {!worldVisible && current.type === 'audio' && (
         <AudioPreview
           url={current.mediaUrl}
           base64={current.mediaBase64}
@@ -232,14 +233,14 @@ export function PreviewSurface() {
         />
       )}
 
-      {current.type === 'video' && (
+      {!worldVisible && current.type === 'video' && (
         <VideoPreview
           url={current.mediaUrl}
           onClose={handleCloseMedia}
         />
       )}
 
-      {current.type === 'call' && (
+      {!worldVisible && current.type === 'call' && (
         <CallPreview
           callId={current.callId}
           onEndCall={handleEndCall}

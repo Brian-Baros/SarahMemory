@@ -1,13 +1,19 @@
+import { getThemeLearningSummary, getCivilizationVisualSnapshot, CIVILIZATION_ROLES, CITIZEN_COURSES, verifiedSimulationCount, getThemePracticeWords, type ThemeSceneId } from '@/lib/themeScenes';
 // AvatarPanel.tsx
 import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { Camera, ExternalLink, Maximize2, Monitor, RefreshCw, UserRound } from "lucide-react";
+import { Camera, ExternalLink, Maximize2, Monitor, UserRound, Settings2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
 import { useSarahStore } from "@/stores/useSarahStore";
+import { usePreviewStore } from "@/stores/usePreviewStore";
+import { probeWorldClient, type WorldClientGraphics } from "@/lib/worldResolution";
 import { api } from "@/lib/api";
+import { apiFetch, getApiBase } from "@/lib/config";
+import { useGLTF } from "@react-three/drei";
+import { inspectLocalAvatarGlb, trainMotorTracking, motorTrackingLoss, inferStyleContext, type SelfInspection, type AvatarSelfStudio, type StyleContext, WARDROBE_PROFILES, contextualWardrobe, customWardrobeColor, readAvatarAppearancePreference, writeAvatarAppearancePreference, avatarAppearanceNeedsHigh, AVATAR_APPEARANCE_KEY, type AvatarAppearance, restoreCloset, retainCloset, type WardrobeProfile, type TextileDesign } from "@/lib/avatarEmbodiment";
 
 import { AvatarBackground } from "./AvatarBackground";
 import { WebcamOverlay } from "./WebcamOverlay";
@@ -24,7 +30,6 @@ type LocalAvatarState = {
   spec?: AvatarSpec;
 };
 
-type MirrorKind = "mjpeg" | "video" | "image" | "unknown";
 
 const DEFAULT_3D_SPEC: AvatarSpec = {
   renderMode: "gold_standard_avatar",
@@ -71,127 +76,63 @@ function joinUrl(base: string, path: string): string {
   return `${b}${p}`;
 }
 
-async function probeUrl(url: string): Promise<{ ok: boolean; contentType?: string }> {
-  const controller = new AbortController();
-  const t = setTimeout(() => controller.abort(), 2000);
-  try {
-    const res = await fetch(url, { method: "GET", signal: controller.signal, cache: "no-store" });
-    const ct = res.headers.get("content-type") || undefined;
-    return { ok: res.ok, contentType: ct };
-  } catch {
-    return { ok: false };
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-function classifyContentType(ct?: string): MirrorKind {
-  const c = (ct || "").toLowerCase();
-  if (!c) return "unknown";
-  if (c.includes("multipart/x-mixed-replace")) return "mjpeg";
-  if (c.includes("video/")) return "video";
-  if (c.includes("image/")) return "image";
-  return "unknown";
-}
-
-function DesktopMirrorView({ apiBase, enabled }: { apiBase: string; enabled: boolean }) {
-  const [mirrorUrl, setMirrorUrl] = useState<string | null>(null);
-  const [mirrorKind, setMirrorKind] = useState<MirrorKind>("unknown");
-  const [error, setError] = useState<string | null>(null);
-  const [probing, setProbing] = useState(false);
-  const lastChosenRef = useRef<string | null>(null);
-
-  const candidates = useMemo(() => {
-    const paths = [
-      "/api/desktop/mjpeg",
-      "/api/desktop/stream",
-      "/api/desktop_mirror",
-      "/api/desktop_mirror/stream",
-      "/api/screen/stream",
-    ];
-
-    const base = apiBase || window.location.origin;
-    return paths.map((p) => joinUrl(base, p));
-  }, [apiBase]);
-
-  const detect = async () => {
-    if (!enabled) return;
-
-    setProbing(true);
-    setError(null);
-
-    const ordered = lastChosenRef.current
-      ? [lastChosenRef.current, ...candidates.filter((c) => c !== lastChosenRef.current)]
-      : candidates;
-
-    for (const url of ordered) {
-      const testUrl = `${url}${url.includes("?") ? "&" : "?"}t=${Date.now()}`;
-      const res = await probeUrl(testUrl);
-      if (!res.ok) continue;
-
-      const kind = classifyContentType(res.contentType);
-      if (kind === "mjpeg" || kind === "video" || kind === "image" || kind === "unknown") {
-        lastChosenRef.current = url;
-        setMirrorUrl(testUrl);
-        setMirrorKind(kind);
-        setProbing(false);
-        return;
-      }
-    }
-
-    setMirrorUrl(null);
-    setMirrorKind("unknown");
-    setProbing(false);
-    setError("No desktop mirror stream endpoint responded yet.");
+// R18 display-only mirror. The browser's native source picker authorizes only
+// this local preview. No frames are sent to the backend, Vision, or an agent.
+function DesktopMirrorView({ enabled }: { enabled: boolean }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const generation = useRef(0);
+  const [active, setActive] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const local = ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname);
+  const available = local && window.isSecureContext && typeof navigator.mediaDevices?.getDisplayMedia === "function";
+  const release = () => {
+    generation.current++;
+    const old = streamRef.current;
+    streamRef.current = null;
+    old?.getTracks().forEach(track => track.stop());
+    if (videoRef.current) videoRef.current.srcObject = null;
   };
-
+  const stop = () => { release(); setActive(false); setPending(false); };
   useEffect(() => {
-    detect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, apiBase]);
-
+    if (!enabled) { stop(); setError(""); }
+    const pageExit = () => stop();
+    const visibility = () => { if (document.hidden && streamRef.current) stop(); };
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", pageExit);
+    return () => { window.removeEventListener("pagehide", pageExit); document.removeEventListener("visibilitychange", visibility); release(); };
+  }, [enabled]);
+  const start = async () => {
+    if (!enabled || !available || pending || streamRef.current) return;
+    const request = ++generation.current;
+    setError(""); setPending(true);
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({video: {frameRate: {ideal: 8, max: 15}, width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
+      if (request !== generation.current || !videoRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
+      streamRef.current = stream;
+      stream.getVideoTracks().forEach(track => track.addEventListener("ended", () => {
+        if (streamRef.current === stream) stop();
+      }, {once: true}));
+      videoRef.current.srcObject = stream;
+      await videoRef.current.play();
+      if (request === generation.current) setActive(true);
+    } catch (err) {
+      if (request === generation.current) { stop(); setError(err instanceof Error ? err.message : "Screen sharing was not started."); }
+    } finally { if (request === generation.current) setPending(false); }
+  };
   if (!enabled) return null;
-
-  return (
-    <div className="absolute inset-0 z-10 flex items-center justify-center bg-background">
-      {mirrorUrl ? (
-        <>
-          {mirrorKind === "video" ? (
-            <video className="h-full w-full object-cover" src={mirrorUrl} autoPlay playsInline muted controls={false} />
-          ) : (
-            <img className="h-full w-full object-cover" src={mirrorUrl} alt="Desktop Mirror" draggable={false} />
-          )}
-
-          <div className="absolute left-3 top-3 flex items-center gap-2">
-            <div className="rounded-md border border-cyan-500/30 bg-slate-950/95 px-2 py-1 text-xs text-cyan-100 shadow-lg backdrop-blur">
-              Desktop Mirror {mirrorKind !== "unknown" ? `(${mirrorKind})` : ""}
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8 border border-cyan-500/20 bg-slate-950/95 text-cyan-100 backdrop-blur hover:bg-slate-900"
-              onClick={detect}
-              disabled={probing}
-              title="Retry mirror detection"
-            >
-              <RefreshCw className={cn("h-4 w-4", probing && "animate-spin")} />
-            </Button>
-          </div>
-        </>
-      ) : (
-        <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-slate-950/70 text-muted-foreground">
-          <Monitor className="h-8 w-8 text-cyan-400/70" />
-          <div className="text-sm">Desktop Mirror not available</div>
-          {error && <div className="max-w-[80%] text-center text-xs opacity-80">{error}</div>}
-          <Button variant="outline" size="sm" onClick={detect} disabled={probing}>
-            {probing ? "Detecting…" : "Retry"}
-          </Button>
-        </div>
-      )}
+  return <div className="absolute inset-0 z-10 flex items-center justify-center bg-background">
+    <video ref={videoRef} className={cn("h-full w-full object-contain", !active && "invisible")} autoPlay playsInline muted />
+    <div className={cn("absolute flex flex-col items-center gap-2 p-3 text-center", active ? "left-2 top-9 rounded bg-slate-950/90 text-white" : "inset-0 justify-center")}>
+      <div className="text-sm">{active ? "Desktop Mirror — local preview" : "Desktop Mirror"}</div>
+      {!active && <div className="max-w-xs text-xs text-muted-foreground">Choose a screen or window in the browser's sharing dialog. Frames stay in this browser; no AI access or desktop control is granted.</div>}
+      {!available && <div className="text-xs">Requires a supported browser on the local loopback address.</div>}
+      {error && <div role="alert" className="max-w-xs text-xs">{error}</div>}
+      {active || pending ? <Button size="sm" variant="outline" onClick={stop}>{active ? "Stop sharing" : "Cancel preview"}</Button> : <Button size="sm" onClick={() => void start()} disabled={!available}>Share screen</Button>}
     </div>
-  );
+  </div>;
 }
-
 
 function useCompactAvatarViewport(): boolean {
   const [compact, setCompact] = useState(() => {
@@ -218,10 +159,16 @@ function useCompactAvatarViewport(): boolean {
 type AvatarSurfaceBoundaryProps = {
   children: React.ReactNode;
   fallback: React.ReactNode;
+  onFailure?: (error: Error) => void;
+  worldMode?: boolean;
+  onRetry?: () => void;
+  onExitWorld?: () => void;
+  onUse2D?: () => void;
 };
 
 type AvatarSurfaceBoundaryState = {
   hasError: boolean;
+  errorMessage?: string;
 };
 
 class AvatarSurfaceBoundary extends React.Component<AvatarSurfaceBoundaryProps, AvatarSurfaceBoundaryState> {
@@ -230,8 +177,8 @@ class AvatarSurfaceBoundary extends React.Component<AvatarSurfaceBoundaryProps, 
     this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(): AvatarSurfaceBoundaryState {
-    return { hasError: true };
+  static getDerivedStateFromError(error: unknown): AvatarSurfaceBoundaryState {
+    return { hasError: true, errorMessage: (error instanceof Error ? error.message : String(error)).slice(0, 500) };
   }
 
   componentDidCatch(error: Error) {
@@ -239,10 +186,19 @@ class AvatarSurfaceBoundary extends React.Component<AvatarSurfaceBoundaryProps, 
     // The avatar falls back to the 2D surface and the backend remains authoritative.
     // eslint-disable-next-line no-console
     console.warn("[AvatarPanel] Render surface fallback activated:", error);
+    this.props.onFailure?.(error);
   }
 
 
   render() {
+    if (this.state.hasError && this.props.worldMode) return (
+      <div role="alert" className="flex h-full w-full flex-col items-center justify-center gap-3 p-4 text-center text-cyan-100">
+        <strong>SarahMemoryWorld could not initialize.</strong>
+        <p className="max-w-lg break-words text-xs text-slate-300">{this.state.errorMessage || "Unknown rendering error"}</p>
+        <div className="flex flex-wrap justify-center gap-2"><Button size="sm" variant="outline" onClick={this.props.onRetry}>Retry World</Button><Button size="sm" variant="outline" onClick={this.props.onUse2D}>Use 2D World overview</Button><Button size="sm" variant="outline" onClick={this.props.onExitWorld}>Return to Avatar</Button></div>
+        <p className="text-xs text-slate-400">The existing learning checkpoint and avatar assets have not been erased.</p>
+      </div>
+    );
     if (this.state.hasError) return this.props.fallback;
     return this.props.children;
   }
@@ -267,7 +223,7 @@ function Avatar2DImageSurface({
   return (
     <div
       className={cn(
-        "relative flex h-full w-full items-center justify-center overflow-hidden bg-slate-950",
+        "relative flex h-full w-full items-center justify-center overflow-hidden bg-transparent",
         speaking && "sarah-avatar-speaking",
         listening && !speaking && "sarah-avatar-listening",
         expressionText.includes("happy") && "sarah-avatar-happy",
@@ -301,6 +257,7 @@ function Avatar2DImageSurface({
 type MorphImageEntry = { url: string; image: HTMLImageElement; loadedAt: number };
 
 type Avatar2DMorphSurfaceProps = {
+  worldRef?: React.RefObject<HTMLCanvasElement>;
   src: string;
   speaking: boolean;
   listening: boolean;
@@ -309,7 +266,7 @@ type Avatar2DMorphSurfaceProps = {
   onError: () => void;
 };
 
-function Avatar2DMorphSurface({ src, speaking, listening, expression, onLoad, onError }: Avatar2DMorphSurfaceProps) {
+function Avatar2DMorphSurface({ src, speaking, listening, expression, onLoad, onError, worldRef }: Avatar2DMorphSurfaceProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const workCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -488,6 +445,10 @@ function Avatar2DMorphSurface({ src, speaking, listening, expression, onLoad, on
       workCtx.globalAlpha = 1;
       workCtx.fillStyle = "#020617";
       workCtx.fillRect(0, 0, w, h);
+      // Composite the same already-rendered ecosystem under the 2D sprite. The
+      // opaque backing and existing temporal stabilizer are preserved.
+      const world=worldRef?.current;
+      if(world&&world.width>0&&world.height>0)workCtx.drawImage(world,0,0,w,h);
 
       const transition = transitionRef.current;
       const t = clamp((now - transition.started) / Math.max(1, transition.duration));
@@ -535,7 +496,7 @@ function Avatar2DMorphSurface({ src, speaking, listening, expression, onLoad, on
       rafRef.current = null;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [speaking, listening, expression, canvasFailed]);
+  }, [speaking, listening, expression, canvasFailed, worldRef]);
 
   if (canvasFailed) {
     return (
@@ -572,8 +533,221 @@ function ScreenHeader({ icon, title, right }: { icon: React.ReactNode; title: st
   );
 }
 
-export function AvatarPanel() {
+type SessionAvatarAsset={url:string;name:string;detail:string};
+function useSessionAvatarAsset(kind:"glb"|"atlas"){
+  const [asset,setAsset]=useState<SessionAvatarAsset|null>(null),[error,setError]=useState("");
+  const revision=useRef(0);
+  useEffect(()=>()=>{revision.current++;},[]);
+  useEffect(()=>()=>{if(asset){if(kind==="glb")useGLTF.clear(asset.url);URL.revokeObjectURL(asset.url);}},[asset,kind]);
+  const clear=()=>{revision.current++;setAsset(null);setError("");};
+  async function choose(file:File|undefined){
+    if(!file)return;const token=++revision.current;setError("Inspecting local asset…");
+    try{
+      let detail="";
+      if(kind==="glb"){
+        if(!/\.glb$/i.test(file.name)||file.size>64*1024*1024)throw Error("Select a self-contained GLB up to 64 MiB.");
+        const info=inspectLocalAvatarGlb(await file.arrayBuffer());detail=`${info.vertices.toLocaleString()} vertices · ${info.clips} clips · ${info.skins} skins`;
+      }else{
+        // PNG only for this bounded atlas import. Inspect header before image decode.
+        if(file.type!=="image/png"||file.size<24||file.size>8*1024*1024)throw Error("Select a compatible PNG atlas up to 8 MiB.");
+        const bytes=new DataView(await file.slice(0,24).arrayBuffer());
+        if(bytes.getUint32(0)!==0x89504e47||bytes.getUint32(4)!==0x0d0a1a0a||bytes.getUint32(12)!==0x49484452||!bytes.getUint32(16)||!bytes.getUint32(20)||bytes.getUint32(16)>4096||bytes.getUint32(20)>4096)throw Error("Invalid PNG or dimensions exceed 4096px.");
+        const bitmap=await createImageBitmap(file);try{detail=`${bitmap.width} × ${bitmap.height}`;}finally{bitmap.close();}
+      }
+      if(token!==revision.current)return;
+      const url=URL.createObjectURL(new Blob([file],{type:kind==="glb"?"model/gltf-binary":"image/png"}));
+      setAsset({url,name:file.name.slice(0,120),detail});setError("");
+    }catch(e){if(token===revision.current)setError(e instanceof Error?e.message:"Asset inspection failed.");}
+  }
+  return {asset,error,choose,clear};
+}
+
+function isLocalAvatarService(){try{const u=new URL(getApiBase(),window.location.href);return u.origin===window.location.origin&&["127.0.0.1","localhost","[::1]"].includes(u.hostname)&&u.pathname==="/"&&!u.username&&!u.password;}catch{return false;}}
+
+export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {acceptWorldLaunch?:boolean;onWorldViewChange?:(visible:boolean)=>void} = {}) {
+  const worldRef=useRef<HTMLCanvasElement>(null);
+  const [optionsOpen,setOptionsOpen]=useState(false);
+  const [selfStyleEnabled,setSelfStyleEnabled]=useState(true);
+  const [selfReview,setSelfReview]=useState(0);
+  const [stylePreference,setStylePreference]=useState(0);
+  const [styleOverride,setStyleOverride]=useState<StyleContext|"auto">("auto");
+  const [wardrobeProfile,setWardrobeProfile]=useState<WardrobeProfile|"auto">("auto");
+  const [closet,setCloset]=useState<TextileDesign[]>(()=>{try{return localStorage.getItem("sarah.avatar.closet.enabled")==="1"?restoreCloset(localStorage.getItem("sarah.avatar.closet.v1")):[];}catch{return [];}});
+  const [persistCloset,setPersistCloset]=useState(()=>{try{return localStorage.getItem("sarah.avatar.closet.enabled")==="1";}catch{return false;}});
+  const [savedRecipe,setSavedRecipe]=useState<TextileDesign|undefined>();
+  const [appearance,setAppearance]=useState<AvatarAppearance>(()=>readAvatarAppearancePreference());
+  const [hairColor,setHairColor]=useState(appearance.hair??'#632740'),[skinColor,setSkinColor]=useState(appearance.skin??'#d9aa90');
+  const appearanceRef=useRef(appearance);
+  const [appearanceStatus,setAppearanceStatus]=useState('Saved appearance is restored when a compatible 3D body loads.');
+  const applyAppearance=(next:AvatarAppearance)=>{const saved=writeAvatarAppearancePreference(next);appearanceRef.current=saved.value;setAppearance(saved.value);if(!saved.value.hair&&!saved.value.skin){setHairColor('#632740');setSkinColor('#d9aa90');}setAppearanceStatus(saved.persisted?'Appearance saved on this browser.':'Local storage unavailable; appearance retained for this session only.');setSelfReview(n=>n+1);window.dispatchEvent(new Event('sarah-avatar-appearance'));};
+  useEffect(()=>{const sync=()=>{const saved=readAvatarAppearancePreference();if(JSON.stringify(appearanceRef.current)===JSON.stringify(saved))return;appearanceRef.current=saved;setAppearance(saved);setHairColor(saved.hair??'#632740');setSkinColor(saved.skin??'#d9aa90');};const onStorage=(event:StorageEvent)=>{if(event.key===AVATAR_APPEARANCE_KEY||event.key===null)sync();};window.addEventListener('storage',onStorage);window.addEventListener('sarah-avatar-appearance',sync);return()=>{window.removeEventListener('storage',onStorage);window.removeEventListener('sarah-avatar-appearance',sync);};},[]);
+  const [garmentColor,setGarmentColor]=useState("#315d88"),[trimColor,setTrimColor]=useState("#70ddff");
+  const [closetStatus,setClosetStatus]=useState("");
+  const [selfInspection,setSelfInspection]=useState<SelfInspection>({status:"Waiting for R32 installed body."});
+  useEffect(()=>{if(selfInspection.recipe)setCloset(old=>retainCloset(old,selfInspection.recipe!));},[selfInspection.recipe]);
+  useEffect(()=>{try{if(persistCloset){localStorage.setItem("sarah.avatar.closet.v1",JSON.stringify({version:1,recipes:closet}));localStorage.setItem("sarah.avatar.closet.enabled","1");setClosetStatus("Closet saved on this browser.");}else{localStorage.removeItem("sarah.avatar.closet.v1");localStorage.removeItem("sarah.avatar.closet.enabled");setClosetStatus("Session-only closet.");}}catch{setClosetStatus("Local storage unavailable; session-only closet.");}},[closet,persistCloset]);
+  const [exercise,setExercise]=useState("");
+  const [exerciseRequest,setExerciseRequest]=useState(0);
+  const [cameraFocus,setCameraFocus]=useState(false);
+  const viewportRef=useRef<HTMLElement>(null),viewportDialog=useRef<HTMLDialogElement>(null);
+  const [viewportPopped,setViewportPopped]=useState(false),[viewportFullscreen,setViewportFullscreen]=useState(false);
+  useEffect(()=>{const sync=()=>setViewportFullscreen(document.fullscreenElement===viewportRef.current);document.addEventListener("fullscreenchange",sync);return()=>document.removeEventListener("fullscreenchange",sync);},[]);
+  const [autoRetain,setAutoRetain]=useState(true);
+  const [autoStatus,setAutoStatus]=useState("Avatar self-evaluation ready.");
+  const autoAttempted=useRef(new Set<string>());
+  const autoRunning=useRef(false);
+  const modelQuality=useSarahStore(s=>s.settings.avatarModelQuality??"auto");
+  const backgroundMode=useSarahStore(s=>s.settings.avatarBackgroundMode??"light");
+  const updateSettings=useSarahStore(s=>s.updateSettings);
+  const [autoHighFailed,setAutoHighFailed]=useState(false);
+  const [customImage,setCustomImage]=useState<File|null>(null);
+  const [avatarImageError,setAvatarImageError]=useState("");
+  const bodyAsset=useSessionAvatarAsset("glb"),guestAsset=useSessionAvatarAsset("glb"),atlasAsset=useSessionAvatarAsset("atlas");
+  const [settlementWorld,setSettlementWorld]=useState(false);
+  const [worldRetry,setWorldRetry]=useState(0);
+  const [clientGraphics,setClientGraphics]=useState<WorldClientGraphics|null>(null);
+  const [world2D,setWorld2D]=useState(false);
+  const launchPending=usePreviewStore(s=>s.worldLaunchPending),consumeWorldLaunch=usePreviewStore(s=>s.consumeWorldLaunch);
+  const enterWorld=()=>{setCameraFocus(false);setOptionsOpen(false);setWorld2D(false);setSettlementWorld(true);};
+  const exitWorld=()=>{setSettlementWorld(false);setWorld2D(false);clearQuarantine();};
+  useEffect(()=>{if(acceptWorldLaunch&&launchPending&&consumeWorldLaunch())enterWorld();},[acceptWorldLaunch,launchPending,consumeWorldLaunch]);
+  useEffect(()=>{onWorldViewChange?.(settlementWorld);},[settlementWorld,onWorldViewChange]);
+  const retryClient=()=>{setClientGraphics(null);setWorld2D(false);setWorldRetry(v=>v+1);};
+  const graphicsLost=React.useCallback(()=>{setClientGraphics(prev=>prev?{...prev,webgl2:false,reason:'Active browser graphics context lost; retry when ready'}:prev);},[]);
+  const [agentRows,setAgentRows]=useState<{id:string;status:string}[]>([]),[agentId,setAgentId]=useState("");
+  const [quarantineProxyCount,setQuarantineProxyCount]=useState(0),[quarantineStatus,setQuarantineStatus]=useState("No quarantine record inspection requested."),[quarantineBusy,setQuarantineBusy]=useState(false);
+  const quarantineEpoch=useRef(0);
+  useEffect(()=>()=>{quarantineEpoch.current++;},[]);
+  const [agentStatus,setAgentStatus]=useState("No agent status requested.");
+  const [motorCandidate,setMotorCandidate]=useState<ReturnType<typeof trainMotorTracking>|null>(null);
+  const [motorBusy,setMotorBusy]=useState(false),[motorStatus,setMotorStatus]=useState("No motor benchmark run.");
+  async function inspectAgents(){
+    if(!isLocalAvatarService()){setAgentStatus("Requires same-origin local backend.");return;}
+    try{
+      const result=await apiFetch<{ok?:boolean;execution_authority?:boolean;details?:{outbound?:unknown[]}}>("/api/terminal/agents/scoreboard?section=outbound&limit=8",{redirect:"error",cache:"no-store",timeoutMs:5000});
+      if(result.ok!==true||result.execution_authority!==false||!Array.isArray(result.details?.outbound))throw Error("Agent scoreboard unavailable.");
+      const rows=result.details.outbound.slice(0,8).flatMap((x:any)=>typeof x?.agent_id==="string"&&x.agent_id.length<=128&&typeof x.status==="string"&&["active","issued","departed"].includes(x.status.toLowerCase())?[{id:x.agent_id,status:x.status}]:[]);
+      setAgentRows(rows.filter((r,i)=>rows.findIndex(t=>t.id===r.id)===i));setAgentId("");setAgentStatus(rows.length?"Observed passport records; presentation association only.":"No active passport records returned.");
+    }catch(e){setAgentRows([]);setAgentId("");setAgentStatus(e instanceof Error?e.message:"Agent status unavailable.");}
+  }
+  async function inspectQuarantine(){
+    if(quarantineBusy||!isLocalAvatarService()){setQuarantineStatus("Requires same-origin local backend.");return;}
+    const epoch=++quarantineEpoch.current;setQuarantineBusy(true);setQuarantineProxyCount(0);
+    try{
+      const result=await apiFetch<{ok?:boolean;schema?:string;section?:string;execution_authority?:boolean;tables_available?:Record<string,boolean>;details?:{quarantined?:unknown[]}}>("/api/terminal/agents/scoreboard?section=quarantined&limit=8",{redirect:"error",cache:"no-store",timeoutMs:5000});
+      if(epoch!==quarantineEpoch.current)return;
+      if(result.ok!==true||result.schema!=="SARAHMEMORY_AGENT_SCOREBOARD_V1"||result.section!=="quarantined"||result.execution_authority!==false||result.tables_available?.terminal_agent_artifacts!==true||!Array.isArray(result.details?.quarantined))throw Error("Quarantine records unavailable.");
+      // Deduplicate only bounded observed identifiers. Never retain or execute their payloads.
+      const ids=new Set(result.details.quarantined.slice(0,8).flatMap((row:unknown)=>{if(!row||typeof row!=="object")return [];const r=row as Record<string,unknown>;return typeof r.agent_id==="string"&&r.agent_id.trim().length>0&&r.agent_id.length<=128&&typeof r.quarantine_status==="string"&&["quarantined","quarantine"].includes(r.quarantine_status.toLowerCase())?[r.agent_id]:[];}));
+      setQuarantineProxyCount(ids.size);setQuarantineStatus(`${ids.size} distinct agent identifiers in sampled quarantine artifact records. Synthetic workers only; not live agents.`);
+    }catch(e){if(epoch===quarantineEpoch.current){setQuarantineProxyCount(0);setQuarantineStatus(e instanceof Error?e.message:"Quarantine records unavailable.");}}finally{if(epoch===quarantineEpoch.current)setQuarantineBusy(false);}
+  }
+  function clearQuarantine(){quarantineEpoch.current++;setQuarantineProxyCount(0);setQuarantineBusy(false);setQuarantineStatus("Quarantine presentation cleared.");}
+  function practiceMotor(){const c=trainMotorTracking();setMotorCandidate(c);setMotorStatus(`Trained on 20 gains. Selected ${c.weights.gain/20}; training squared error ${c.summary.best}. Ready for automatic avatar review.`);}
+  async function retainMotor(){
+    if(!motorCandidate||motorBusy||!isLocalAvatarService())return;
+    
+    setMotorBusy(true);try{
+      const r=await apiFetch<{ok:boolean;reason?:string;benchmark?:{candidate:number;baseline:number;fixtures:number}}>("/api/self/simulation-learning",{method:"POST",body:JSON.stringify(motorCandidate),headers:{"X-Sarah-Simulation-Consent":"retain-v1"},cache:"no-store",redirect:"error",timeoutMs:60000});
+      setMotorStatus((r.ok?"Verified and retained":"Not retained: "+(r.reason||"denied"))+(r.benchmark?` · holdout squared error ${r.benchmark.candidate} vs ${r.benchmark.baseline}`:""));
+    }catch(e){setMotorStatus(e instanceof Error?e.message:"Retention unavailable.");}finally{setMotorBusy(false);}
+  }
+  async function loadMotor(){
+    if(motorBusy||!isLocalAvatarService())return;setMotorBusy(true);try{
+      const r=await apiFetch<{ok:boolean;records?:{weights:{gain:number};scope:string;execution_authority:boolean}[]}>("/api/self/simulation-learning?domain=motor",{redirect:"error",cache:"no-store",timeoutMs:10000});
+      const record=r.records?.[0];const gain=record?.weights?.gain;
+      if(r.ok!==true||record?.scope!=="synthetic_visual_tracking_only"||record.execution_authority!==false||typeof gain!=="number"||!Number.isInteger(gain)||gain<1||gain>20)throw Error("No verified tracking gain available.");
+      // Reapply only in a fresh synthetic sequence, never to a real camera or body.
+      setMotorStatus(`Retrieved gain ${gain/20}; new synthetic sequence error ${motorTrackingLoss(gain,20261)} vs reference ${motorTrackingLoss(4,20261)}. No motor promotion.`);
+    }catch(e){setMotorStatus(e instanceof Error?e.message:"Verified tracking unavailable.");}finally{setMotorBusy(false);}
+  }
+
+  // Probe the viewing browser before mounting the 3D renderer; never use host GPU as admission.
+  const autoQuality=clientGraphics?.modelQuality??"low";
+  const [themeLearningStatus, setThemeLearningStatus] = useState(getThemeLearningSummary);
+  const [citizenRoster,setCitizenRoster]=useState(getCivilizationVisualSnapshot);
+  useEffect(()=>{if(!optionsOpen)return;const refresh=()=>setCitizenRoster(getCivilizationVisualSnapshot());refresh();const timer=window.setInterval(refresh,2000);return()=>window.clearInterval(timer);},[optionsOpen]);
+  useEffect(() => { const timer = window.setInterval(() => setThemeLearningStatus(getThemeLearningSummary()), 2000); return () => window.clearInterval(timer); }, []);
+
+  const rememberLanguage=useSarahStore(s=>s.settings.themeSceneRememberLearning===true);
+  const [practiceMessage,setPracticeMessage]=useState('');
+  const [practiceSpeaking,setPracticeSpeaking]=useState(false);
+  const [verifiedWords,setVerifiedWords]=useState<{word:string;definition:string}[]>([]);
+  const [wordBusy,setWordBusy]=useState(false);
+  async function syncVocabulary(retain:boolean){
+    if(wordBusy||!isLocalAvatarService())return;
+    setWordBusy(true);try{
+      if(retain){
+        const words=getThemePracticeWords(rememberLanguage?window.localStorage:undefined).map(x=>x.word).sort();
+        if(!words.length){setPracticeMessage("No practiced words available.");return;}
+        
+        const r=await apiFetch<{ok:boolean;reason?:string}>("/api/self/simulation-learning",{method:"POST",body:JSON.stringify({summary:{game:"VOCABULARY PRACTICE",rounds:words.length,clears:words.length,best:words.length,level:1},weights:{words},consent:true}),headers:{"X-Sarah-Simulation-Consent":"retain-v1"},cache:"no-store",redirect:"error",timeoutMs:60000});
+        if(r.ok!==true)throw Error(r.reason||"Retention denied.");
+      }
+      const r=await apiFetch<{ok:boolean;scope:string;execution_authority:boolean;entries:{word:string;definition:string}[]}>("/api/self/simulation-learning?domain=vocabulary",{cache:"no-store",redirect:"error",timeoutMs:10000});
+      if(r.ok!==true||r.scope!=="curriculum_vocabulary_only"||r.execution_authority!==false||!Array.isArray(r.entries)||r.entries.length>42||r.entries.some(e=>typeof e.word!=="string"||!/^[A-Z]{1,16}$/.test(e.word)||typeof e.definition!=="string"||e.definition.length>160))throw Error("Verified vocabulary unavailable.");
+      setVerifiedWords(r.entries);setPracticeMessage(`AdvCU vocabulary loaded: ${r.entries.length} words for rehearsal.`);
+    }catch(e){setPracticeMessage(e instanceof Error?e.message:"Vocabulary unavailable.");}finally{setWordBusy(false);}
+  }
+  const practiceUtterance=useRef<SpeechSynthesisUtterance|null>(null);
+  const practiceIndex=useRef(0);
+  useEffect(()=>()=>{const u=practiceUtterance.current;if(u){u.onend=null;u.onerror=null;practiceUtterance.current=null;}},[]);
+  function rehearseWord(){
+    if(avatarSpeaking||avatarListening||practiceUtterance.current||!window.speechSynthesis||window.speechSynthesis.speaking||window.speechSynthesis.pending){setPracticeMessage('Voice busy or unavailable.');return;}
+    let storage:Storage|undefined;try{if(rememberLanguage)storage=window.localStorage;}catch{/* no retained words */}
+    const words=verifiedWords.length?verifiedWords.map(x=>({word:x.word,clue:x.definition})):getThemePracticeWords(storage);if(!words.length){setPracticeMessage('Complete a word puzzle first.');return;}
+    const voice=window.speechSynthesis.getVoices().find(v=>v.localService&&v.lang.toLowerCase().startsWith('en'));if(!voice){setPracticeMessage('No local English voice available.');return;}
+    const word=words[practiceIndex.current++%words.length];const u=new SpeechSynthesisUtterance(`${word.word.toLowerCase()}. ${word.clue.toLowerCase()}.`);u.voice=voice;u.rate=.85;u.lang=voice.lang;practiceUtterance.current=u;setPracticeMessage(`${word.word} — ${word.clue}`);
+    u.onstart=()=>setPracticeSpeaking(true);u.onend=u.onerror=()=>{if(practiceUtterance.current===u){practiceUtterance.current=null;setPracticeSpeaking(false);}};try{window.speechSynthesis.speak(u);}catch{practiceUtterance.current=null;setPracticeSpeaking(false);setPracticeMessage('Local voice unavailable.');}
+  }
   const mediaState = useSarahStore((s) => s.mediaState);
+  const themeLearningEnabled=useSarahStore(s=>s.settings.themeSceneLearning===true);
+  useEffect(()=>{
+    if(!autoRetain)return;
+    let cancelled=false;
+    const controller=new AbortController();
+    const run=async()=>{
+      if(cancelled||document.hidden||autoRunning.current||motorBusy||wordBusy)return;
+      autoRunning.current=true;
+      try{
+        const motor=trainMotorTracking();
+        const gain=motor.weights.gain;
+        const localLoss=motorTrackingLoss(gain,20261),referenceLoss=motorTrackingLoss(4,20261);
+        if(localLoss>=referenceLoss){setAutoStatus("Avatar self-evaluation rejected the synthetic tracking candidate.");return;}
+        setMotorStatus(`Avatar self-evaluation: gain ${gain/20}; synthetic error ${localLoss} vs ${referenceLoss}. No physical motor promotion.`);
+        if(!isLocalAvatarService()){setAutoStatus("Avatar self-evaluation passed; persistent Synapes unavailable outside the local backend.");return;}
+        let storage:Storage|undefined;try{if(rememberLanguage)storage=window.localStorage;}catch{/* RAM only */}
+        const words=themeLearningEnabled?getThemePracticeWords(storage).map(x=>x.word).sort():[];
+        const vocabulary={summary:{game:"VOCABULARY PRACTICE",rounds:words.length,clears:words.length,best:words.length,level:1},weights:{words},consent:true};
+        const candidates=[motor,...(words.length?[vocabulary]:[])];
+        const candidate=candidates.find(c=>!autoAttempted.current.has(JSON.stringify(c.weights)));
+        if(!candidate||cancelled)return;
+        const key=JSON.stringify(candidate.weights);
+        if(autoAttempted.current.size>=64){setAutoStatus("Session candidate budget reached; restart panel to resume.");return;}
+        autoAttempted.current.add(key);
+        setAutoStatus(`Evaluating ${candidate.summary.game} through CORE…`);
+        const r=await apiFetch<{ok:boolean;reason?:string;error?:string;audit_id?:string}>("/api/self/simulation-learning",{method:"POST",body:JSON.stringify(candidate),headers:{"X-Sarah-Simulation-Consent":"retain-v1"},cache:"no-store",redirect:"error",timeoutMs:60000,signal:controller.signal});
+        if(cancelled)return;
+        if(r.ok!==true){setAutoStatus(`Not retained: ${r.reason||r.error||"governance denied"}`);return;}
+        const domain=candidate.summary.game==="MOTOR TRACKING LAB"?"motor":"vocabulary";
+        const readback=await apiFetch<{ok:boolean;scope?:string;execution_authority?:boolean;entries?:{word:string;definition:string}[];records?:{weights:{gain:number};scope:string;execution_authority:boolean}[]}>(`/api/self/simulation-learning?domain=${domain}`,{cache:"no-store",redirect:"error",timeoutMs:10000,signal:controller.signal});
+        if(cancelled)return;
+        if(domain==="motor"){
+          const record=readback.records?.find(x=>x.scope==="synthetic_visual_tracking_only"&&x.execution_authority===false&&x.weights?.gain===motor.weights.gain);
+          if(readback.ok!==true||!record)throw Error("Motor retention returned success; readback not confirmed.");
+          setMotorStatus(`Verified synthetic gain ${record.weights.gain/20}; fresh sequence error ${motorTrackingLoss(record.weights.gain,20261)}. No physical motor promotion.`);
+        }else{
+          const entries=readback.entries;
+          if(readback.ok!==true||readback.scope!=="curriculum_vocabulary_only"||readback.execution_authority!==false||!Array.isArray(entries)||entries.length>42||entries.some(e=>typeof e.word!=="string"||!/^[A-Z]{1,16}$/.test(e.word)||typeof e.definition!=="string"||e.definition.length>160)||!words.every(w=>entries.some(e=>e.word===w)))throw Error("Vocabulary retention returned success; readback not confirmed.");
+          setVerifiedWords(entries);setPracticeMessage(`Verified vocabulary loaded: ${entries.length} words.`);
+        }
+        setAutoStatus(`CORE verified and read back ${domain}${r.audit_id?` · audit ${r.audit_id}`:""}.`);
+      }catch(e){if(!cancelled)setAutoStatus(e instanceof Error?e.message:"Automatic learning unavailable.");}finally{autoRunning.current=false;}
+    };
+    const timer=window.setInterval(()=>void run(),90000);
+    void run();
+    return()=>{cancelled=true;controller.abort();window.clearInterval(timer);};
+  },[autoRetain,themeLearningEnabled,rememberLanguage,motorBusy,wordBusy]);
   const setScreenMode = useSarahStore((s) => s.setScreenMode);
 
   const avatarSpeaking = useSarahStore((s) => s.avatarSpeaking);
@@ -581,6 +755,7 @@ export function AvatarPanel() {
   const bootstrapData = useSarahStore((s) => s.bootstrapData);
 
   type LiveAvatarState = LocalAvatarState & {
+    embodiment?: AvatarSpec["embodiment"];
     current_image?: string;
     avatar_image?: string;
     avatar_image_url?: string;
@@ -591,6 +766,7 @@ export function AvatarPanel() {
     idle_seconds?: number;
     night_mode?: boolean;
     busy?: boolean;
+    thinking?: boolean;
     diagnostics?: boolean;
     manifest?: {
       files?: string[];
@@ -614,6 +790,8 @@ export function AvatarPanel() {
     spec: DEFAULT_3D_SPEC,
   });
 
+  // The full 3D spec owns installed asset selection. Lite polls cannot replace it.
+  const [full3DSpec,setFull3DSpec]=useState<AvatarSpec|null>(null);
   const [webcamVisible, setWebcamVisible] = useState(false);
   const [frameTick, setFrameTick] = useState(0);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
@@ -629,13 +807,17 @@ export function AvatarPanel() {
     [],
   );
 
-  const currentMode = (mediaState.screenMode || avatarState.mode || "avatar_2d") as LocalAvatarState["mode"];
+  const baseMode = (mediaState.screenMode || avatarState.mode || "avatar_2d") as LocalAvatarState["mode"];
+  // World is a local presentation override. Exiting restores the user's prior Avatar mode.
+  const currentMode = settlementWorld ? "avatar_3d" : baseMode;
   const is3DMode = currentMode === "avatar_3d";
   const isDesktopMirror = currentMode === "desktop_mirror";
   const isCallMode = currentMode === "media" && String(avatarState.current_action || "").toLowerCase().includes("call");
   const apiBase = bootstrapData?.env?.api_base || "";
   const isCompactViewport = useCompactAvatarViewport();
-  const render3DInline = is3DMode;
+  const render3DInline = is3DMode && clientGraphics?.webgl2 === true && !world2D;
+  useEffect(()=>{if(is3DMode&&!clientGraphics&&!world2D)setClientGraphics(probeWorldClient());},[is3DMode,clientGraphics,world2D]);
+  useEffect(()=>{if(!is3DMode||bodyAsset.asset||atlasAsset.asset)setSelfInspection({status:"Self-view paused while the primary installed 3D body is not active."});},[is3DMode,bodyAsset.asset,atlasAsset.asset]);
 
   const normalizeAvatarUrl = (url: string): string => {
     if (!url) return sarahAvatarPng;
@@ -650,15 +832,42 @@ export function AvatarPanel() {
   };
 
   const avatar3DSpec = useMemo<AvatarSpec>(() => {
-    const incoming = avatarState.spec && typeof avatarState.spec === "object" ? avatarState.spec : DEFAULT_3D_SPEC;
+    const incoming = {...DEFAULT_3D_SPEC,...(full3DSpec??{}),...(avatarState.spec && typeof avatarState.spec === "object" ? avatarState.spec : {}),qualityVariants:full3DSpec?.qualityVariants??avatarState.spec?.qualityVariants};
     const merged: AvatarSpec = {
       ...DEFAULT_3D_SPEC,
       ...incoming,
       expression: avatarState.expression || incoming.expression || "neutral",
       speaking: avatarState.speaking ?? incoming.speaking ?? false,
       listening: avatarState.listening ?? incoming.listening ?? false,
+      thinking: avatarState.thinking ?? incoming.thinking ?? false,
+      currentAction: avatarState.current_action || "",
+      embodiment: avatarState.embodiment,
     };
 
+    const pinHigh=avatarAppearanceNeedsHigh(appearance,modelQuality);
+    const desired=pinHigh?"high":modelQuality==="auto"?(autoHighFailed?"low":autoQuality):modelQuality;
+    const variants=merged.qualityVariants;
+    const selected=variants?.[desired] ?? (desired==="low"?variants?.high:undefined);
+    if(desired==="high"&&!selected?.modelUrl&&(modelQuality==="high"||pinHigh)){merged.modelUrl="";merged.meshFallbackUrl="";merged.renderMode="gold_standard_avatar";merged.forceMeshRuntime=false;}
+    if(selected?.modelUrl){
+      merged.modelUrl=selected.modelUrl;
+      merged.meshFallbackUrl=selected.modelUrl;
+      merged.renderMode="gltf_model";
+      merged.runtimeVisualPriority="gltf_model";
+      merged.forceMeshRuntime=true;
+      const low=selected===variants?.low;
+      merged.quality=low?"preview":"high";
+      merged.shadowQuality=low?"off":"medium";
+      merged.fpsCap=30;
+    }
+    if(bodyAsset.asset){merged.modelUrl=bodyAsset.asset.url;merged.meshFallbackUrl=bodyAsset.asset.url;merged.renderMode="gltf_model";merged.runtimeVisualPriority="gltf_model";merged.forceMeshRuntime=true;merged.quality="balanced";merged.shadowQuality="medium";}
+    merged.localAtlasUrl=atlasAsset.asset?.url;
+    merged.settlementWorld=settlementWorld;
+    merged.quarantineProxyCount=settlementWorld?quarantineProxyCount:0;
+    merged.guestModelUrl=settlementWorld?guestAsset.asset?.url:undefined;
+    merged.guestLabel=settlementWorld&&guestAsset.asset&&agentId?agentRows.find(r=>r.id===agentId)?.id:undefined;
+    // The panel canvas owns the selected backdrop for both 2D and 3D.
+    if(backgroundMode!=="media"){merged.backgroundType="none";merged.backgroundUrl=undefined;}
     if (merged.renderMode === "gltf_model" && !merged.modelUrl) {
       merged.renderMode = "gold_standard_avatar";
       merged.runtimeVisualPriority = "gold_standard";
@@ -688,7 +897,7 @@ export function AvatarPanel() {
 
     return {
       ...merged,
-      modelUrl: normalizeAssetUrl(merged.modelUrl),
+      modelUrl: bodyAsset.asset?.url || normalizeAssetUrl(merged.modelUrl),
       videoUrl: normalizeAssetUrl(merged.videoUrl),
       backgroundUrl: normalizeAssetUrl(merged.backgroundUrl),
       goldStandardUrl: normalizeAssetUrl(merged.goldStandardUrl),
@@ -696,9 +905,17 @@ export function AvatarPanel() {
       goldStandardFocusedUrl: normalizeAssetUrl(merged.goldStandardFocusedUrl),
       goldStandardListeningUrl: normalizeAssetUrl(merged.goldStandardListeningUrl),
       goldStandardHappyUrl: normalizeAssetUrl(merged.goldStandardHappyUrl),
-      meshFallbackUrl: normalizeAssetUrl(merged.meshFallbackUrl),
+      meshFallbackUrl: bodyAsset.asset?.url || normalizeAssetUrl(merged.meshFallbackUrl),
     };
-  }, [apiBase, avatarState.spec, avatarState.expression, avatarState.speaking, avatarState.listening]);
+  }, [apiBase, avatarState.spec, avatarState.expression, avatarState.speaking, avatarState.listening, avatarState.thinking, avatarState.current_action, avatarState.embodiment, full3DSpec, appearance, modelQuality, autoQuality, autoHighFailed, backgroundMode,bodyAsset.asset,atlasAsset.asset,guestAsset.asset,settlementWorld,agentId,agentRows,quarantineProxyCount]);
+
+  const styleContext = styleOverride==="auto" ? inferStyleContext(avatarState.current_action||"",backgroundMode) : styleOverride;
+  const selectedProfile=wardrobeProfile==="auto"?contextualWardrobe(avatarState.current_action||"",styleContext):wardrobeProfile;
+  // Only primary installed high-detail avatar receives the autonomous presentation controller.
+  const selfStudio=useMemo<AvatarSelfStudio|undefined>(()=>bodyAsset.asset?undefined:{
+    enabled:selfStyleEnabled,context:styleContext,request:selfReview,preference:stylePreference,onInspection:setSelfInspection,
+    motion:exercise||undefined,motionRequest:exerciseRequest,wardrobeProfile:selectedProfile,automaticProfile:wardrobeProfile==="auto"&&!savedRecipe,savedRecipe,appearance,
+  },[bodyAsset.asset,selfStyleEnabled,styleContext,selfReview,stylePreference,exercise,exerciseRequest,selectedProfile,savedRecipe,wardrobeProfile,appearance]);
 
   const resolveRoleFile = (role: string, fallback: string): string => {
     const key = String(role || "").toLowerCase();
@@ -757,14 +974,7 @@ export function AvatarPanel() {
   }, [avatarState.avatar_image_url, avatarState.sequence, avatarState.speaking, avatarState.listening, frameTick, imageLoadFailed, localRoleFile]);
 
   const fetchAvatarState = async (): Promise<Partial<LiveAvatarState>> => {
-    const url = joinUrl(apiBase || window.location.origin, "/api/avatar/state");
-    const res = await fetch(`${url}?t=${Date.now()}`, {
-      method: "GET",
-      credentials: "include",
-      cache: "no-store",
-    });
-    if (!res.ok) throw new Error(`Avatar state failed: ${res.status}`);
-    return (await res.json()) as Partial<LiveAvatarState>;
+    return (await api.avatar.getLiteState()) as Partial<LiveAvatarState>;
   };
 
   const postAvatarState = async (payload: Record<string, unknown>): Promise<Partial<LiveAvatarState>> => {
@@ -781,8 +991,11 @@ export function AvatarPanel() {
 
   useEffect(() => {
     let alive = true;
+    let pending = false;
 
     const syncState = async () => {
+      if (pending) return;
+      pending = true;
       try {
         const state = await fetchAvatarState();
         if (!alive) return;
@@ -790,6 +1003,7 @@ export function AvatarPanel() {
         setAvatarState((prev) => ({
           ...prev,
           ...state,
+          embodiment: state.embodiment ?? null,
           mode: (state.mode as LocalAvatarState["mode"]) || prev.mode || "avatar_2d",
           expression: String(state.expression || state.emotion || prev.expression || "neutral"),
           speaking: Boolean(state.speaking ?? prev.speaking),
@@ -797,8 +1011,9 @@ export function AvatarPanel() {
           spec: (state.spec as AvatarSpec) || prev.spec || DEFAULT_3D_SPEC,
         }));
       } catch {
-        // Keep UI alive with the hardcoded sarah-avatar.png / local role-file fallback.
-      }
+        // Keep the avatar alive, but never reuse a stale CORE packet as new motion.
+        if (alive) setAvatarState(prev => ({...prev, embodiment: null}));
+      } finally { pending = false; }
     };
 
     void syncState();
@@ -810,18 +1025,22 @@ export function AvatarPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiBase, avatarState.speaking]);
 
+  const bootHeartbeatSent = useRef(false);
   useEffect(() => {
     let alive = true;
-    const heartbeatUrl = joinUrl(apiBase || window.location.origin, "/api/avatar/heartbeat");
+    let pending = false;
+    const heartbeatUrl = joinUrl(apiBase || window.location.origin, "/api/avatar/heartbeat?detail=lite");
 
     const sendHeartbeat = async (payload: Record<string, unknown> = {}) => {
+      if (pending) return;
+      pending = true;
       try {
         const res = await fetch(heartbeatUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
           cache: "no-store",
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, detail: "lite" }),
         });
         if (!res.ok) return;
         const state = (await res.json()) as Partial<LiveAvatarState>;
@@ -830,6 +1049,7 @@ export function AvatarPanel() {
         setAvatarState((prev) => ({
           ...prev,
           ...state,
+          embodiment: prev.embodiment,
           mode: (state.mode as LocalAvatarState["mode"]) || prev.mode || "avatar_2d",
           expression: String(state.expression || state.emotion || prev.expression || "neutral"),
           speaking: Boolean(state.speaking ?? prev.speaking),
@@ -838,10 +1058,10 @@ export function AvatarPanel() {
         }));
       } catch {
         // Heartbeat is advisory. UI state polling above remains authoritative.
-      }
+      } finally { pending = false; }
     };
 
-    void sendHeartbeat({ event: "boot" });
+    if (!bootHeartbeatSent.current) { bootHeartbeatSent.current = true; void sendHeartbeat({ event: "boot" }); }
     const interval = window.setInterval(() => {
       if (!avatarState.speaking && !avatarState.listening) {
         void sendHeartbeat({ touch: false });
@@ -871,6 +1091,7 @@ export function AvatarPanel() {
         const data = await res.json();
         const spec = (data?.spec || data) as AvatarSpec;
         if (!alive || !spec) return;
+        setFull3DSpec(spec);
         setAvatarState((prev) => ({
           ...prev,
           spec: {
@@ -891,7 +1112,7 @@ export function AvatarPanel() {
     return () => {
       alive = false;
     };
-  }, [apiBase, is3DMode]);
+  }, [apiBase, is3DMode, worldRetry]);
 
   useEffect(() => {
     if (!avatarState.speaking && !avatarState.listening) return;
@@ -916,6 +1137,7 @@ export function AvatarPanel() {
   }, [avatarListening]);
 
   const handleModeChange = async (mode: LocalAvatarState["mode"]) => {
+    if(settlementWorld)exitWorld();
     setScreenMode(mode as any);
     setAvatarState((p) => ({ ...p, mode }));
 
@@ -931,8 +1153,8 @@ export function AvatarPanel() {
     }
   };
 
-  const openFullscreen = () => toast.info("Wire fullscreen to your layout manager when ready.");
-  const openExternal = () => toast.info("Wire external view routing when ready.");
+  const openExternal = () => {const dialog=viewportDialog.current;if(!dialog)return;if(dialog.open){dialog.close();setViewportPopped(false);return;}try{dialog.showModal();setViewportPopped(true);}catch{toast.error("Unable to open the world viewport.");}};
+  const openFullscreen = async () => {const el=viewportRef.current;if(!el)return;try{if(document.fullscreenElement===el){await document.exitFullscreen();return;}if(!el.requestFullscreen)throw Error("Fullscreen unavailable");await el.requestFullscreen();}catch{if(!viewportDialog.current?.open)openExternal();toast.info("Native fullscreen unavailable; use the expanded viewport.");}};
   const statusLabel = avatarState.speaking
     ? "Speaking"
     : avatarState.listening
@@ -945,17 +1167,91 @@ export function AvatarPanel() {
             ? String(avatarState.life_state).replaceAll("_", " ")
             : "Ready";
 
-  return (
-    <div className="flex h-full min-h-0 max-h-[100svh] flex-col overflow-hidden rounded-none border border-cyan-500/20 bg-slate-950 text-foreground shadow-[0_0_30px_rgba(0,148,255,0.10)] sm:rounded-xl md:min-h-[520px]">
-      {/* TOP SCREEN: Avatar / Desktop Mirror / Remote Conference Surface */}
-      <section className="relative min-h-[210px] flex-[0_0_52%] overflow-hidden border-b border-cyan-500/15 bg-slate-950 sm:min-h-[260px] md:flex-[0_0_54%]">
-        <AvatarBackground />
+  const worldChrome = settlementWorld;
+  const worldFallback = settlementWorld && (!render3DInline || !Boolean(avatar3DSpec.modelUrl || avatar3DSpec.meshFallbackUrl));
 
-        <ScreenHeader
+  return (
+    <div className="relative flex h-full min-h-0 max-h-[100svh] flex-col overflow-hidden rounded-none border border-border bg-background text-foreground shadow-[0_0_30px_rgba(0,148,255,0.10)] sm:rounded-xl">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-border bg-background px-2 py-1 text-foreground">
+        <span className="truncate text-xs font-medium">{autoRetain?"Auto learning enabled":"Avatar"}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
+          {mediaState.webcamEnabled&&<Button size="sm" variant="outline" aria-pressed={cameraFocus} onClick={()=>{setCameraFocus(v=>!v);setWebcamVisible(true);}}>{cameraFocus?"Split view":"Camera focus"}</Button>}
+          <Button size="sm" variant="outline" className="min-h-10" aria-pressed={settlementWorld} onClick={settlementWorld?exitWorld:enterWorld}>{settlementWorld?"Return to Avatar":"SarahMemoryWorld"}</Button>
+          <Button size="sm" variant="outline" aria-expanded={optionsOpen} aria-controls="avatar-options" onClick={()=>setOptionsOpen(v=>!v)}><Settings2 className="h-4 w-4"/> Options</Button>
+        </div>
+      </div>
+      {is3DMode&&!settlementWorld&&clientGraphics&&!clientGraphics.webgl2&&<div role="status" className="shrink-0 flex flex-wrap items-center gap-1 px-2 py-1 text-xs border-b border-border"><span className="min-w-0 break-words">{clientGraphics.reason}. Showing 2D Avatar.</span><Button size="sm" variant="outline" onClick={retryClient}>Rescan device</Button></div>}
+      {optionsOpen&&<aside id="avatar-options" aria-label="Avatar options" className="absolute inset-y-0 right-0 z-50 flex w-[min(100%,22rem)] flex-col overflow-hidden border-l border-border bg-background text-foreground shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2"><strong className="text-sm">Avatar options</strong><Button size="icon" variant="ghost" aria-label="Close avatar options" onClick={()=>setOptionsOpen(false)}><X className="h-4 w-4"/></Button></div>
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden text-foreground [overflow-wrap:anywhere]">
+        <div className="space-y-2 border-b border-border p-3 text-xs">
+          <label className="flex items-start gap-2"><input type="checkbox" checked={autoRetain} onChange={e=>{setAutoRetain(e.target.checked);if(e.target.checked){autoAttempted.current.clear();setAutoStatus("Avatar self-evaluation enabled.");}else setAutoStatus("Automatic learning paused; an already accepted CORE request may finish.");}}/> Automatically review and retain eligible learning</label>
+          <p>Avatar-only self-evaluation runs without per-candidate approval. Synapes persistence uses the existing authenticated local bridge; vocabulary requires theme practice. One candidate per 90 seconds.</p><p role="status">{autoStatus}</p>
+        </div>
+      <details open className="border-b border-border p-3 text-xs space-y-2">
+        <summary className="cursor-pointer font-semibold">Body awareness &amp; wardrobe closet</summary>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={selfStyleEnabled} onChange={e=>setSelfStyleEnabled(e.target.checked)}/> Autonomous contextual textile design</label>
+        <label className="flex items-center gap-2">Style context <select className="bg-background text-foreground border border-border rounded" value={styleOverride} onChange={e=>setStyleOverride(e.target.value as StyleContext|"auto")}><option value="auto">Automatic ({styleContext})</option><option value="work">Work / research</option><option value="social">Social</option><option value="rest">Rest</option><option value="exploration">Exploration</option></select></label>
+        <label className="flex items-center gap-2">Wardrobe collection <select className="bg-background text-foreground border border-border rounded" value={wardrobeProfile} onChange={e=>{setSavedRecipe(undefined);setWardrobeProfile(e.target.value as WardrobeProfile|"auto");setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}><option value="auto">Automatic ({WARDROBE_PROFILES[selectedProfile].label})</option>{Object.entries(WARDROBE_PROFILES).map(([id,p])=><option key={id} value={id}>{p.label}</option>)}</select></label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={persistCloset} onChange={e=>setPersistCloset(e.target.checked)}/> Remember approved outfit recipes on this browser</label>
+        <p>{closetStatus} {closet.length}/30 saved designs. Each design is re-evaluated before wearing; manual colors retain the validated garment mask.</p>
+        <div className="flex flex-wrap gap-1"><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(undefined);setWardrobeProfile("auto");setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Resume automatic selection</Button><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(undefined);setCloset([]);setSelfStyleEnabled(false);applyAppearance({});}}>Clear closet and restore original</Button></div>
+        <div className="max-h-40 overflow-y-auto">{closet.map(r=><div key={r.id} className="flex items-center gap-2 py-1"><span style={{backgroundColor:`rgb(${r.rgb.join(",")})`}} className="h-5 w-5 rounded border border-border"/><span>{r.id}</span><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(r);setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Wear</Button><Button size="sm" variant="ghost" onClick={()=>{if(savedRecipe?.id===r.id)setSavedRecipe(undefined);setCloset(old=>old.filter(x=>x.id!==r.id));}}>Remove</Button></div>)}</div>
+        <div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2">Garment <input aria-label="Garment color" type="color" className="h-10 w-12" value={garmentColor} onChange={e=>setGarmentColor(e.target.value)}/></label><label className="flex items-center gap-2">Line glow <input aria-label="Garment trim color" type="color" className="h-10 w-12" value={trimColor} onChange={e=>setTrimColor(e.target.value)}/></label><Button size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>{if(!avatar3DSpec.qualityVariants?.high?.modelUrl){setSelfInspection({status:"Compatible installed High body not found. Install the supplied marked SarahMemory_AvatarBootstrap.glb in resources/avatars/3D/high and reload."});return;}setAutoHighFailed(false);updateSettings({avatarModelQuality:"high"});setSavedRecipe(customWardrobeColor(garmentColor,trimColor,styleContext));setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Apply colors</Button></div><p>Uses the same masked garment recipe in portrait and World. Apply colors selects the compatible installed High body. The suit and emissive line mask are independent of hair and skin controls. An incompatible body is reported instead of recolored.</p>
+        <details className="rounded border border-border p-2" open><summary className="cursor-pointer">Hair, eyes &amp; skin appearance</summary><div className="flex flex-wrap items-center gap-2 py-2"><label>Hair <input aria-label="Hair color" type="color" value={hairColor} onChange={e=>setHairColor(e.target.value)}/></label><label>Skin <input aria-label="Skin tone" type="color" value={skinColor} onChange={e=>setSkinColor(e.target.value)}/></label>{(['hair','skin'] as const).map(part=><Button key={part} size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>{if(!avatar3DSpec.qualityVariants?.high?.modelUrl){setSelfInspection({status:'Install the marked compatible High body first.'});return;}setAutoHighFailed(false);updateSettings({avatarModelQuality:'high'});applyAppearance({...readAvatarAppearancePreference(),[part]:part==='hair'?hairColor:skinColor});}}>Apply {part}</Button>)}<Button size="sm" variant="outline" onClick={()=>applyAppearance({})}>Reset hair &amp; skin</Button><Button size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset||!avatar3DSpec.qualityVariants?.high?.modelUrl} onClick={()=>{setAutoHighFailed(false);updateSettings({avatarModelQuality:'high'});applyAppearance({hair:hairColor,skin:skinColor});}}>Apply both</Button></div><p role="status">{appearanceStatus}{modelQuality==='low'&&(appearance.hair||appearance.skin)?' Saved colors are suspended on Low detail; choose High or Auto to restore.':''}</p><p className="text-muted-foreground">High R32 body only. Conservative color-derived atlas masks preserve mapped garment pixels; boundaries may be imperfect. Eye color requires a validated iris mask. Local presentation preferences only.</p></details>
+        <label className="flex items-center gap-2">Style preference <input aria-label="Textile brightness preference" type="range" min="-1" max="1" step="0.25" value={stylePreference} onChange={e=>setStylePreference(Number(e.target.value))}/></label>
+        <div className="flex flex-wrap gap-1"><Button size="sm" variant="outline" disabled={!selfStyleEnabled||!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>setSelfReview(n=>n+1)}>Review my appearance</Button><Button size="sm" variant="outline" onClick={()=>{setSelfStyleEnabled(false);applyAppearance({});}}>Restore authored appearance</Button></div>
+        <p role="status">{selfInspection.status}</p><p>{selfInspection.reason}</p>
+        {selfInspection.image&&<img src={selfInspection.image} alt="Avatar's isolated self-view, not webcam footage" className="max-h-48 w-auto rounded border border-border"/>}
+        {selfInspection.body&&<details><summary>Recognized body: {selfInspection.body.vertices.toLocaleString()} vertices · {selfInspection.body.joints} joints · {selfInspection.body.clips.length} clips · {selfInspection.body.morphs.length} facial controls</summary><p>Mesh height: {selfInspection.body.height} m (authored scale)</p><p>Facial controls: {selfInspection.body.morphs.join(", ")}</p><p className="max-h-32 overflow-y-auto">Joint inventory: {selfInspection.body.parts.join(", ")}</p></details>}
+        {typeof selfInspection.learnedPreference==="number"&&<p>Session-learned style bias: {selfInspection.learnedPreference.toFixed(2)} (bounded per context)</p>}
+        {selfInspection.atlasUrl&&selfStyleEnabled&&<a className="underline text-primary" href={selfInspection.atlasUrl} download="SarahMemory_GeneratedWardrobe.png">Save generated 2048 × 2048 outfit atlas</a>}
+        {selfInspection.candidates?.map(c=><div key={c.id}>{c.id}: {c.score<0?"rejected":`${c.score.toFixed(1)} score`} · {(c.visibleChange*100).toFixed(1)}% changed pixels</div>)}
+        <label className="flex items-center gap-2">Body exercise <select className="bg-background text-foreground border border-border rounded" value={exercise} onChange={e=>{setExercise(e.target.value);setExerciseRequest(n=>n+1);}}><option value="">Automatic motion</option>{["R32_Breathe","R32_Nod","R32_LookAround","R32_HandFlex","R32_Stretch","Walking","Running","Big_Wave_Hello","Formal_Bow","Cheer_with_Both_Hands","open_door"].map(x=><option key={x} value={x}>{x.replace(/^R32_/,"").replaceAll("_"," ")}</option>)}</select></label>
+        <Button size="sm" variant="outline" disabled={!exercise} onClick={()=>setExerciseRequest(n=>n+1)}>Repeat body exercise</Button>
+        <p className="text-muted-foreground">Local presentation only. Generates and retains mapped outfit recipes, not new garment geometry. Self-views are isolated 3D renders, not camera images; decisions use measurable visual criteria. Original face, mesh and source files are not rewritten. No physical motor or system authority.</p>
+      </details>
+      <details className="border-b border-border p-3 text-xs">
+        <summary className="cursor-pointer font-semibold">Civilization &amp; citizen academy</summary>
+        <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={themeLearningEnabled} onChange={e=>updateSettings({themeSceneLearning:e.target.checked})}/> Run local ecosystem curriculum</label>
+        <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={rememberLanguage} onChange={e=>updateSettings({themeSceneRememberLearning:e.target.checked})}/> Persist ecosystem checkpoint on this browser</label>
+        <p className="my-2">{citizenRoster.citizens.length}/48 citizens · {CITIZEN_COURSES.length} individual courses + Lightcycles · {citizenRoster.births} births · {citizenRoster.retirements} retired · {themeLearningStatus.citizenXP} XP · {themeLearningStatus.citizenRounds} exercises</p>
+        {citizenRoster.economy.map((f,i)=><div key={i} className="my-1 rounded border border-border p-2">District {i+1}: food {f.food}, timber {f.wood}, ore {f.ore}, tools {f.tools}, goods {f.goods}, treasury {f.wealth}, health {f.health}%, security {f.security}%</div>)}
+        <div className="max-h-72 overflow-y-auto"><table className="w-full text-left"><thead><tr><th>Citizen</th><th>Profession</th><th>Level / XP</th><th>Credits</th></tr></thead><tbody>{citizenRoster.citizens.map(a=><tr key={`${a.id}:${a.generation}`} className="border-t border-border"><td>C{a.id+1}.G{a.generation}</td><td>{CIVILIZATION_ROLES[a.work]} ({a.skill})</td><td>{a.level} / {a.xp}</td><td>{a.wallet}</td></tr>)}</tbody></table></div>
+        <p className="mt-2 text-muted-foreground">Virtual citizens only. Game results cannot revoke real agent access. Existing SMAGENTX handles observed security events separately.</p>
+      </details>
+      <div className="shrink-0 px-3 py-1 text-xs text-muted-foreground border-b border-border" title="Simulation learning only; no avatar motor or core weights have been promoted.">Theme practice: {themeLearningStatus.total.toLocaleString()} policy updates · {themeLearningStatus.games.toLocaleString()} Tic-Tac-Toe games · {themeLearningStatus.expansionRounds.toLocaleString()} new-curriculum rounds · {themeLearningStatus.civilizationPopulation} simulated inhabitants · {verifiedSimulationCount()} verified game positions loaded · {themeLearningStatus.languageRounds} language rounds · {themeLearningStatus.vocabularyWords} practiced words · OCR {themeLearningStatus.ocrCorrect}/{themeLearningStatus.ocrTrials} · avatar motor transfer not yet validated</div>
+      <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1 border-b border-border text-xs"><Button size="sm" variant="outline" disabled={practiceSpeaking||avatarSpeaking||avatarListening} onClick={rehearseWord}>Rehearse learned word (local voice)</Button><Button size="sm" variant="outline" disabled={autoRetain||wordBusy||!isLocalAvatarService()} onClick={()=>void syncVocabulary(true)}>Validate and retain vocabulary</Button><Button size="sm" variant="outline" disabled={wordBusy||!isLocalAvatarService()} onClick={()=>void syncVocabulary(false)}>Load AdvCU vocabulary</Button><span role="status">{practiceMessage||"Pronunciation rehearsal; no speech-model training."}</span></div>
+      <div className="shrink-0 flex flex-wrap gap-2 px-3 py-2 border-b border-border text-xs items-center">
+        <div className="space-y-1 rounded border border-border p-2"><strong>Viewing device graphics</strong><p>{clientGraphics?`${clientGraphics.reason} · CPU threads ${clientGraphics.threads??"not disclosed"} · RAM hint ${clientGraphics.memoryGB??"not disclosed"} GiB · texture limit ${clientGraphics.maxTextureSize??"not observed"}`:"Not scanned yet. Open 3D or scan this browser."}</p><Button size="sm" variant="outline" onClick={()=>{if(is3DMode)retryClient();else setClientGraphics(probeWorldClient());}}>Scan viewing device</Button><p>Client only; no server GPU requirement. Hints do not establish performance.</p></div>
+        <label>3D detail <select aria-label="3D model detail" className="bg-background text-foreground border border-border rounded px-2 py-1" value={modelQuality} onChange={e=>{setAutoHighFailed(false);updateSettings({avatarModelQuality:e.target.value as "auto"|"low"|"high"});}}><option value="auto">Auto ({autoQuality})</option><option value="low">Low resolution</option><option value="high">High resolution</option></select></label>
+        <span title={avatar3DSpec.modelUrl}>{bodyAsset.asset?"Selected model: Local preview":(avatar3DSpec.modelUrl?.includes("/low/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapLOW.glb"))?"Selected model: Low":(avatar3DSpec.modelUrl?.includes("/high/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapHI.glb"))?"Selected model: High":"Legacy/default model"}</span>
+        <label>Background <select aria-label="Avatar background" className="bg-background text-foreground border border-border rounded px-2 py-1" value={backgroundMode} onChange={e=>{const value=e.target.value as ThemeSceneId|"none"|"custom"|"media";updateSettings({avatarBackgroundMode:value});if(value!=="custom"){setCustomImage(null);setAvatarImageError("");}}}>{[ ["light","Light ecosystem"],["dark","Voyager"],["matrix","Matrix"],["tron","TRON"],["skynet","SKYNET"],["hal2000","HAL2000"],["vibrant","Vibrant"],["wargames","WarGames"],["hacktheplanet","Hack the Planet"],["none","Plain"],["media","Existing media"],["custom","Local image"] ].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+        {backgroundMode==="custom"&&<><input aria-label="Choose local avatar background" type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{const file=e.target.files?.[0];if(!file)return;if(file.size>8*1024*1024||!/^image\/(png|jpeg|webp)$/.test(file.type)){setAvatarImageError("Choose a PNG, JPEG or WebP up to 8 MB.");return;}setAvatarImageError("");setCustomImage(file);}}/><span>{avatarImageError||"Image stays in this session."}</span></>}
+      </div>
+      {is3DMode&&<details className="border-b border-border px-3 py-1 text-xs">
+        <summary className="cursor-pointer">Avatar Studio / Settlement / Motor Lab</summary>
+        <div className="space-y-2 py-2">
+          <div className="flex flex-wrap items-center gap-2"><label>Local body or outfit GLB <input type="file" accept=".glb" onChange={e=>{void bodyAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={bodyAsset.clear}>Restore installed body</Button><span>{bodyAsset.asset?.name} {bodyAsset.asset?.detail} {bodyAsset.error}</span></div>
+          <div className="flex flex-wrap items-center gap-2"><label>Compatible base-color atlas (PNG) <input type="file" accept="image/png" onChange={e=>{void atlasAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={atlasAsset.clear}>Restore authored textures</Button><span>{atlasAsset.asset?.name} {atlasAsset.asset?.detail} {atlasAsset.error}</span></div>
+          <p>Session-only local previews. UVs must match; replacing a full atlas changes all textured surfaces, not individual clothes or skin. No source assets are modified.</p>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={settlementWorld} onChange={e=>{if(e.target.checked)enterWorld();else exitWorld();}}/> Shared 3D world (walk, explore and interact)</label>
+          {settlementWorld&&<><div className="flex flex-wrap items-center gap-2"><label>Guest GLB <input type="file" accept=".glb" onChange={e=>{void guestAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={guestAsset.clear}>Remove guest</Button><span>{guestAsset.asset?.name} {guestAsset.asset?.detail} {guestAsset.error}</span></div><Button size="sm" variant="outline" onClick={()=>void inspectAgents()}>Read existing agent status</Button><select aria-label="Guest observed agent" value={agentId} onChange={e=>setAgentId(e.target.value)} className="bg-background text-foreground border border-border rounded"><option value="">Unassigned guest</option>{agentRows.map(r=><option key={r.id} value={r.id}>{r.id} ({r.status})</option>)}</select><span role="status">{agentStatus}</span><p>Visual guest association only. No agent launch, conversation, identity transfer, or execution grant.</p><div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={quarantineBusy||!isLocalAvatarService()} onClick={()=>void inspectQuarantine()}>Inspect quarantine worker records</Button><Button size="sm" variant="outline" onClick={clearQuarantine}>Clear worker proxies</Button><span role="status">{quarantineStatus}</span></div><p>Read-only sampled artifact records. Yard workers are isolated visual stand-ins; no captured code, agent release, labor execution or economy mutation.</p></>}
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={motorBusy} onClick={practiceMotor}>Train synthetic tracking</Button><Button size="sm" variant="outline" disabled={autoRetain||motorBusy||!motorCandidate||!isLocalAvatarService()} onClick={()=>void retainMotor()}>Evaluate and retain tracking</Button><Button size="sm" variant="outline" disabled={motorBusy||!isLocalAvatarService()} onClick={()=>void loadMotor()}>Load verified tracking</Button></div><p role="status">{motorStatus}</p>
+        </div>
+      </details>}
+        </div>
+      </aside>}
+      {/* TOP SCREEN: Avatar / Desktop Mirror / Remote Conference Surface */}
+      <dialog ref={viewportDialog} aria-label="Expanded SarahMemory viewport" onClose={()=>setViewportPopped(false)} className="border border-cyan-500/40 rounded-lg bg-slate-950 text-cyan-100 backdrop:bg-black/60" style={viewportPopped?{display:"flex",position:"fixed",inset:0,margin:"auto",width:"min(96vw, 1600px)",height:"min(90dvh, 1000px)",maxWidth:"none",maxHeight:"none",padding:0}:{display:"contents"}}>
+      <section ref={viewportRef} className={cn("relative min-h-0 flex-1 overflow-hidden border-b border-cyan-500/15 bg-slate-950",worldChrome&&"flex flex-col",cameraFocus&&mediaState.webcamEnabled&&!viewportPopped&&!viewportFullscreen&&"hidden")}>
+        <AvatarBackground enabled={worldFallback||(!isDesktopMirror && !isCallMode && !settlementWorld)} worldRef={worldRef} mode={worldFallback?"light":backgroundMode==="media"?"none":backgroundMode} customImage={customImage} onImageError={setAvatarImageError} />
+
+        {!worldChrome&&<ScreenHeader
           icon={isDesktopMirror ? <Monitor className="h-3.5 w-3.5" /> : <UserRound className="h-3.5 w-3.5" />}
-          title={isCallMode ? "Remote Conference" : isDesktopMirror ? "Desktop Vision" : "Avatar Surface"}
+          title={isCallMode ? "Remote Conference" : isDesktopMirror ? "Desktop Vision" : settlementWorld&&is3DMode ? "SarahMemory World" : "Avatar Surface"}
           right={
-            <div className="rounded-md border border-cyan-500/20 bg-slate-950/95 px-2 py-1 text-xs text-muted-foreground shadow-lg backdrop-blur">
+            <div className="rounded-md border border-cyan-500/20 bg-slate-950/95 px-2 py-1 text-xs text-cyan-100 shadow-lg backdrop-blur">
               <span
                 className={cn(
                   "mr-1.5 inline-block h-1.5 w-1.5 rounded-full",
@@ -969,18 +1265,32 @@ export function AvatarPanel() {
               {statusLabel}
             </div>
           }
-        />
+        />}
 
-        <DesktopMirrorView apiBase={apiBase} enabled={isDesktopMirror} />
+        <DesktopMirrorView enabled={isDesktopMirror} />
 
         {!isDesktopMirror && (
-          <div className="absolute inset-0 z-10 flex items-center justify-center">
-            {render3DInline ? (
+          <div className={cn("z-10 flex min-h-0 min-w-0 items-center justify-center",worldChrome?"relative flex-1":"absolute inset-0")}>
+            {worldFallback ? (
+              <div className="relative z-20 m-2 max-h-full max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain self-start rounded-lg border border-cyan-500/30 bg-slate-950/90 p-3 text-xs text-cyan-50" role="status">
+                <strong className="block">SarahMemoryWorld · 2D overview</strong>
+                <p className="mt-1 break-words">{world2D?"2D view selected after renderer failure.":!clientGraphics?"Checking this device's WebGL 2 capability…":!clientGraphics.webgl2?clientGraphics.reason:"Waiting for a compatible 3D model from the existing Avatar service."}</p>
+                <p className="mt-1">Read-only shared civilization view; Light Theme simulation continues under its existing controls. Full 3D interaction is not available in this view.</p>
+                <div className="mt-2 flex flex-wrap gap-2"><Button size="sm" variant="outline" className="min-h-10" onClick={retryClient}>Retry 3D / scan device</Button><Button size="sm" variant="outline" className="min-h-10" onClick={exitWorld}>Return to Avatar</Button></div>
+              </div>
+            ) : render3DInline ? (
               <AvatarSurfaceBoundary
+                key={JSON.stringify([avatar3DSpec.modelUrl || avatar3DSpec.meshFallbackUrl || "legacy",settlementWorld?"world":"avatar",worldRetry])}
+                worldMode={settlementWorld}
+                onExitWorld={exitWorld}
+                onUse2D={()=>setWorld2D(true)}
+                onRetry={()=>{const url=avatar3DSpec.modelUrl||avatar3DSpec.meshFallbackUrl;if(url){try{useGLTF.clear(url);}catch(error){console.warn("[AvatarPanel] Model cache retry:",error);}}retryClient();}}
+                onFailure={()=>{if(!settlementWorld&&!avatarAppearanceNeedsHigh(appearance,modelQuality)&&modelQuality==="auto"&&(avatar3DSpec.modelUrl?.includes("/high/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapHI.glb"))&&avatar3DSpec.qualityVariants?.low&&!autoHighFailed)setAutoHighFailed(true);}}
                 fallback={
                   <Avatar2DMorphSurface
+                    worldRef={worldRef}
                     src={avatarImageSrc}
-                    speaking={avatarState.speaking}
+                    speaking={avatarState.speaking || practiceSpeaking}
                     listening={avatarState.listening}
                     expression={avatarState.expression}
                     onLoad={() => setImageLoadFailed(false)}
@@ -990,21 +1300,26 @@ export function AvatarPanel() {
               >
                 <Suspense
                   fallback={
-                    <div className="flex h-full items-center justify-center text-muted-foreground">Loading 3D Avatar…</div>
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-cyan-100">{settlementWorld?"Loading World renderer…":"Loading 3D Avatar…"}{settlementWorld&&<Button size="sm" variant="outline" onClick={exitWorld}>Return to Avatar</Button>}</div>
                   }
                 >
                   <Avatar3D
-                    speaking={avatarState.speaking}
+                    speaking={avatarState.speaking || practiceSpeaking}
                     listening={avatarState.listening}
                     expression={avatarState.expression}
                     spec={avatar3DSpec}
+                    selfStudio={selfStudio}
+                    clientGraphics={clientGraphics??undefined}
+                    onGraphicsLost={graphicsLost}
+                    onUse2D={()=>setWorld2D(true)}
                   />
                 </Suspense>
               </AvatarSurfaceBoundary>
             ) : (
               <Avatar2DMorphSurface
+                worldRef={worldRef}
                 src={avatarImageSrc}
-                speaking={avatarState.speaking}
+                speaking={avatarState.speaking || practiceSpeaking}
                 listening={avatarState.listening}
                 expression={avatarState.expression}
                 onLoad={() => setImageLoadFailed(false)}
@@ -1015,8 +1330,8 @@ export function AvatarPanel() {
         )}
 
         {/* Opaque mode controls. Kept inside top screen but locked above all render layers. */}
-        <div className="absolute bottom-2 left-2 right-2 z-40 flex flex-wrap items-center gap-2 pb-[env(safe-area-inset-bottom)] sm:bottom-3 sm:left-3 sm:right-3 sm:flex-nowrap sm:pb-0">
-          <Select value={currentMode} onValueChange={(v) => handleModeChange(v as LocalAvatarState["mode"])}>
+        <div className={cn("z-40 flex items-center gap-2",worldChrome?"relative shrink-0 flex-nowrap border-t border-cyan-500/15 bg-slate-950 px-2 py-1":"absolute bottom-2 left-2 right-2 flex-wrap pb-[env(safe-area-inset-bottom)] sm:bottom-3 sm:left-3 sm:right-3 sm:flex-nowrap sm:pb-0")}>
+          {!viewportPopped&&!viewportFullscreen&&<Select value={currentMode} onValueChange={(v) => handleModeChange(v as LocalAvatarState["mode"])}>
             <SelectTrigger className="h-10 min-w-0 flex-1 border-cyan-500/40 bg-slate-950 text-sm text-cyan-50 shadow-xl backdrop-blur-none hover:bg-slate-900 focus:ring-2 focus:ring-cyan-500">
               <SelectValue />
             </SelectTrigger>
@@ -1035,9 +1350,9 @@ export function AvatarPanel() {
                 </SelectItem>
               ))}
             </SelectContent>
-          </Select>
+          </Select>}
 
-          {is3DMode && (
+          {render3DInline && !worldChrome && !viewportPopped && !viewportFullscreen && (
             <div className="basis-full rounded-md border border-cyan-500/20 bg-slate-950/95 px-2 py-1 text-[11px] text-cyan-100 sm:hidden">
               3D Avatar runtime loaded from resources/avatars/3D.
             </div>
@@ -1047,7 +1362,9 @@ export function AvatarPanel() {
             variant="ghost"
             size="icon"
             className="h-10 w-10 border border-cyan-500/20 bg-slate-950 text-cyan-100 shadow-xl hover:bg-slate-900"
-            onClick={openFullscreen}
+            aria-label={viewportFullscreen?"Exit fullscreen":"Fullscreen avatar or world"}
+            title={viewportFullscreen?"Exit fullscreen":"Fullscreen avatar or world"}
+            onClick={()=>void openFullscreen()}
           >
             <Maximize2 className="h-4 w-4" />
           </Button>
@@ -1055,15 +1372,19 @@ export function AvatarPanel() {
             variant="ghost"
             size="icon"
             className="h-10 w-10 border border-cyan-500/20 bg-slate-950 text-cyan-100 shadow-xl hover:bg-slate-900"
+            disabled={viewportFullscreen}
+            aria-label={viewportPopped?"Return to Avatar Panel":"Pop out avatar or world"}
+            title={viewportPopped?"Return to Avatar Panel":"Pop out avatar or world"}
             onClick={openExternal}
           >
-            <ExternalLink className="h-4 w-4" />
+            {viewportPopped?<X className="h-4 w-4"/>:<ExternalLink className="h-4 w-4" />}
           </Button>
         </div>
       </section>
+      </dialog>
 
       {/* BOTTOM SCREEN: Local Webcam / Local Vision / User Conference Surface */}
-      <section className="relative min-h-[180px] flex-1 overflow-hidden bg-slate-950/95 sm:min-h-[220px]">
+      <section className={cn("relative min-h-0 overflow-hidden bg-slate-950/95",webcamVisible?"flex-1":"h-12 shrink-0",!mediaState.webcamEnabled&&"hidden")}>
         <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(0,212,255,0.10),transparent_55%)]" />
         <ScreenHeader
           icon={<Camera className="h-3.5 w-3.5" />}
@@ -1075,7 +1396,7 @@ export function AvatarPanel() {
                   variant="ghost"
                   size="sm"
                   className="h-7 border border-cyan-500/20 bg-slate-950/95 px-2 text-xs text-cyan-100 hover:bg-slate-900"
-                  onClick={() => setWebcamVisible((v) => !v)}
+                  onClick={() => {setWebcamVisible((v) => !v);if(webcamVisible)setCameraFocus(false);}}
                 >
                   {webcamVisible ? "Hide" : "Start"}
                 </Button>
@@ -1084,19 +1405,19 @@ export function AvatarPanel() {
           }
         />
 
-        <div className="absolute inset-0 z-10 pt-12">
+        <div className="absolute inset-0 z-10 pt-10">
           {mediaState.webcamEnabled ? (
             <WebcamOverlay
               enabled={mediaState.webcamEnabled}
               visible={webcamVisible}
-              onToggleVisible={() => setWebcamVisible((v) => !v)}
+              onToggleVisible={() => {setWebcamVisible((v) => !v);if(webcamVisible)setCameraFocus(false);}}
               streamToBackend={true}
               maxFps={4}
               layout="inline"
               className="h-full w-full"
             />
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-muted-foreground">
+            <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-cyan-100">
               <Camera className="h-8 w-8 text-cyan-400/50" />
               <div className="text-sm">Camera is off</div>
               <div className="max-w-[80%] text-center text-xs opacity-80">

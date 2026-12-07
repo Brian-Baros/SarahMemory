@@ -306,6 +306,7 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
@@ -362,9 +363,8 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
       className={cn(
         // Desktop/windowed: composer stays inside the chat panel at the bottom
         !isMobile && "sticky bottom-0 z-10",
-        // Mobile shell: composer pinned above dock (dock height is --dock-h)
-        isMobile &&
-          "fixed left-0 right-0 z-50 bottom-[calc(var(--dock-h,56px)+env(safe-area-inset-bottom))]",
+        // Mobile shell: reserve space in the flex layout; never cover panel controls.
+        isMobile && "sarah-mobile-composer shrink-0 min-w-0",
         "border-t border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80"
       )}
     >
@@ -405,6 +405,13 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
             <p className="sm:col-span-3 text-[11px] text-muted-foreground">Browser speech recognition uses the browser/OS default input. Device selection above verifies permission and hardware availability.</p>
           </div>
         )}
+        <details className="mb-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer py-1 font-medium">Need help getting started?</summary>
+          <p className="my-1">Type a question, use the microphone to speak, or attach a file. Choose an example to fill in the message, then edit it and press Send.</p>
+          <div className="flex flex-wrap gap-1">
+            {["What can you help me with?", "Explain this in simple words", "Help me solve a problem"].map(example => <Button key={example} type="button" variant="outline" size="sm" disabled={isSending || isListening || Boolean(message.trim())} onClick={() => setMessage(current => current.trim() ? current : example)} className="h-auto min-h-8 whitespace-normal text-left text-xs">{example}</Button>)}
+          </div>
+        </details>
         <div className="flex items-center gap-2">
           {/* Mic */}
           <Button
@@ -412,12 +419,13 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
             size="icon"
             onClick={toggleListening}
             className={cn("shrink-0", isListening ? "text-primary" : "text-muted-foreground hover:text-foreground")}
-            title={isListening ? "Stop listening" : "Start listening"}
+            title={isListening ? "Stop listening" : "Speak to Sarah"}
+            aria-label={isListening ? "Stop listening" : "Speak to Sarah"}
             disabled={isSending}
           >
             <Mic className={cn("h-5 w-5", isListening && "animate-pulse")} />
           </Button>
-          <Button type="button" variant="ghost" size="icon" onClick={() => { setShowMicOptions((value) => !value); void refreshMicrophones(false); }} className="shrink-0 text-muted-foreground" title="Microphone options">
+          <Button type="button" variant="ghost" size="icon" onClick={() => { setShowMicOptions((value) => !value); void refreshMicrophones(false); }} className="shrink-0 text-muted-foreground" title="Microphone options" aria-label="Microphone options">
             <SlidersHorizontal className="h-4 w-4" />
           </Button>
 
@@ -426,7 +434,8 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask anything..."
+            placeholder="Tell Sarah what you need..."
+            aria-label="Message to Sarah"
             className="flex-1 bg-secondary/30 border-border focus-visible:ring-primary/50"
             disabled={isSending}
           />
@@ -445,6 +454,7 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
             onClick={handleAttachClick}
             className="shrink-0 text-muted-foreground hover:text-foreground"
             title="Attach files"
+            aria-label="Attach files"
             disabled={isSending}
           >
             <Paperclip className="h-5 w-5" />

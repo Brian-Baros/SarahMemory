@@ -1,12 +1,15 @@
-import { useRef, useEffect, useLayoutEffect, useCallback } from "react";
+import { useRef, useEffect, useLayoutEffect, useCallback, useState } from "react";
 import { useSarahStore } from "@/stores/useSarahStore";
 import { ChatMessage } from "./ChatMessage";
 import { ChatComposer } from "./ChatComposer";
 import { TypingIndicator } from "./TypingIndicator";
 import { api, speakWithSarahBrowserVoice, type ChatResponse } from "@/lib/api";
-import { apiFetch, config } from "@/lib/config";
+import { apiFetch, config, getApiBase } from "@/lib/config";
+import { isLocalWorldHardwareOrigin } from "@/lib/worldResolution";
 import { toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { useNavigationStore } from "@/stores/useNavigationStore";
+import { worldObservationChannel, type WorldObservation } from "@/lib/worldFixedStep";
 
 
 type RepairApprovalCommand = "accept_fix" | "reject_fix" | "satisfied_yes" | "rollback_no";
@@ -116,6 +119,29 @@ function repairRollbackSummary(stageId: string, rollbackResult: any): string {
 
 
 
+/** Local observation only; never appended to messages or routed to an AI provider. */
+function ChatWorldObservation() {
+  const [observation,setObservation]=useState<WorldObservation|undefined>(()=>worldObservationChannel.read());
+  useEffect(()=>{
+    const refresh=()=>setObservation(document.hidden?undefined:worldObservationChannel.read());
+    refresh();
+    const timer=window.setInterval(refresh,1000);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{window.clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};
+  },[]);
+  if(!observation)return null;
+  return <details className="shrink-0 border-b border-border px-3 py-2 text-xs">
+    <summary className="cursor-pointer font-medium">Local World observation · tick {observation.tick} · {observation.worldPaused?"paused":"scene active"}</summary>
+    <div className="mt-1 space-y-1 text-muted-foreground">
+      <p>Simulation citizens: {observation.citizens} · observed actors: {observation.observed} · moving: {observation.moving} · traveling: {observation.traveling} · waiting: {observation.waiting}</p>
+      <p>AgentX motion: {observation.worldPaused||observation.avatarPaused?"paused":"permitted"} · scene active seconds: {observation.activeSeconds} · local meetings: {observation.meetings}</p>
+      {observation.questsCompleted!==undefined&&<p>Completed World quests: {observation.questsCompleted} · Occupied elected offices: {observation.electedOffices??"Not observed"}</p>}
+      {observation.remoteCitizens!==undefined&&<p>Outside town: {observation.remoteCitizens} · Regional visits: {observation.regionalVisits??"Not observed"} · Occupational tasks: {observation.occupationalTasks??"Not observed"} · Research jobs: {observation.researchJobs??"Not observed"} · Simulated weather: {observation.weather??"Not observed"}</p>}
+      <p>Read-only browser observation, not a CORE assertion or AI answer. Only sent to the local observation handler when World Avatar is selected; never to chat providers. Expires if the scene stops publishing.</p>
+    </div>
+  </details>;
+}
+
 export function ChatPanel() {
   const {
     messages,
@@ -124,6 +150,7 @@ export function ChatPanel() {
     setTyping,
     mediaState,
     settings,
+    updateSettings,
     setSpeechCues,
     setAvatarSpeaking,
     setSpeechStartTime,
@@ -132,6 +159,16 @@ export function ChatPanel() {
   } = useSarahStore();
 
   const isMobile = useIsMobile();
+  const [communicationTarget,setCommunicationTarget]=useState<"gcaios"|"world_avatar">("gcaios");
+  const [backendLock,setBackendLock]=useState<boolean|null>(null);
+  const refreshSourcePolicy=useCallback(async()=>{
+    try {
+      const data=await apiFetch<{ok?:boolean;settings?:{local_only?:boolean;source_policy_observed?:boolean;safe_mode?:boolean;force_offline?:boolean;web_research_enabled?:boolean;api_research_enabled?:boolean}}>("/api/settings",{cache:"no-store",timeoutMs:5000});
+      const policy=data.settings;
+      setBackendLock(policy?.source_policy_observed===true?Boolean(policy.local_only||policy.safe_mode||policy.force_offline||(!policy.web_research_enabled&&!policy.api_research_enabled)):null);
+    } catch {setBackendLock(null);}
+  },[]);
+  useEffect(()=>{void refreshSourcePolicy();},[refreshSourcePolicy]);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -524,11 +561,28 @@ export function ChatPanel() {
     let cleanForBackend = clean;
     if (!clean) return;
     if (isTyping) return;
+    if(communicationTarget==="world_avatar" && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)){toast.error("World Avatar chat requires the local same-origin bridge.");return;}
+    if(communicationTarget==="world_avatar" && files?.length){toast.error("Switch to GCAIOS for attachments and file operations.");return;}
+    // Explicit /forge handoff opens an editable NAILDE draft. Chat never
+    // submits an agent launch, approval, or shell command on this route.
+    if (communicationTarget==="gcaios" && !files?.length && /^\/forge(?:\s+|$)/i.test(clean)) {
+      const objective = clean.replace(/^\/forge\s*/i, "").trim().slice(0, 1200);
+      addMessage({ role: "user", content: clean });
+      if (!objective) {
+        addMessage({ role: "assistant", content: "Usage: /forge <mission objective>. No agent was launched." });
+        return;
+      }
+      try { window.sessionStorage.setItem("sarah:forge:pending-objective", objective); } catch { /* optional */ }
+      useNavigationStore.getState().setCurrentScreen("nailde");
+      window.dispatchEvent(new CustomEvent("sarah:forge-open", { detail: { objective } }));
+      addMessage({ role: "assistant", content: "Opened SMAgent Forge in NAILDE with a mission draft. A sandbox workspace and governed seal are required before evaluation; no execution occurred." });
+      return;
+    }
 
     // If user is near bottom, keep it pinned there as new content comes in
     shouldAutoScrollRef.current = true;
 
-    addMessage({ role: "user", content: clean, attachments: (files||[]).map((f:any, i:number)=>({ id: `${Date.now()}_${i}`, name: f.name, type: f.type || "application/octet-stream", size: f.size })) });
+    addMessage({ role: "user", content: clean, meta:{communication_target:communicationTarget}, attachments: (files||[]).map((f:any, i:number)=>({ id: `${Date.now()}_${i}`, name: f.name, type: f.type || "application/octet-stream", size: f.size })) });
     setTyping(true);
 
 // -------------------------------------------------------------------
@@ -540,7 +594,7 @@ const cmd = (clean || "").trim().toLowerCase();
 const hasFiles = Array.isArray(files) && files.length > 0;
 const repairApprovalCommand = normalizeRepairApprovalCommand(clean);
 
-if (repairApprovalCommand) {
+if (repairApprovalCommand && communicationTarget==="gcaios") {
   await handleRepairApprovalCommand(repairApprovalCommand);
   return;
 }
@@ -629,14 +683,15 @@ if (hasFiles) {
 
 
     try {
-      await api.avatar.setListening(true);
-      postAvatarEvent("busy").catch(() => {});
+      if(communicationTarget==="gcaios") await api.avatar.setListening(true);
+      if(communicationTarget==="gcaios") postAvatarEvent("busy").catch(() => {});
     } catch {}
 
     let requestController: AbortController | null = null;
 
     try {
-      const messageHistory = messages.map((m) => ({ role: m.role, content: m.content }));
+      // Never feed World observation turns into a general provider's history.
+      const messageHistory = communicationTarget==="world_avatar" ? [] : messages.filter(m=>m.meta?.communication_target!=="world_avatar").map((m) => ({ role: m.role, content: m.content }));
       messageHistory.push({ role: "user" as const, content: cleanForBackend });
 
       requestController = new AbortController();
@@ -646,6 +701,8 @@ if (hasFiles) {
         conversationId: activeThreadId || undefined,
         lane: String((settings as any)?.mode || "any"),
         localOnly: Boolean((settings as any)?.localOnlyMode || (settings as any)?.mode === "local"),
+        communicationTarget,
+        worldObservation: communicationTarget==="world_avatar"&&!document.hidden?worldObservationChannel.readForChat():undefined,
         signal: requestController.signal,
       });
 
@@ -656,7 +713,23 @@ if (hasFiles) {
 
       if (response?.error) {
         toast.error(response.error);
-        addMessage({ role: "assistant", content: response.content || response.reply || response.error || "SarahMemory returned an error without a presentable diagnostic." });
+        if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
+        // Preserve task and approval metadata even if execution was blocked.
+        addMessage({
+          role: "assistant",
+          content: response.content || response.reply || response.error || "SarahMemory returned an error without a presentable diagnostic.",
+          response_type: response.response_type || "command_error_card",
+          chips: response.chips,
+          actions: response.actions,
+          pending_action_id: response.pending_action_id,
+          mission_id: response.mission_id,
+          task_id: response.task_id,
+          task: response.task,
+          tasks: response.tasks,
+          pending_actions: response.pending_actions,
+          capability: response.capability,
+          meta: {...response.meta,communication_target:communicationTarget},
+        });
         return;
       }
 
@@ -674,14 +747,20 @@ if (hasFiles) {
         pending_actions: response.pending_actions,
         capability: response.capability,
         images: response.images,
-        meta: response.meta,
+        meta: {...response.meta,communication_target:communicationTarget},
       });
-      dispatchAssistantActions(response);
-
-      startAvatarSpeaking(response);
+      // A denied or failed task must not trigger success-state avatar actions.
+      if (response.blocked || response.ok === false) {
+        if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
+        return;
+      }
+      if(communicationTarget==="gcaios"){
+        dispatchAssistantActions(response);
+        startAvatarSpeaking(response);
+      }
 
       // IMPORTANT: this is now hit for *normal sends* and *follow-ups/regenerate*
-      if (mediaState.voiceEnabled && settings.autoSpeak) {
+      if (communicationTarget==="gcaios" && mediaState.voiceEnabled && settings.autoSpeak) {
         await speakResponse(response.content);
       }
     } catch (error) {
@@ -689,30 +768,47 @@ if (hasFiles) {
         return;
       }
       console.error("Chat send error:", error);
-      postAvatarEvent("error").catch(() => {});
+      if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
       setTyping(false);
       toast.error("Failed to send message");
       addMessage({
         role: "assistant",
         content: "I'm having trouble connecting right now. Please try again in a moment.",
+        meta:{communication_target:communicationTarget},
       });
     } finally {
       if (requestController && activeChatAbortRef.current === requestController) {
         activeChatAbortRef.current = null;
       }
       try {
-        await api.avatar.setListening(false);
+        if(communicationTarget==="gcaios") await api.avatar.setListening(false);
       } catch {}
     }
   };
 
   // Dynamic padding so bottom never hides behind composer/dock
   const messagesPaddingBottom = isMobile
-    ? "calc(var(--composer-h,72px) + var(--dock-h,56px) + env(safe-area-inset-bottom) + 12px)"
+    ? "12px"
     : "calc(var(--composer-h,72px) + 12px)";
 
   return (
     <div className="h-full w-full flex flex-col min-h-0 overflow-hidden">
+      <div className="shrink-0 flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <label className="flex min-w-0 items-center gap-2">Talk to
+          <select aria-label="Communication target" disabled={isTyping} value={communicationTarget} onChange={e=>setCommunicationTarget(e.target.value==="world_avatar"?"world_avatar":"gcaios")} className="min-h-9 min-w-0 rounded border border-border bg-background px-2 text-foreground">
+            <option value="gcaios">GCAIOS</option><option value="world_avatar">World Avatar</option>
+          </select>
+        </label>
+        <label className="flex min-w-0 items-center gap-2">Source
+          <select aria-label="Chat source mode" disabled={isTyping||communicationTarget==="world_avatar"} value={communicationTarget==="world_avatar"?"local":settings.localOnlyMode?"local":String(settings.mode||"any").toLowerCase()} onChange={e=>updateSettings({mode:e.target.value,localOnlyMode:e.target.value==="local"})} className="min-h-9 rounded border border-border bg-background px-2 text-foreground">
+            <option value="any">ANY</option><option value="auto">AUTO</option><option value="local">LOCAL</option><option value="web">WEB</option><option value="api">API</option>
+          </select>
+        </label>
+        <span role="status">{communicationTarget==="world_avatar"?"Local simulation only · read only":`Requested: ${String(settings.mode||"any").toUpperCase()} · ${settings.localOnlyMode||settings.mode==="local"?"request offline":backendLock===true?"backend sources restricted":backendLock===false?"backend network eligible; governance applies":"backend policy unknown"}`}</span>
+        <button type="button" onClick={()=>void refreshSourcePolicy()} className="min-h-9 rounded border border-border px-2">Refresh policy</button>
+        {communicationTarget==="gcaios"&&backendLock===true&&<p className="w-full text-muted-foreground">ANY cannot override backend locality, safe mode, force-offline or disabled source flags. Review owner-controlled backend settings, then restart and refresh.</p>}
+      </div>
+      <ChatWorldObservation />
       {/* Messages Area - ONLY scrollable element */}
       <div
         ref={scrollContainerRef}
@@ -721,7 +817,7 @@ if (hasFiles) {
       >
         <div className="max-w-3xl mx-auto space-y-3 sm:space-y-4">
           {messages.map((message) => (
-            <ChatMessage key={(message as any).id} message={message} onSendFollowUp={sendText} />
+            <ChatMessage key={(message as any).id} message={message} onSendFollowUp={communicationTarget==="gcaios"&&message.meta?.communication_target!=="world_avatar"?sendText:undefined} />
           ))}
           {isTyping && <TypingIndicator />}
 

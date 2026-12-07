@@ -1,193 +1,30 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
+import { createAvatarWorldScene, createScene, type ThemeSceneId } from "@/lib/themeScenes";
+import { useSarahStore } from "@/stores/useSarahStore";
 
-interface AvatarBackgroundProps {
-  className?: string;
-}
+interface AvatarBackgroundProps { className?: string; enabled?: boolean; worldRef?: RefObject<HTMLCanvasElement>; mode?: ThemeSceneId|"none"|"custom"; customImage?: File|null; onImageError?: (message:string)=>void; }
 
-/**
- * Tron-style animated background.
- * Later: you can overlay an image/video background provided by backend “scene spec”
- * inside Avatar3D (SceneBackground) without changing this file.
- */
-export function AvatarBackground({ className }: AvatarBackgroundProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    let animationId = 0;
-
-    type Particle = {
-      x: number;
-      y: number;
-      vx: number;
-      vy: number;
-      size: number;
-      alpha: number;
-      color: string;
-    };
-
-    type CircuitLine = {
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
-      progress: number;
-      speed: number;
-      color: string;
-      glowIntensity: number;
-    };
-
-    let particles: Particle[] = [];
-    let circuitLines: CircuitLine[] = [];
-
-    const resize = () => {
-      canvas.width = canvas.offsetWidth;
-      canvas.height = canvas.offsetHeight;
-    };
-
-    const createParticles = () => {
-      particles = [];
-      const count = Math.floor((canvas.width * canvas.height) / 8000);
-      for (let i = 0; i < count; i++) {
-        particles.push({
-          x: Math.random() * canvas.width,
-          y: Math.random() * canvas.height,
-          vx: (Math.random() - 0.5) * 0.3,
-          vy: (Math.random() - 0.5) * 0.3,
-          size: Math.random() * 2 + 0.5,
-          alpha: Math.random() * 0.5 + 0.2,
-          color: Math.random() > 0.5 ? "#00d4ff" : "#00ffcc",
-        });
-      }
-    };
-
-    const createCircuitLines = () => {
-      circuitLines = [];
-      const count = 8;
-      for (let i = 0; i < count; i++) {
-        const isHorizontal = Math.random() > 0.5;
-        const startX = isHorizontal ? 0 : Math.random() * canvas.width;
-        const startY = isHorizontal ? Math.random() * canvas.height : 0;
-        const endX = isHorizontal ? canvas.width : startX;
-        const endY = isHorizontal ? startY : canvas.height;
-
-        circuitLines.push({
-          x1: startX,
-          y1: startY,
-          x2: endX,
-          y2: endY,
-          progress: Math.random(),
-          speed: 0.002 + Math.random() * 0.003,
-          color: Math.random() > 0.5 ? "rgba(0, 212, 255, 0.6)" : "rgba(0, 255, 204, 0.6)",
-          glowIntensity: 0.3 + Math.random() * 0.4,
-        });
-      }
-    };
-
-    const drawGrid = () => {
-      ctx.strokeStyle = "rgba(0, 212, 255, 0.05)";
-      ctx.lineWidth = 0.5;
-      const gridSize = 40;
-
-      for (let x = 0; x < canvas.width; x += gridSize) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, canvas.height);
-        ctx.stroke();
-      }
-
-      for (let y = 0; y < canvas.height; y += gridSize) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(canvas.width, y);
-        ctx.stroke();
-      }
-    };
-
-    const drawParticle = (p: Particle) => {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-      ctx.fillStyle = p.color;
-      ctx.globalAlpha = p.alpha;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    };
-
-    const drawCircuitLine = (line: CircuitLine) => {
-      const x = line.x1 + (line.x2 - line.x1) * line.progress;
-      const y = line.y1 + (line.y2 - line.y1) * line.progress;
-
-      const gradient = ctx.createRadialGradient(x, y, 0, x, y, 30);
-      gradient.addColorStop(0, line.color);
-      gradient.addColorStop(1, "transparent");
-
-      ctx.beginPath();
-      ctx.arc(x, y, 3, 0, Math.PI * 2);
-      ctx.fillStyle = gradient;
-      ctx.globalAlpha = line.glowIntensity;
-      ctx.fill();
-      ctx.globalAlpha = 1;
-
-      ctx.beginPath();
-      ctx.arc(x, y, 1.5, 0, Math.PI * 2);
-      ctx.fillStyle = "#fff";
-      ctx.fill();
-    };
-
-    const animate = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      drawGrid();
-
-      particles.forEach((p) => {
-        p.x += p.vx;
-        p.y += p.vy;
-
-        if (p.x < 0) p.x = canvas.width;
-        if (p.x > canvas.width) p.x = 0;
-        if (p.y < 0) p.y = canvas.height;
-        if (p.y > canvas.height) p.y = 0;
-
-        drawParticle(p);
-      });
-
-      circuitLines.forEach((line) => {
-        line.progress += line.speed;
-        if (line.progress > 1) {
-          line.progress = 0;
-          line.glowIntensity = 0.3 + Math.random() * 0.4;
-        }
-        drawCircuitLine(line);
-      });
-
-      animationId = requestAnimationFrame(animate);
-    };
-
-    const onResize = () => {
-      resize();
-      createParticles();
-      createCircuitLines();
-    };
-
-    onResize();
-    animate();
-    window.addEventListener("resize", onResize);
-
-    return () => {
-      cancelAnimationFrame(animationId);
-      window.removeEventListener("resize", onResize);
-    };
-  }, []);
-
-  return (
-    <canvas
-      ref={canvasRef}
-      className={`absolute inset-0 w-full h-full ${className || ""}`}
-      style={{ background: "linear-gradient(135deg, hsl(220 20% 7%) 0%, hsl(220 25% 4%) 100%)" }}
-    />
-  );
+/** Same Light ecosystem renderer, read-only. No extra civilization ticks or learning writes. */
+export function AvatarBackground({ className, enabled = true, worldRef, mode="light", customImage, onImageError }: AvatarBackgroundProps) {
+  const ownRef=useRef<HTMLCanvasElement>(null);const canvasRef=worldRef??ownRef;
+  const remember=useSarahStore(s=>s.settings.themeSceneRememberLearning===true);
+  const seed=useSarahStore(s=>s.settings.themeSceneSeed??314159);
+  const animated=useSarahStore(s=>s.settings.themeSceneAnimated!==false && s.settings.themeSceneReduceMotion!==true);
+  useEffect(()=>{
+    const canvas=canvasRef.current;if(!canvas||!enabled)return;
+    const ctx=canvas.getContext('2d',{alpha:false});if(!ctx)return;
+    const motion=window.matchMedia('(prefers-reduced-motion: reduce)');
+    let storage:Storage|undefined;try{if(remember)storage=window.localStorage;}catch{/* unavailable */}
+    let raf=0,last=0,clock=0,disposed=false,renderer:ReturnType<typeof createAvatarWorldScene>|undefined;
+    let image:HTMLImageElement|undefined,url:string|undefined;
+    const drawCustom=()=>{ctx.fillStyle="#020617";ctx.fillRect(0,0,canvas.width,canvas.height);if(image?.naturalWidth){const scale=Math.max(canvas.width/image.naturalWidth,canvas.height/image.naturalHeight),w=image.naturalWidth*scale,h=image.naturalHeight*scale;ctx.drawImage(image,(canvas.width-w)/2,(canvas.height-h)/2,w,h);}};
+    if(mode==="custom"&&customImage){url=URL.createObjectURL(customImage);image=new Image();image.onload=()=>{if(disposed)return;if(image!.naturalWidth*image!.naturalHeight>16000000){image=undefined;onImageError?.("Image exceeds 16 megapixels.");}drawCustom();};image.onerror=()=>{if(!disposed)onImageError?.("Image could not be decoded.");};image.src=url;}
+    const stop=()=>{if(raf)cancelAnimationFrame(raf);raf=0;last=0;};
+    const frame=(now:number)=>{raf=0;if(disposed||document.hidden||motion.matches||!animated)return;if(!last)last=now;if(now-last>=1000/12){const dt=Math.min(.1,(now-last)/1000);last=now;clock+=dt;renderer?.(clock,dt);}raf=requestAnimationFrame(frame);};
+    const sync=()=>{stop();if(!disposed&&!document.hidden&&animated&&!motion.matches&&mode!=="none"&&mode!=="custom")raf=requestAnimationFrame(frame);};
+    const resize=()=>{const rect=canvas.getBoundingClientRect();if(!rect.width||!rect.height)return;const scale=Math.min(1,960/rect.width,540/rect.height),w=Math.max(1,Math.round(rect.width*scale)),h=Math.max(1,Math.round(rect.height*scale));if(renderer&&canvas.width===w&&canvas.height===h)return;canvas.width=w;canvas.height=h;renderer=mode==="light"?createAvatarWorldScene(ctx,w,h,seed,storage):mode==="custom"||mode==="none"?drawCustom:createScene(ctx,mode,w,h,seed,"low",undefined,undefined,true);renderer(clock,0);sync();};
+    const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(resize):undefined;observer?.observe(canvas);window.addEventListener('resize',resize);document.addEventListener('visibilitychange',sync);motion.addEventListener('change',sync);resize();
+    return()=>{disposed=true;stop();if(image){image.onload=null;image.onerror=null;}if(url)URL.revokeObjectURL(url);observer?.disconnect();window.removeEventListener('resize',resize);document.removeEventListener('visibilitychange',sync);motion.removeEventListener('change',sync);};
+  },[enabled,remember,seed,animated,canvasRef,mode,customImage,onImageError]);
+  return enabled?<canvas ref={canvasRef} aria-label={`Avatar backdrop: ${mode}`} className={`pointer-events-none absolute inset-0 w-full h-full ${className||''}`} style={{background:'#020617'}}/>:null;
 }

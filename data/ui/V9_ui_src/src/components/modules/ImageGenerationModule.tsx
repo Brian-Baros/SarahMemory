@@ -88,7 +88,6 @@ export function ImageGenerationModule() {
       });
 
       clearInterval(progressInterval);
-      setProgress(100);
 
       if ((response as any)?.ok === false || (response as any)?.fallback) {
         throw new Error((response as any)?.error || 'image_backend_unavailable');
@@ -98,6 +97,7 @@ export function ImageGenerationModule() {
       if (!resultUrl && !preview) {
         throw new Error('image_generation_returned_no_artifact');
       }
+      setProgress(100);
 
       const itemId = addItem('image', {
         type: 'image',

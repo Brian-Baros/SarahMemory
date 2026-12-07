@@ -181,14 +181,14 @@ function followUpButtonClassName(action: string): string {
   const normalized = normalizeControlledRepairFollowUp(action).toLowerCase();
 
   if (normalized === "accept fix" || normalized === "yes") {
-    return "h-8 bg-emerald-500/20 border border-emerald-400/40 text-emerald-100 hover:bg-emerald-500/30";
+    return "h-8 bg-emerald-800 border border-emerald-700 text-white hover:bg-emerald-700";
   }
 
   if (normalized === "reject fix" || normalized === "no - rollback") {
-    return "h-8 bg-red-500/20 border border-red-400/40 text-red-100 hover:bg-red-500/30";
+    return "h-8 bg-red-800 border border-red-700 text-white hover:bg-red-700";
   }
 
-  return "h-8 bg-white/5 border border-white/10 text-white/80 hover:bg-white/10";
+  return "h-8 bg-secondary border border-border text-secondary-foreground hover:bg-accent hover:text-accent-foreground";
 }
 
 
@@ -197,6 +197,7 @@ function followUpButtonClassName(action: string): string {
 // ------------------------------
 export function ChatMessage({ message, onSendFollowUp }: Props) {
   const isUser = message.role === "user";
+  const worldTurn=message.meta?.communication_target==="world_avatar";
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
 
   // We need store messages so Regenerate + followups can locate the prompt/answer context
@@ -226,7 +227,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
   const followUps = !isUser && operationalChips.length === 0 ? ["Explain simpler", "Give steps", "Show example", "Summarize"] : [];
 
   // Prefer bracket suggestions if present, otherwise fall back to static followUps
-  const suggestionsToShow = !isUser && bracketSuggestions.length > 0 ? bracketSuggestions : followUps;
+  const suggestionsToShow = worldTurn || !onSendFollowUp ? [] : !isUser && bracketSuggestions.length > 0 ? bracketSuggestions : followUps;
 
   const dispatchReturnedActions = (actions: any[]) => {
     if (!Array.isArray(actions) || actions.length === 0) return;
@@ -427,15 +428,16 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
       <div className={cn("max-w-[85%] sm:max-w-[75%] space-y-2", isUser && "items-end")}>
         {/* Message Bubble */}
         <div className={cn("px-4 py-2.5 whitespace-pre-wrap", isUser ? "bubble-user" : "bubble-assistant")}>
+          {worldTurn&&<p className="mb-1 text-xs font-medium text-muted-foreground">World Avatar · local simulation</p>}
           <p className="text-sm leading-relaxed break-words">{finalText || message.content}</p>
 
           {!isUser && (cardTitle || task || operationalChips.length > 0) && (
-            <div className="mt-3 rounded-md border border-white/10 bg-black/20 p-3 text-xs text-white/80">
+            <div className="mt-3 rounded-md border border-border bg-background p-3 text-xs text-foreground">
               {cardTitle && (
                 <div className="mb-2 flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-white">{cardTitle}</span>
+                  <span className="font-semibold text-foreground">{cardTitle}</span>
                   {pendingActionId && (
-                    <span className="rounded bg-amber-400/10 px-2 py-0.5 text-amber-100">
+                    <span className="rounded bg-amber-800 px-2 py-0.5 text-white">
                       {pendingActionId}
                     </span>
                   )}
@@ -443,10 +445,10 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
               )}
               {task && (
                 <div className="mb-2 grid gap-1 sm:grid-cols-2">
-                  <div>Status: <span className="text-white">{String(task.status || "unknown")}</span></div>
-                  <div>Capability: <span className="text-white">{String(task.capability || "unknown")}</span></div>
-                  <div>Target: <span className="text-white">{String(task.target || "unknown")}</span></div>
-                  <div>Step: <span className="text-white">{String(task.current_step || "unknown")}</span></div>
+                  <div>Status: <span className="text-foreground">{String(task.status || "unknown")}</span></div>
+                  <div>Capability: <span className="text-foreground">{String(task.capability || "unknown")}</span></div>
+                  <div>Target: <span className="text-foreground">{String(task.target || "unknown")}</span></div>
+                  <div>Step: <span className="text-foreground">{String(task.current_step || "unknown")}</span></div>
                 </div>
               )}
               {operationalChips.length > 0 && (
@@ -459,10 +461,10 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
                       className={cn(
                         "h-8 border text-xs",
                         chip.action === "approve_pending_action"
-                          ? "border-emerald-400/40 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30"
+                          ? "border-emerald-700 bg-emerald-800 text-white hover:bg-emerald-700"
                           : chip.action === "deny_pending_action"
-                            ? "border-red-400/40 bg-red-500/20 text-red-100 hover:bg-red-500/30"
-                            : "border-white/10 bg-white/5 text-white/80 hover:bg-white/10"
+                            ? "border-red-700 bg-red-800 text-white hover:bg-red-700"
+                            : "border-border bg-secondary text-secondary-foreground hover:bg-accent hover:text-accent-foreground"
                       )}
                       onClick={() => handleOperationalChip(chip)}
                       title={String(chip.action || chip.label)}
@@ -482,7 +484,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+                className="h-8 w-8 text-muted-foreground hover:text-accent-foreground hover:bg-accent"
                 onClick={copyToClipboard}
                 title="Copy"
               >
@@ -492,8 +494,9 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+                className="h-8 w-8 text-muted-foreground hover:text-accent-foreground hover:bg-accent"
                 onClick={handleRegenerate}
+                disabled={worldTurn||!onSendFollowUp}
                 title="Regenerate"
               >
                 <RefreshCw className="h-4 w-4" />
@@ -502,7 +505,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+                className="h-8 w-8 text-muted-foreground hover:text-accent-foreground hover:bg-accent"
                 onClick={() => handleFeedback("like")}
                 title="Like"
               >
@@ -512,7 +515,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-8 w-8 text-white/60 hover:text-white hover:bg-white/10"
+                className="h-8 w-8 text-muted-foreground hover:text-accent-foreground hover:bg-accent"
                 onClick={() => handleFeedback("dislike")}
                 title="Dislike"
               >
