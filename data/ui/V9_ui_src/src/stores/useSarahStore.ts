@@ -307,7 +307,7 @@ interface SarahState {
   // Messages
   messages: Message[];
   isTyping: boolean;
-  addMessage: (message: Omit<Message, "id" | "timestamp">) => string;
+  addMessage: (message: Omit<Message, "id" | "timestamp">, targetThreadId?: string | null) => string;
   clearMessages: () => void;
   setTyping: (typing: boolean) => void;
 
@@ -315,6 +315,7 @@ interface SarahState {
   threads: ChatThread[];
   activeThreadId: string | null;
   setActiveThread: (id: string | null) => void;
+  loadThreadMessages: (id: string, incoming: Omit<Message, "id" | "timestamp">[]) => boolean;
   setThreads: (threads: ChatThread[]) => void;
 
   // Contacts
@@ -538,13 +539,15 @@ export const useSarahStore = create<SarahState>()(
       messages: [],
       isTyping: false,
 
-      addMessage: (message) => {
+      addMessage: (message, targetThreadId) => {
         const id = generateId();
         const normalizedMessage = normalizeChatThreadMessage(message, id);
 
         set((state) => {
-          const activeId = state.activeThreadId || `thread_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const activeId = targetThreadId || state.activeThreadId || `thread_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const backgroundReply = Boolean(targetThreadId && targetThreadId !== state.activeThreadId);
           const existingThread = (state.threads || []).find((t: any) => String(t?.id) === activeId) as any;
+          if (backgroundReply && !existingThread) return state; // do not recreate a deleted conversation
           const existingMessages = Array.isArray(existingThread?.messages) ? existingThread.messages : [];
           const nextThreadMessages = [...existingMessages, normalizedMessage];
           const firstUser = nextThreadMessages.find((m: any) => String(m?.role || "") === "user");
@@ -563,8 +566,8 @@ export const useSarahStore = create<SarahState>()(
           const otherThreads = (state.threads || []).filter((t: any) => String(t?.id) !== activeId);
 
           return {
-            activeThreadId: activeId,
-            messages: [...state.messages, normalizedMessage],
+            activeThreadId: backgroundReply ? state.activeThreadId : activeId,
+            messages: backgroundReply ? state.messages : [...state.messages, normalizedMessage],
             threads: [updatedThread, ...otherThreads],
           };
         });
@@ -578,7 +581,26 @@ export const useSarahStore = create<SarahState>()(
       // Chat threads
       threads: [],
       activeThreadId: null,
-      setActiveThread: (id) => set({ activeThreadId: id }),
+      setActiveThread: (id) => set((state) => {
+        if (state.activeThreadId === id) return state;
+        const thread = state.threads.find(t => t.id === id) as (ChatThread & { messages?: Message[] }) | undefined;
+        return { activeThreadId: id, messages: Array.isArray(thread?.messages) ? [...thread.messages] : [] };
+      }),
+      loadThreadMessages: (id, incoming) => {
+        let applied = false;
+        set((state) => {
+          if (state.activeThreadId !== id || !incoming.length) return state;
+          const existing = state.threads.find(t => t.id === id) as (ChatThread & { messages?: Message[] }) | undefined;
+          // A remote response must not overwrite a newer local turn or strip
+          // lane/anchor metadata from an already-loaded local transcript.
+          if (state.messages.length || existing?.messages?.length) return state;
+          const loaded = incoming.map(m => normalizeChatThreadMessage(m, generateId()));
+          const thread = { ...existing, id, title: existing?.title || deriveThreadTitle(loaded.find(m => m.role === "user")?.content || "Conversation"), preview: loaded[loaded.length - 1].content, timestamp: loaded[loaded.length - 1].timestamp, messageCount: loaded.length, messages: loaded };
+          applied = true;
+          return { messages: loaded, threads: [thread, ...state.threads.filter(t => t.id !== id)] };
+        });
+        return applied;
+      },
       setThreads: (threads) => set({ threads }),
 
       // Contacts
