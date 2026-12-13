@@ -1055,6 +1055,9 @@ def _sm_try_sml_source_authority_route(text: str, *, local_only: bool = True, in
                 if bounded.get("ok") and isinstance(bounded.get("value"), dict):
                     research = bounded.get("value")
                     research_meta = research.get("metadata") if isinstance(research.get("metadata"), dict) else {}
+                    if isinstance(research_meta.get("provider_attempts"), list):
+                        meta["provider_attempts"] = research_meta["provider_attempts"][:8]
+                    meta["research_cache_hit"] = research_meta.get("research_cache_hit") is True
                     meta["research_policy"] = {key: research_meta.get(key) for key in (
                         "requested_mode", "web_allowed", "external_api_allowed",
                         "local_only_policy", "safe_mode_policy", "force_offline_policy",
@@ -3324,6 +3327,7 @@ def _sm_v9_action_authority_preflight(path: str, method: str, payload: dict | No
             "/run_automation_trigger",
             "/api/cognitive/self-improvement/start",
             "/api/cognitive/self-improvement/tick",
+            "/api/models/managed-acquisition",
         }
         or p.startswith("/api/devbridge/apply-approved")
         or p.startswith("/api/devbridge/rollback")
@@ -3352,6 +3356,10 @@ def _sarahmemory_api_firewall_preflight():
         path = str(getattr(request, "path", "") or "")
         method = str(getattr(request, "method", "") or "GET").upper()
         remote_addr = str(getattr(request, "remote_addr", "") or "")
+
+        if method == "POST" and path in {"/api/chat", "/api/v1/chat", "/chat"}:
+            g.sm_source_request_id = os.urandom(16).hex()
+            g.sm_r14_chat_started = time.monotonic()
 
         # Local-only mode permits normal local UI/API calls while preventing
         # outside hosts from triggering write/action endpoints unless explicitly
@@ -3388,6 +3396,11 @@ def _sarahmemory_api_firewall_preflight():
             "webcam_overlay", "vision_screen_live_submit", "hal_theme_observation", "vision_screen_analyze")
         if typed_camera and (not callable(_sm_agent_firewall_camera_inspect) or not callable(_sm_agent_firewall_inspect)):
             return jsonify({"ok": False, "error": "camera_firewall_unavailable"}), 503
+        # Chat must not dispatch a provider if its required firewall is unavailable.
+        chat_write = method == "POST" and path in {"/api/chat", "/api/v1/chat", "/chat"}
+        if chat_write and not callable(_sm_agent_firewall_inspect):
+            return jsonify({"ok": False, "error": "agent_firewall_denied", "decision": "DENY",
+                            "reason": "firewall_inspector_unavailable"}), 403
         if callable(_sm_agent_firewall_inspect):
             payload = {
                 "path": path,
@@ -3405,6 +3418,10 @@ def _sarahmemory_api_firewall_preflight():
                     host_url=request.host_url, origin=origin, fetch_site=str(request.headers.get("Sec-Fetch-Site") or ""))
             else:
                 verdict = _sm_agent_firewall_inspect(payload, source="api.server.app.before_request", remote_addr=remote_addr)
+            if chat_write and (not isinstance(verdict, dict) or verdict.get("verdict") not in
+                               {"ALLOW", "DENY", "REQUIRE_REVIEW", "REQUIRE_LOCAL_OR_ARMED"}):
+                return jsonify({"ok": False, "error": "agent_firewall_denied", "decision": "DENY",
+                                "reason": "firewall_verdict_invalid"}), 403
             if verdict.get("verdict") == "DENY":
                 reason = str(verdict.get("reason") or "AgentFirewall denied this request.")
                 hits = verdict.get("hits", [])[:5]
@@ -3476,6 +3493,9 @@ def _sarahmemory_api_firewall_preflight():
             if _authority_response is not None:
                 return _authority_response
     except Exception:
+        if str(getattr(request, "method", "") or "").upper() == "POST" and getattr(request, "path", "") in {"/api/chat", "/api/v1/chat", "/chat"}:
+            return jsonify({"ok": False, "error": "agent_firewall_denied", "decision": "DENY",
+                            "reason": "firewall_preflight_failed"}), 403
         if getattr(request, "path", "") in {"/api/vision/frame/submit", "/api/vision/analyze"}:
             return jsonify({"ok": False, "error": "camera_firewall_inspection_failed"}), 503
         return None
@@ -7841,24 +7861,49 @@ def _sm_r14_local_llm_once(question: str, *, intent: str, route: str) -> tuple[s
             "Keep the answer clear, concise, and useful.\n\n"
             f"Question: {question}"
         )
-        result = fn(
-            prompt,
-            provider="local_llm",
-            intent=("howto" if procedural else (intent or "question")),
-            tone="clear",
-            complexity="adult",
-            max_tokens=360 if procedural else 300,
-            temperature=0.30,
-            meta={
-                "route": route,
-                "research_access": False,
-                "vector_access": False,
-                "dataset_pool_scan": False,
-                "mechanical_scan_blocked": True,
-                "storage_policy": "project_data_exact_cache_then_local_llm_only",
-                "logiccalc_lane_guard": _sm_logiccalc_lane_guard_for_answer(question, "answer"),
-            },
-        )
+        try:
+            from SarahMemoryLLM import managed_model_policy, managed_local_text_candidate
+        except ImportError:
+            managed_model_policy = lambda: {"mode": "legacy"}
+        managed = None
+        model_deadline = time.monotonic() + 40.0
+        if managed_model_policy().get("mode") != "legacy":
+            managed = managed_local_text_candidate(question, intent=intent, budget_seconds=40)
+            answer = _SMAPI._sm_sanitize_llm_text(managed.get("answer", ""))
+            if managed.get("ok") and answer and not _sm_fast_is_low_quality_answer(answer, question):
+                return answer, {"local_llm_status": "hit", "local_llm_source": "managed_local_ollama_candidate",
+                    "local_llm_model": managed.get("model_used"), "model_passes": managed.get("passes", []),
+                    "candidate_only": True, "verified": False, "do_not_learn": True}
+            managed_error = managed.get("error", "empty_or_unusable_candidate")
+            if managed.get("fallback_safe") is not True:
+                return None, {"local_llm_status": "miss", "local_llm_error": managed_error}
+        else:
+            managed_error = None
+        def invoke():
+            return fn(
+                prompt,
+                provider="local_llm",
+                intent=("howto" if procedural else (intent or "question")),
+                tone="clear",
+                complexity="adult",
+                max_tokens=360 if procedural else 300,
+                temperature=0.30,
+                do_not_persist=True, no_cache=True,
+                meta={
+                    "route": route, "lane": "local", "local_only": True, "do_not_persist": True, "no_cache": True,
+                    "research_access": False,
+                    "vector_access": False,
+                    "dataset_pool_scan": False,
+                    "mechanical_scan_blocked": True,
+                    "storage_policy": "project_data_exact_cache_then_local_llm_only",
+                    "logiccalc_lane_guard": _sm_logiccalc_lane_guard_for_answer(question, "answer"),
+                },
+            )
+        if managed is not None:
+            from SarahMemoryLLM import managed_local_folder_recovery
+            result = managed_local_folder_recovery(managed, invoke, deadline=model_deadline)
+        else:
+            result = invoke()
         if not isinstance(result, dict):
             return None, {"local_llm_status": "bad_result"}
         answer = str(result.get("data") or result.get("reply") or result.get("response") or "").strip()
@@ -7868,9 +7913,9 @@ def _sm_r14_local_llm_once(question: str, *, intent: str, route: str) -> tuple[s
                 "local_llm_source": result.get("source"),
                 "local_llm_model": result.get("model_used"),
                 "local_llm_latency_ms": result.get("latency_ms"),
-                "local_llm_error": None,
+                "local_llm_error": None, "managed_prior_error": managed_error,
             }
-        return None, {"local_llm_status": "miss", "local_llm_error": result.get("error"), "local_llm_source": result.get("source")}
+        return None, {"local_llm_status": "miss", "local_llm_error": result.get("error"), "local_llm_source": result.get("source"), "managed_prior_error": managed_error}
     except Exception as exc:
         return None, {"local_llm_status": "error", "local_llm_error": str(exc)}
 
@@ -9193,6 +9238,31 @@ def _sm_v07_try_frontdoor_bundle(text: str, *, payload: dict | None = None, cont
     return None
 
 
+def _sm_owned_knowledge_bundle(text, *, governor, policy, world_context=False):
+    # Only the named local product/World owner surface. No broad filesystem or
+    # external discovery and no model fallback when an owner result is rejected.
+    if not world_context and not re.search(r"\bsarahmemory\b|\bmaintenance leviathan\b", str(text or ""), re.I):
+        return None
+    try:
+        if not _sm_module_approved("SarahMemoryNeuron", capability="router"):
+            return None
+        from SarahMemoryNeuron import neuron_owned_knowledge
+        result = neuron_owned_knowledge(text, meta={"governor": governor}, policy=policy, world_context=world_context)
+        if result is None:
+            return None
+        ok = result.get("accepted") is True
+        reply = result.get("reply") if ok else "The local design owner did not provide consistent evidence for that question."
+        meta = {"source": result.get("source") or "owned_knowledge_hold", "intent": "system_knowledge", "engine": "Neuron.Compare.owner_evidence",
+                "candidate_release_decision": result.get("decision"), "configuration_fidelity_checked": result.get("configuration_fidelity_checked") is True,
+                "owner_topic": result.get("topic"), "owner_schema": result.get("schema"), "verified": False,
+                "local_only": True, "do_not_learn": True, "do_not_persist": True, "execution_authority": False}
+        bundle = _sm_make_outward_bundle(reply, meta=meta, raw_answer=reply)
+        bundle["ok"] = ok
+        return bundle
+    except Exception:
+        return None
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 def api_chat():
     """
@@ -9218,7 +9288,9 @@ def api_chat():
             }), 200
 
         try:
-            g.sm_r14_chat_started = time.monotonic()
+            if not getattr(g, "sm_source_request_id", None):
+                g.sm_source_request_id = os.urandom(16).hex()
+                g.sm_r14_chat_started = time.monotonic()
             g.sm_r14_model_attempts = {}
             g.sm_r14_memory_allowed = False
         except Exception:
@@ -9458,6 +9530,20 @@ def api_chat():
         gov_trace = gov.get("trace") if isinstance(gov.get("trace"), dict) else {}
         routing_policy = gov.get("routing_policy") if isinstance(gov.get("routing_policy"), dict) else None
         try:
+            snapshot = get_config_snapshot()
+            flags = (routing_policy or {}).get("flags") or {}
+            g.sm_chat_source_policy = {
+                "backend_local_only": snapshot.get("local_only"), "request_local_only": bool(payload_local_only or explicit_local_lane),
+                "force_offline": snapshot.get("force_offline"), "safe_mode": bool(safe_mode or flags.get("SAFE_MODE")),
+                "governor_local_only": flags.get("LOCAL_ONLY_MODE"),
+                "governor_tier3": (routing_policy or {}).get("allowed_tiers", {}).get("tier3") is True,
+                "ui_network_permission": payload.get("external_api_allowed_by_ui_lane") is True,
+                "cognitive_online_enabled": snapshot.get("cognitive_online_enabled"),
+                "web_enabled": snapshot.get("web_research_enabled"), "api_enabled": snapshot.get("api_research_enabled"),
+            }
+        except Exception:
+            pass
+        try:
             g.sm_r14_memory_allowed = (gov_decision == "ALLOW" and gov.get("allow") is not False
                                        and not gov_require_user and isinstance(routing_policy, dict)
                                        and routing_policy.get("allowed_tiers", {}).get("tier2") is True
@@ -9483,6 +9569,12 @@ def api_chat():
                     from SarahMemoryCompare import validate_sovereign_agent_packet
                     comparison = validate_sovereign_agent_packet({"message_type": "observation", "bidirectional": False})
                     if comparison.get("passed") is True and comparison.get("direct_execution_allowed") is False:
+                        owned = _sm_owned_knowledge_bundle(text, governor=gov, policy=routing_policy, world_context=True)
+                        if isinstance(owned, dict):
+                            owned.setdefault("meta", {}).update(communication_target="world_avatar", execution_authority=False, do_not_learn=True, do_not_persist=True)
+                            owned["actions"] = []
+                            owned["chips"] = []
+                            return jsonify(owned), 200
                         result = world_avatar_chat_observation(text, world_observation)
                 except Exception:
                     result = {"ok": False, "reply": "World Avatar observation is unavailable."}
@@ -9495,6 +9587,14 @@ def api_chat():
             reply = result["reply"]
             return jsonify({"ok": bool(result.get("ok")), "reply": reply, "content": reply,
                             "presentation_reply": reply, "actions": [], "chips": [], "meta": meta}), 200
+
+        # The local owner is authoritative for configured self/World knowledge,
+        # even if an external answer lane is selected. Keep sensor requests on
+        # their existing evidence court and never send these owner records out.
+        if not _sm_text_looks_like_visual_request(text, payload, context_packet):
+            owned = _sm_owned_knowledge_bundle(text, governor=gov, policy=routing_policy)
+            if isinstance(owned, dict):
+                return jsonify(_sm_attach_reality_meta(owned, locals().get("reality_flow"))), 200
 
         # SML v0.8.2 governed front-door lanes: rails and local-state routes only.
         # General knowledge/advice/facts are intentionally excluded here; they
@@ -9558,7 +9658,7 @@ def api_chat():
         if isinstance(source_authority_bundle, dict):
             return jsonify(_sm_attach_reality_meta(source_authority_bundle, locals().get("reality_flow"))), 200
 
-        sml_universal_bundle = None if _sm_text_looks_like_visual_request(text, payload, context_packet) else _sm_try_sml_universal_cognitive_answer_bundle(
+        sml_universal_bundle = None if payload_lane in {"web", "api"} or _sm_text_looks_like_visual_request(text, payload, context_packet) else _sm_try_sml_universal_cognitive_answer_bundle(
             text,
             packet=locals().get("sml_packet"),
             local_only=local_only,
@@ -9607,7 +9707,7 @@ def api_chat():
                 and not bool(_rf_lane.get("execution_authority"))
             )
             _fast_answer_safe_definition_override = _sm_fast_is_safe_definition_question(text)
-            if not _sm_text_looks_like_visual_request(text, payload, context_packet) and _fast_answer_reality_allowed and (gov_decision in ("DEFER", "REQUIRE_USER") or (gov_decision == "DENY" and _fast_answer_safe_definition_override)):
+            if payload_lane not in {"web", "api"} and not _sm_text_looks_like_visual_request(text, payload, context_packet) and _fast_answer_reality_allowed and (gov_decision in ("DEFER", "REQUIRE_USER") or (gov_decision == "DENY" and _fast_answer_safe_definition_override)):
                 _presentation_gov = dict(gov) if isinstance(gov, dict) else {}
                 _presentation_gov.update({
                     "decision": "ALLOW",
@@ -9858,6 +9958,8 @@ def api_chat():
             are disabled. It only calls SarahMemoryResearch.get_local_research_data(),
             which is local/offline-safe.
             """
+            if payload_lane in {"web", "api"}:
+                return None
             try:
                 import SarahMemoryResearch as _SMResearch  # type: ignore
                 fn = getattr(_SMResearch, "get_local_research_data", None)
@@ -10089,7 +10191,7 @@ def api_chat():
                     recovery_started = time.monotonic()
                     recovered = None
                     recovery_outcome = "skipped"
-                    if not ntrace.get("r15_staged_answer") and _sm_r14_can_recover(nres_dict, gov, routing_policy, _sm_fast_is_low_risk_general_question(text)):
+                    if payload_lane not in {"web", "api"} and not ntrace.get("r15_staged_answer") and _sm_r14_can_recover(nres_dict, gov, routing_policy, _sm_fast_is_low_risk_general_question(text)):
                         recovery_outcome = "miss"
                         try:
                             candidate, witness = _sm_fast_advcu_local_answer(text, intent=resolved_intent, allow_learning_record=False)
@@ -10118,6 +10220,8 @@ def api_chat():
                                      "The backend offline lock or request locality setting is active. AUTO cannot use the web or external APIs until network access is explicitly enabled." if local_only else
                                      "I could not establish an answer from the available governed sources. "
                                      "The knowledge gap remains unresolved.")
+                        if payload_lane in {"web", "api"}:
+                            raw_reply = f"The requested {payload_lane.upper()} source did not produce a releasable answer. I did not substitute a local model answer for this request."
                         stages = ntrace.get("r15_answer_stages") or []
                         if stages:
                             raw_reply += "\n\nSource attempts: " + "; ".join(str(x.get("stage")) + " — " + str(x.get("outcome")) for x in stages[:5]) + "."
@@ -10127,6 +10231,8 @@ def api_chat():
                         holds = [label for key, label in (("backend_local_only", "backend LOCAL_ONLY_MODE"), ("request_local_only", "request locality"), ("force_offline", "SARAH_FORCE_OFFLINE"), ("safe_mode", "SAFE_MODE"), ("governor_local_only", "governor locality")) if network.get(key) is True]
                         if network and network.get("governor_tier3") is not True:
                             holds.append("governor tier 3 unavailable")
+                        if network.get("cognitive_online_enabled") is False:
+                            holds.append("COGNITIVE_ONLINE_ENABLED is off")
                         if network and network.get("ui_network_permission") is not True:
                             holds.append("UI network permission absent")
                         if network and network.get("web_enabled") is not True:
@@ -10136,6 +10242,8 @@ def api_chat():
                         if holds:
                             raw_reply += "\n\nNetwork restrictions: " + "; ".join(holds) + "."
                         for stage in stages:
+                            if stage.get("stage") == "api" and stage.get("provider_attempts"):
+                                raw_reply += "\n\nAPI attempts: " + "; ".join(str(a.get("provider")) + " — " + str(a.get("outcome")) for a in stage["provider_attempts"][:8]) + "."
                             if stage.get("stage") == "model" and stage.get("model_attempts"):
                                 raw_reply += "\n\nLocal models: " + "; ".join(str(x.get("provider")) + " — " + str(x.get("reason")) for x in stage["model_attempts"][:2]) + "."
                             if stage.get("outcome") in {"rejected", "candidate"} and stage.get("reason"):
@@ -10220,7 +10328,7 @@ def api_chat():
             bundle = _sm_make_outward_bundle(failure, meta={"source": "vision", "verified": False, "do_not_learn": True, "do_not_persist": True, "local_only": True}, raw_answer=failure)
             bundle["ok"] = False
             return jsonify(bundle), 200
-        if _sm_fast_is_low_risk_general_question(text):
+        if payload_lane in {"web", "api"} or _sm_fast_is_low_risk_general_question(text):
             failure = "The governed answer pipeline did not complete. No unverified cache or model output was released."
             bundle = _sm_make_outward_bundle(failure, meta={"source": "r15_route_failure", "verified": False, "do_not_learn": True, "local_only": local_only}, raw_answer=failure)
             bundle["ok"] = False
@@ -10872,6 +10980,7 @@ def _sm_record_chat_ledger_receipt(resp):
                         "status_code": status_code,
                         "communication_target": "world_avatar" if request_payload.get("communication_target") == "world_avatar" else "gcaios",
                         "world_tick": meta.get("world_tick") if meta.get("communication_target") == "world_avatar" else None,
+                        "source_execution_trace": meta.get("source_execution_trace") if isinstance(meta.get("source_execution_trace"), dict) else {},
                         "raw_content_stored_in_ledger": False,
                         "execution_authority": False,
                     },
@@ -10888,6 +10997,93 @@ def _sm_record_chat_ledger_receipt(resp):
 # ---------------------------------------------------------------------------
 # WebUI helper endpoints (Themes/Voices/Settings/Contacts/Reminders/Cleanup)
 # ---------------------------------------------------------------------------
+def _sm_chat_source_execution_trace(response, payload, request_id=None, duration_ms=None, observed_policy=None):
+    """Bounded display/audit trace of observed source execution, not a grant."""
+    meta = response.get("meta") if isinstance(response.get("meta"), dict) else {}
+    trace = meta.get("neuron_trace") if isinstance(meta.get("neuron_trace"), dict) else {}
+    policy = trace.get("r16_network_policy") if isinstance(trace.get("r16_network_policy"), dict) else observed_policy if isinstance(observed_policy, dict) else {}
+    requested = "local" if payload.get("communication_target") == "world_avatar" else _sm_chat_requested_answer_mode(payload)
+    stages = []
+    for row in (trace.get("r15_answer_stages") or [])[:5]:
+        if not isinstance(row, dict) or row.get("stage") not in {"memory", "dataset", "model", "web", "api"}:
+            continue
+        record = {k: row.get(k) for k in ("stage", "outcome", "decision", "duration_ms")}
+        fields = {"web_attempts": ("host", "outcome", "http_status"),
+                  "provider_attempts": ("provider", "outcome", "model", "duration_ms", "candidate_received", "cached", "token_usage"),
+                  "model_attempts": ("provider", "reason", "model", "selected_model", "stage", "fallback_safe", "duration_ms", "ok"),
+                  "model_passes": ("model", "digest", "role", "response_sha256", "prompt_tokens", "output_tokens", "duration_ms")}
+        for key, names in fields.items():
+            if isinstance(row.get(key), list):
+                record[key] = [{k: (x[k][:160] if isinstance(x[k], str) else x[k]) for k in names if k in x and isinstance(x[k], (str, int, float, bool, type(None)))} for x in row[key][:8] if isinstance(x, dict)]
+        if isinstance(row.get("retrieved_sources"), list):
+            record["retrieved_sources"] = [x[:100] for x in row["retrieved_sources"][:8] if isinstance(x, str)]
+        stages.append(record)
+    selected = (trace.get("r31_evidence") or {}).get("selected_sources") if isinstance(trace.get("r31_evidence"), dict) else []
+    selected = [str(x)[:100] for x in (selected or [])[:8] if isinstance(x, str)]
+    source = str(meta.get("research_source") or meta.get("source") or "unknown")[:100]
+    ok = response.get("ok") is True and not response.get("blocked")
+    # Specific provider results are evidence only when that attempt was observed.
+    # A bridge name containing 'api' is not proof of an external provider call.
+    providers = [a for row in stages for a in row.get("provider_attempts", []) if isinstance(a, dict)]
+    if not providers and isinstance(meta.get("provider_attempts"), list):
+        providers = [{k: (a[k][:160] if isinstance(a[k], str) else a[k]) for k in ("provider", "outcome", "model", "duration_ms", "candidate_received", "cached", "token_usage") if k in a and isinstance(a[k], (str, int, float, bool, type(None)))} for a in meta["provider_attempts"][:8] if isinstance(a, dict)]
+    if ok and not selected and source != "unknown":
+        selected = [source]
+    if not ok:
+        selected = []
+    reasons = []
+    if policy:
+        for key, label in (("backend_local_only", "LOCAL_ONLY_MODE"), ("request_local_only", "request_local_only"),
+                           ("force_offline", "SARAH_FORCE_OFFLINE"), ("safe_mode", "SAFE_MODE"), ("governor_local_only", "governor_local_only")):
+            if policy.get(key) is True:
+                reasons.append(label)
+        for key, label in (("governor_tier3", "governor_tier3_unavailable"), ("ui_network_permission", "ui_network_permission_absent"),
+                           ("cognitive_online_enabled", "COGNITIVE_ONLINE_ENABLED_off")):
+            if policy.get(key) is False:
+                reasons.append(label)
+        if requested in {"web", "any"} and policy.get("web_enabled") is False:
+            reasons.append("WEB_RESEARCH_ENABLED_off")
+        if requested in {"api", "any"} and policy.get("api_enabled") is False:
+            reasons.append("API_RESEARCH_ENABLED_off")
+    return {"schema": "SM_CHAT_SOURCE_EXECUTION_V1", "request_id": request_id, "requested_source": requested,
+            "preflight_denial": str(response.get("reason") or "agent_firewall_denied")[:160] if response.get("error") == "agent_firewall_denied" else None,
+            "planned_stages": [x for x in (trace.get("r15_stage_plan") or []) if x in {"memory", "dataset", "model", "web", "api"}][:5],
+            "stages": stages, "returned_sources": selected, "provider_attempts": providers[:8],
+            "network_restrictions": reasons, "research_cache_hit": meta.get("research_cache_hit") is True, "status": "answer_returned" if ok else "not_answered",
+            "duration_ms": duration_ms, "execution_authority": False,
+            "token_usage": None, "token_usage_status": "external_provider_usage_not_exposed_by_adapter"}
+
+
+def _sm_attach_chat_source_execution_trace(resp):
+    """Attach to existing Chat response before existing Ledger receipt; no extra writes."""
+    try:
+        if request.path not in {"/api/chat", "/api/v1/chat", "/chat"} or request.method != "POST":
+            return
+        payload = request.get_json(silent=True) or {}
+        data = resp.get_json(silent=True)
+        if not isinstance(payload, dict) or not isinstance(data, dict):
+            return
+        started = getattr(g, "sm_r14_chat_started", None)
+        elapsed = round((time.monotonic() - started) * 1000, 1) if isinstance(started, (int, float)) else None
+        receipt = _sm_chat_source_execution_trace(data, payload, getattr(g, "sm_source_request_id", None), elapsed, getattr(g, "sm_chat_source_policy", None))
+        meta = data.setdefault("meta", {})
+        if not isinstance(meta, dict):
+            return
+        meta["source_execution_trace"] = receipt
+        # Repair the legacy route label; do not fabricate attempted lanes from
+        # app.py's engine name, and do not turn blocked requests into local answers.
+        old = meta.get("chat_route_trace")
+        if isinstance(old, dict):
+            old.update(requested_mode=receipt["requested_source"],
+                       attempted_lanes=[row["stage"] for row in receipt["stages"] if row.get("outcome") not in {"restricted", "evidence_budget_exhausted"}],
+                       winning_lane=receipt["returned_sources"][0] if receipt["returned_sources"] else "none",
+                       provider_used=next((a.get("provider") for a in receipt["provider_attempts"] if a.get("candidate_received") is True and "api_" + str(a.get("provider")) in receipt["returned_sources"]), None))
+        resp.set_data(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    except Exception:
+        # Instrumentation must not replace the governed response on failure.
+        return
+
+
 def _sm_r14_observe_chat_response(resp):
     try:
         if request.path not in {"/api/chat", "/api/v1/chat"} or request.method != "POST":
@@ -10922,6 +11118,7 @@ def _sm_r14_observe_chat_response(resp):
 
 @app.after_request
 def add_security_headers(resp):
+    _sm_attach_chat_source_execution_trace(resp)
     _sm_r14_observe_chat_response(resp)
     _sm_record_chat_ledger_receipt(resp)
     """Attach basic security headers (safe defaults for WebUI + API)."""
@@ -11087,6 +11284,68 @@ def api_models_scan():
     except Exception as exc:
         app_logger.exception("Model scan failed")
         return jsonify({"ok": False, "error": str(exc)}), 500
+
+
+@app.route("/api/models/managed-local", methods=["GET", "POST"])
+def api_models_managed_local():
+    """Local operator-only model selection; existing middleware remains active."""
+    from urllib.parse import urlsplit
+    peer = str(request.remote_addr or "")
+    host = urlsplit(request.host_url).hostname
+    origin = str(request.headers.get("Origin") or "").rstrip("/")
+    blocked_headers = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+        "X-SarahMemory-Agent-Id", "X-SarahMemory-Agent-Signature", "X-SarahMemory-Passport-Id", "X-SarahMemory-Return-Nonce")
+    if (peer not in ("127.0.0.1", "::1") or host not in ("127.0.0.1", "localhost", "::1")
+            or (origin and origin != request.host_url.rstrip("/"))
+            or request.headers.get("Sec-Fetch-Site") == "cross-site"
+            or any(request.headers.get(h) for h in blocked_headers)):
+        return jsonify({"ok": False, "error": "local_operator_required"}), 403
+    mod = _sm_llm_manager()
+    if mod is None:
+        return jsonify({"ok": False, "error": "SarahMemoryLLM unavailable"}), 503
+    if request.method == "GET":
+        return jsonify(mod.managed_local_status()), 200
+    if not callable(_sm_agent_firewall_inspect):
+        return jsonify({"ok": False, "error": "agent_firewall_unavailable"}), 503
+    data = _model_payload()
+    if set(data) != {"changes", "user_confirmed"} or data.get("user_confirmed") is not True:
+        return jsonify({"ok": False, "error": "explicit_confirmation_required"}), 403
+    result = mod.configure_managed_local_models(data["changes"], user_confirmed=True)
+    return jsonify(result), 200 if result.get("ok") else 400
+
+
+@app.route("/api/models/managed-acquisition", methods=["GET", "POST"])
+def api_models_managed_acquisition():
+    """Explicit local operator download policy; worker belongs to SarahMemoryLLM."""
+    from urllib.parse import urlsplit
+    peer = str(request.remote_addr or "")
+    host = urlsplit(request.host_url).hostname
+    origin = str(request.headers.get("Origin") or "").rstrip("/")
+    blocked_headers = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+        "X-SarahMemory-Agent-Id", "X-SarahMemory-Agent-Signature", "X-SarahMemory-Passport-Id", "X-SarahMemory-Return-Nonce")
+    if (peer not in ("127.0.0.1", "::1") or host not in ("127.0.0.1", "localhost", "::1")
+            or (origin and origin != request.host_url.rstrip("/"))
+            or request.headers.get("Sec-Fetch-Site") == "cross-site"
+            or any(request.headers.get(h) for h in blocked_headers)):
+        return jsonify({"ok": False, "error": "local_operator_required"}), 403
+    mod = _sm_llm_manager()
+    if mod is None:
+        return jsonify({"ok": False, "error": "SarahMemoryLLM unavailable"}), 503
+    if request.method == "GET":
+        return jsonify(mod.managed_model_acquisition_status()), 200
+    if not callable(_sm_agent_firewall_inspect):
+        return jsonify({"ok": False, "error": "agent_firewall_unavailable"}), 503
+    # Require a same-origin JSON POST. Existing API middleware still applies.
+    if not request.is_json:
+        return jsonify({"ok": False, "error": "json_required"}), 400
+    data = _model_payload()
+    action = data.get("action")
+    expected = {"action", "user_confirmed"} if action == "pause" else {"action", "user_confirmed", "tags", "budget_gib", "store"}
+    if set(data) != expected or data.get("user_confirmed") is not True:
+        return jsonify({"ok": False, "error": "explicit_confirmation_required"}), 403
+    result = mod.configure_managed_model_acquisition(action, tags=data.get("tags"),
+        budget_gib=data.get("budget_gib"), store=data.get("store"), user_confirmed=True)
+    return jsonify(result), 200 if result.get("ok") else 400
 
 
 @app.route("/api/models/select", methods=["POST"])
@@ -14057,6 +14316,34 @@ def avatar_toggle_popout(api):
 
 # ---------------- Additional v8.0 API endpoints (merged from app-new.py) ----------------
 
+def _sm_source_policy_inputs(config_module):
+    """Read only four known owner policy values; never expose credentials or arbitrary settings."""
+    pairs = {"LOCAL_ONLY_MODE": "SARAH_LOCAL_ONLY_MODE",
+             "COGNITIVE_ONLINE_ENABLED": "SARAH_COGNITIVE_ONLINE_ENABLED",
+             "WEB_RESEARCH_ENABLED": "SARAH_WEB_RESEARCH_ENABLED",
+             "API_RESEARCH_ENABLED": "SARAH_API_RESEARCH_ENABLED"}
+    def flag(value):
+        if type(value) is bool:
+            return value
+        if isinstance(value, str):
+            if value.strip().lower() in {"1", "true", "yes", "on", "enabled"}: return True
+            if value.strip().lower() in {"0", "false", "no", "off", "disabled"}: return False
+        return None
+    saved = {}
+    try:
+        path = getattr(config_module, "SETTINGS_FILE", "")
+        if path and os.path.isfile(path) and os.path.getsize(path) <= 1048576:
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                obj = json.load(handle)
+            if isinstance(obj, dict): saved = obj
+    except (OSError, ValueError, TypeError):
+        pass
+    return {key: {"process_environment": flag(os.getenv(env)),
+                  "saved_setting": flag(saved.get(key)),
+                  "effective": flag(getattr(config_module, key, os.getenv(env)))}
+            for key, env in pairs.items()}
+
+
 def get_config_snapshot():
     """Return a small config snapshot that the WebUI can query."""
     try:
@@ -14074,6 +14361,13 @@ def get_config_snapshot():
         meta["force_offline"] = str(os.getenv("SARAH_FORCE_OFFLINE", "")).strip().lower() in {"1", "true", "yes", "on"}
         meta["web_research_enabled"] = str(getattr(G, "WEB_RESEARCH_ENABLED", False)).strip().lower() in {"1", "true", "yes", "on"}
         meta["api_research_enabled"] = str(getattr(G, "API_RESEARCH_ENABLED", False)).strip().lower() in {"1", "true", "yes", "on"}
+        meta["cognitive_online_enabled"] = str(getattr(G, "COGNITIVE_ONLINE_ENABLED", os.getenv("SARAH_COGNITIVE_ONLINE_ENABLED", "false"))).strip().lower() in {"1", "true", "yes", "on", "enabled"}
+        try:
+            if request.remote_addr in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+                meta["openai_key_present"] = bool(os.getenv("OPENAI_API_KEY", "").strip())
+        except RuntimeError:
+            pass
+        meta["openai_provider_enabled"] = str(getattr(G, "OPEN_AI_API", False)).strip().lower() in {"1", "true", "yes", "on"}
         meta.setdefault("node_name", getattr(G, "NODE_NAME", "SarahMemory"))
         meta.setdefault("api_root", getattr(G, "API_ROOT", "/api"))
         return meta
@@ -14097,6 +14391,14 @@ def get_config_snapshot():
 @app.route("/api/settings")
 def api_settings():
     meta = get_config_snapshot()
+    # This diagnostic is local-only and read only, not a policy override.
+    if request.remote_addr in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+        try:
+            import SarahMemoryGlobals as G
+            meta["source_policy_inputs"] = _sm_source_policy_inputs(G)
+            meta["source_policy_process_id"] = os.getpid()
+        except Exception:
+            pass
     return jsonify({
         "ok": True,
         "settings": meta,
@@ -16751,6 +17053,15 @@ def _api_runtime_cleanup(reason: str = "shutdown") -> None:
         _API_CLEANUP_DONE = True
     _API_PARENT_WATCH_STOP.set()
     try:
+        import sys as _shutdown_sys
+        _llm = _shutdown_sys.modules.get("SarahMemoryLLM")
+        if _llm is not None:
+            _stop_pull = getattr(_llm, "stop_managed_model_acquisition", None)
+            if callable(_stop_pull):
+                _stop_pull()
+    except Exception:
+        pass
+    try:
         state = load_state()
         if str(state.get("api_runtime_instance_id") or "") == _API_RUNTIME_INSTANCE_ID or int(state.get("api_pid") or 0) == os.getpid():
             state.update({"api_running": False, "API_RUNNING": False, "api_pid": None, "API_PID": None, "api_shutdown_reason": str(reason), "api_last_seen_ts": time.time()})
@@ -16813,6 +17124,16 @@ if __name__ == "__main__":
     if debug_mode:
         app_logger.warning("Debug diagnostics enabled; automatic reloader remains disabled to prevent duplicate runtimes.")
     _api_runtime_mark_started()
+    try:
+        # A persisted local approval resumes independently of an open UI.
+        if callable(_sm_agent_firewall_inspect):
+            def _resume_approved_model_downloads():
+                mod = _sm_llm_manager()
+                if mod is not None:
+                    mod.start_managed_model_acquisition()
+            threading.Thread(target=_resume_approved_model_downloads, name="SM-ModelAcquisitionBoot", daemon=True).start()
+    except Exception as exc:
+        app_logger.warning("Managed model acquisition startup skipped: %s", type(exc).__name__)
     try:
         signal.signal(signal.SIGINT, _api_signal_handler)
         signal.signal(signal.SIGTERM, _api_signal_handler)

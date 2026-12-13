@@ -100,6 +100,25 @@ def api_smugcc_status():
     return jsonify(_safe_call("SarahMemorySMUGCC", "get_smugcc_status")), 200
 
 
+@appsmugcc_bp.post("/api/smugcc/communication/preview")
+def api_smugcc_communication_preview():
+    # Keep private codebooks on the local runtime; do not arm a remote route.
+    from urllib.parse import urlsplit
+    host = urlsplit("//" + request.host).hostname
+    if (request.remote_addr not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+            or host not in {"127.0.0.1", "localhost", "::1"}
+            or any(request.headers.get(h) for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))):
+        return jsonify({"ok": False, "error": "local_preview_only", "execution_authority": False}), 403
+    origin = str(request.headers.get("Origin") or "").rstrip("/")
+    if ((origin and origin != request.host_url.rstrip("/"))
+            or request.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}):
+        return jsonify({"ok": False, "error": "same_origin_required", "execution_authority": False}), 403
+    if not request.is_json or request.content_length is None or not 0 < request.content_length <= 16384:
+        return jsonify({"ok": False, "error": "invalid_preview_body", "execution_authority": False}), 400
+    result = _safe_call("SarahMemorySMUGCC", "smugcc_communication_preview", _json_payload())
+    return jsonify(result), 200
+
+
 @appsmugcc_bp.get("/api/smugcc/schema")
 def api_smugcc_schema():
     return jsonify(_safe_call("SarahMemorySMUGCC", "get_smugcc_schema")), 200
