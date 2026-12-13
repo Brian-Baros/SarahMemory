@@ -42,6 +42,13 @@ type Props = {
   onMicStateChange?: (listening: boolean, reason: string) => void;
 };
 
+// Conservative, explicit correction for common English misspellings only.
+// Native browser spellcheck supplies the broader dictionary where available.
+function correctCommonChatTypos(text: string): string {
+  const words: Record<string, string> = { teh: "the", adn: "and", recieved: "received", recieve: "receive", seperate: "separate", definately: "definitely", occurrance: "occurrence", acheive: "achieve", thier: "their", becuase: "because", enviornment: "environment", compatability: "compatibility" };
+  return text.replace(/\b[a-z]+\b/g, word => Object.prototype.hasOwnProperty.call(words, word) ? words[word] : word);
+}
+
 export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSending, onMicStateChange }: Props) {
   const isMobile = useIsMobile();
 
@@ -64,6 +71,17 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
   const composerRef = useRef<HTMLDivElement>(null);
 
   const isSending = Boolean(isSendingProp) || localSending;
+  const [spellingEnabled, setSpellingEnabled] = useState(() => {
+    try { return localStorage.getItem("sarah:chat:spelling") !== "off"; } catch { return true; }
+  });
+  const setSpelling = (value: boolean) => {
+    setSpellingEnabled(value);
+    try { localStorage.setItem("sarah:chat:spelling", value ? "on" : "off"); } catch { /* optional */ }
+  };
+  // Do not silently change paths, code, quoted strings, IDs, commands or payloads.
+  const ordinaryProse = selectedFiles.length === 0 && message.length <= 2000 && /^[A-Za-z\s,.!?'-]*$/.test(message)
+    && !/^(?:accept|reject|approve|rollback|yes|no|eat this|run|execute|install|delete|remove|deploy|download|start|stop|open|launch)\b/i.test(message.trim());
+  const correction = spellingEnabled && ordinaryProse ? correctCommonChatTypos(message) : message;
 
   const emitMicState = useCallback(
     (listening: boolean, reason: string) => {
@@ -405,6 +423,10 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
             <p className="sm:col-span-3 text-[11px] text-muted-foreground">Browser speech recognition uses the browser/OS default input. Device selection above verifies permission and hardware availability.</p>
           </div>
         )}
+        <div className="mb-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <label className="inline-flex items-center gap-1"><input type="checkbox" checked={spellingEnabled} onChange={e => setSpelling(e.target.checked)} /> Spellcheck</label>
+          {correction !== message && <Button type="button" size="sm" variant="outline" disabled={isSending || isListening} className="h-7" onClick={() => setMessage(correction)}>Correct common typos</Button>}
+        </div>
         <details className="mb-2 text-xs text-muted-foreground">
           <summary className="cursor-pointer py-1 font-medium">Need help getting started?</summary>
           <p className="my-1">Type a question, use the microphone to speak, or attach a file. Choose an example to fill in the message, then edit it and press Send.</p>
@@ -436,6 +458,9 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
             onKeyDown={handleKeyDown}
             placeholder="Tell Sarah what you need..."
             aria-label="Message to Sarah"
+            spellCheck={spellingEnabled && ordinaryProse}
+            autoCorrect="off"
+            autoCapitalize="off"
             className="flex-1 bg-secondary/30 border-border focus-visible:ring-primary/50"
             disabled={isSending}
           />

@@ -21,7 +21,7 @@ interface Conversation {
  * Used by both desktop sidebar and mobile drawer
  */
 export function LeftSidebarContent() {
-  const { threads, activeThreadId, setActiveThread, clearMessages, addMessage, setLeftDrawerOpen } = useSarahStore();
+  const { threads, activeThreadId, setActiveThread, loadThreadMessages, setLeftDrawerOpen } = useSarahStore();
   const isMobile = useIsMobile();
 
   const [searchDate, setSearchDate] = useState('');
@@ -97,18 +97,17 @@ export function LeftSidebarContent() {
 
     // Only close drawer on mobile
     if (isMobile) setLeftDrawerOpen(false);
+    if (useSarahStore.getState().messages.length) return;
     
     try {
       const response = await api.proxy.call(`/api/conversations/${conv.id}`);
       if (response && (response as any).messages) {
-        clearMessages();
-        (response as any).messages.forEach((msg: any) => {
-          addMessage({
-            role: msg.role || (msg.is_user ? 'user' : 'assistant'),
-            content: msg.content || msg.text || '',
-          });
-        });
-        toast.success('Conversation loaded');
+        const incoming = (response as any).messages.filter((msg: any) => msg && typeof (msg.content || msg.text) === "string").map((msg: any) => ({
+          role: (msg.role === "user" || (!msg.role && msg.is_user) ? "user" : "assistant") as "user" | "assistant",
+          content: msg.content || msg.text || "",
+          meta: msg.meta?.communication_target === "world_avatar" ? { communication_target: "world_avatar" } : undefined,
+        }));
+        if (loadThreadMessages(conv.id, incoming)) toast.success('Conversation loaded');
       }
     } catch (error) {
       console.error('Failed to load conversation:', error);

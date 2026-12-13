@@ -22,19 +22,19 @@ function normalizeRepairApprovalCommand(text: string): RepairApprovalCommand | n
     .trim()
     .toLowerCase();
 
-  if (["accept fix", "accept", "approve fix", "approve patch", "apply approved patch"].includes(normalized)) {
+  if (["accept fix", "approve fix", "approve patch", "apply approved patch"].includes(normalized)) {
     return "accept_fix";
   }
 
-  if (["reject fix", "reject", "hold fix", "do not apply", "cancel fix"].includes(normalized)) {
+  if (["reject fix", "hold fix", "cancel fix"].includes(normalized)) {
     return "reject_fix";
   }
 
-  if (["yes", "yes satisfied", "satisfied", "looks good", "keep fix"].includes(normalized)) {
+  if (["yes satisfied", "keep fix"].includes(normalized)) {
     return "satisfied_yes";
   }
 
-  if (["no", "no rollback", "no - rollback", "rollback", "rollback fix", "undo fix"].includes(normalized)) {
+  if (["no rollback", "no - rollback", "rollback fix", "undo fix"].includes(normalized)) {
     return "rollback_no";
   }
 
@@ -84,7 +84,7 @@ function repairAppliedSummary(stageId: string, applyResult: any): string {
     "",
     "Are you satisfied with this adjustment?",
     "",
-    "[YES] [NO - ROLLBACK]",
+    "[YES SATISFIED] [NO - ROLLBACK]",
   ]
     .filter(Boolean)
     .join("\n");
@@ -120,7 +120,7 @@ function repairRollbackSummary(stageId: string, rollbackResult: any): string {
 
 
 /** Local observation only; never appended to messages or routed to an AI provider. */
-function ChatWorldObservation() {
+function ChatWorldObservation({onAsk,disabled=false}:{onAsk?:(question:string)=>void;disabled?:boolean}) {
   const [observation,setObservation]=useState<WorldObservation|undefined>(()=>worldObservationChannel.read());
   useEffect(()=>{
     const refresh=()=>setObservation(document.hidden?undefined:worldObservationChannel.read());
@@ -135,8 +135,11 @@ function ChatWorldObservation() {
     <div className="mt-1 space-y-1 text-muted-foreground">
       <p>Simulation citizens: {observation.citizens} · observed actors: {observation.observed} · moving: {observation.moving} · traveling: {observation.traveling} · waiting: {observation.waiting}</p>
       <p>AgentX motion: {observation.worldPaused||observation.avatarPaused?"paused":"permitted"} · scene active seconds: {observation.activeSeconds} · local meetings: {observation.meetings}</p>
+      {observation.avatarPosition&&<p>Virtual position: X {observation.avatarPosition.x.toFixed(2)} · Y {observation.avatarPosition.y.toFixed(2)} · Z {observation.avatarPosition.z.toFixed(2)}</p>}
+      {observation.avatarActivity&&<p>Reported activity: {observation.avatarActivity} · Destination site: {observation.destinationSite??"Not reported"}</p>}
       {observation.questsCompleted!==undefined&&<p>Completed World quests: {observation.questsCompleted} · Occupied elected offices: {observation.electedOffices??"Not observed"}</p>}
       {observation.remoteCitizens!==undefined&&<p>Outside town: {observation.remoteCitizens} · Regional visits: {observation.regionalVisits??"Not observed"} · Occupational tasks: {observation.occupationalTasks??"Not observed"} · Research jobs: {observation.researchJobs??"Not observed"} · Simulated weather: {observation.weather??"Not observed"}</p>}
+      {onAsk&&<div className="flex flex-wrap gap-1.5 pt-1" aria-label="World observation questions">{[["Location","Where are you?"],["Activity","What are you doing?"],["Destination","Where are you going?"],["Population","How many citizens are there?"],["Weather","What is the weather?"],["Meetings","How many meetings have occurred?"]].map(([label,question])=><button type="button" key={label} disabled={disabled} onClick={()=>onAsk(question)} className="min-h-8 rounded border border-border px-2 text-foreground disabled:opacity-50">{label}</button>)}</div>}
       <p>Read-only browser observation, not a CORE assertion or AI answer. Only sent to the local observation handler when World Avatar is selected; never to chat providers. Expires if the scene stops publishing.</p>
     </div>
   </details>;
@@ -155,20 +158,28 @@ export function ChatPanel() {
     setAvatarSpeaking,
     setSpeechStartTime,
     enqueueUiActions,
-    activeThreadId,
   } = useSarahStore();
 
   const isMobile = useIsMobile();
   const [communicationTarget,setCommunicationTarget]=useState<"gcaios"|"world_avatar">("gcaios");
-  const [backendLock,setBackendLock]=useState<boolean|null>(null);
+  const [backendPolicy,setBackendPolicy]=useState<{local_only?:boolean;source_policy_observed?:boolean;safe_mode?:boolean;force_offline?:boolean;web_research_enabled?:boolean;api_research_enabled?:boolean;cognitive_online_enabled?:boolean;openai_key_present?:boolean;openai_provider_enabled?:boolean;source_policy_inputs?:Record<string,{process_environment:boolean|null;saved_setting:boolean|null;effective:boolean|null}>;source_policy_process_id?:number}|null>(null);
   const refreshSourcePolicy=useCallback(async()=>{
     try {
-      const data=await apiFetch<{ok?:boolean;settings?:{local_only?:boolean;source_policy_observed?:boolean;safe_mode?:boolean;force_offline?:boolean;web_research_enabled?:boolean;api_research_enabled?:boolean}}>("/api/settings",{cache:"no-store",timeoutMs:5000});
+      const data=await apiFetch<{ok?:boolean;settings?:NonNullable<typeof backendPolicy>}>("/api/settings",{cache:"no-store",timeoutMs:5000});
       const policy=data.settings;
-      setBackendLock(policy?.source_policy_observed===true?Boolean(policy.local_only||policy.safe_mode||policy.force_offline||(!policy.web_research_enabled&&!policy.api_research_enabled)):null);
-    } catch {setBackendLock(null);}
+      setBackendPolicy(policy?.source_policy_observed===true?policy:null);
+    } catch {setBackendPolicy(null);}
   },[]);
   useEffect(()=>{void refreshSourcePolicy();},[refreshSourcePolicy]);
+  const requestedSource=String(settings.mode||"any").toLowerCase();
+  const sourceHolds=backendPolicy?[
+    ...(backendPolicy.local_only?["LOCAL_ONLY_MODE"]:[]),
+    ...(backendPolicy.safe_mode?["SAFE_MODE"]:[]),
+    ...(backendPolicy.force_offline?["SARAH_FORCE_OFFLINE"]:[]),
+    ...(backendPolicy.cognitive_online_enabled!==true?["COGNITIVE_ONLINE_ENABLED"]:[]),
+    ...((requestedSource==="web"&&!backendPolicy.web_research_enabled)||(requestedSource==="api"&&!backendPolicy.api_research_enabled)||(["any","auto"].includes(requestedSource)&&!backendPolicy.web_research_enabled&&!backendPolicy.api_research_enabled)?["requested source disabled"]:[]),
+  ]:[];
+  const backendLock=backendPolicy===null?null:sourceHolds.length>0;
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -405,11 +416,12 @@ export function ChatPanel() {
   }, []);
 
   const handleRepairApprovalCommand = useCallback(
-    async (command: RepairApprovalCommand) => {
+    async (command: RepairApprovalCommand, threadId: string | null, anchorId: string) => {
+      const addRepairReply = (message: Parameters<typeof addMessage>[0]) => addMessage({ ...message, meta: { ...message.meta, communication_target: "gcaios", reply_to_message_id: anchorId } }, threadId);
       try {
         if (command === "reject_fix") {
           setTyping(false);
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content:
               "Repair Rejected\n\nNo patch was applied. The repair ticket remains available for manual review or a revised proposal.",
@@ -419,7 +431,7 @@ export function ChatPanel() {
 
         if (command === "satisfied_yes") {
           setTyping(false);
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content:
               "Repair Closed\n\nUser satisfaction confirmed. The applied fix remains in place and the repair batch can be marked as accepted.",
@@ -431,7 +443,7 @@ export function ChatPanel() {
 
         if (!stageId) {
           setTyping(false);
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content:
               "DevBridge repair action blocked.\n\nNo latest staged patch was found. Stage a DevBridge patch first, then use the repair approval buttons.",
@@ -439,17 +451,31 @@ export function ChatPanel() {
           return true;
         }
 
+        // Ordinary acknowledgements never enter this path. Confirm the exact
+        // stage ID even for explicit repair commands; do not derive consent from model text.
+        if ((command === "accept_fix" || command === "rollback_no") &&
+            (useSarahStore.getState().activeThreadId !== threadId ||
+             !window.confirm(`${command === "accept_fix" ? "Apply" : "Roll back"} the DevBridge stage ${stageId}?`))) {
+          setTyping(false);
+          addRepairReply({ role: "assistant", content: "Repair action canceled. No apply or rollback request was submitted." });
+          return true;
+        }
         if (command === "accept_fix") {
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content: `Repair approval received.\n\nValidating latest staged patch:\n${stageId}`,
           });
 
-          await apiFetch<any>("/api/devbridge/validate", {
+          const validation = await apiFetch<any>("/api/devbridge/validate", {
             method: "POST",
             body: JSON.stringify({ stage_id: stageId }),
           });
 
+          if (validation?.ok !== true) {
+            setTyping(false);
+            addRepairReply({ role: "assistant", content: "Stage validation did not return an OK result. No apply request was submitted." });
+            return true;
+          }
           const applyResult = await apiFetch<any>("/api/devbridge/apply-approved", {
             method: "POST",
             body: JSON.stringify({
@@ -459,7 +485,7 @@ export function ChatPanel() {
           });
 
           setTyping(false);
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content: repairAppliedSummary(stageId, applyResult),
           });
@@ -467,7 +493,7 @@ export function ChatPanel() {
         }
 
         if (command === "rollback_no") {
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content: `Rollback requested.\n\nRestoring from DevBridge surgical backup for stage:\n${stageId}`,
           });
@@ -481,7 +507,7 @@ export function ChatPanel() {
           });
 
           setTyping(false);
-          addMessage({
+          addRepairReply({
             role: "assistant",
             content: repairRollbackSummary(stageId, rollbackResult),
           });
@@ -496,7 +522,7 @@ export function ChatPanel() {
         setTyping(false);
         const msg = devBridgeErrorText(error);
         toast.error(msg);
-        addMessage({
+        addRepairReply({
           role: "assistant",
           content: `DevBridge repair command failed.\n\n${msg}\n\nNo additional action was applied by ChatPanel.`,
         });
@@ -560,7 +586,7 @@ export function ChatPanel() {
     const clean = (text || "").trim();
     let cleanForBackend = clean;
     if (!clean) return;
-    if (isTyping) return;
+    if (isTyping || useSarahStore.getState().isTyping) return;
     if(communicationTarget==="world_avatar" && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)){toast.error("World Avatar chat requires the local same-origin bridge.");return;}
     if(communicationTarget==="world_avatar" && files?.length){toast.error("Switch to GCAIOS for attachments and file operations.");return;}
     // Explicit /forge handoff opens an editable NAILDE draft. Chat never
@@ -582,7 +608,9 @@ export function ChatPanel() {
     // If user is near bottom, keep it pinned there as new content comes in
     shouldAutoScrollRef.current = true;
 
-    addMessage({ role: "user", content: clean, meta:{communication_target:communicationTarget}, attachments: (files||[]).map((f:any, i:number)=>({ id: `${Date.now()}_${i}`, name: f.name, type: f.type || "application/octet-stream", size: f.size })) });
+    const priorMessages = [...useSarahStore.getState().messages];
+    const originatingMessageId = addMessage({ role: "user", content: clean, meta:{communication_target:communicationTarget}, attachments: (files||[]).map((f:any, i:number)=>({ id: `${Date.now()}_${i}`, name: f.name, type: f.type || "application/octet-stream", size: f.size })) });
+    const originatingThreadId = useSarahStore.getState().activeThreadId;
     setTyping(true);
 
 // -------------------------------------------------------------------
@@ -595,7 +623,7 @@ const hasFiles = Array.isArray(files) && files.length > 0;
 const repairApprovalCommand = normalizeRepairApprovalCommand(clean);
 
 if (repairApprovalCommand && communicationTarget==="gcaios") {
-  await handleRepairApprovalCommand(repairApprovalCommand);
+  await handleRepairApprovalCommand(repairApprovalCommand, originatingThreadId, originatingMessageId);
   return;
 }
 
@@ -617,7 +645,7 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
     if (!resp.ok || !data?.ok) {
       const msg = data?.error || `Ingest failed (HTTP ${resp.status})`;
       toast.error(msg);
-      addMessage({ role: "assistant", content: `❌ ${msg}` });
+      addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
       return;
     }
 
@@ -626,7 +654,8 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
     addMessage({
       role: "assistant",
       content: `✅ Ingest complete. Learned ${learned} item(s) from ${count} file(s).`,
-    });
+      meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+    }, originatingThreadId);
 
     // optional UI toast action via bus
     try {
@@ -646,7 +675,7 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
     setTyping(false);
     const msg = e?.message ? String(e.message) : "Ingest failed";
     toast.error(msg);
-    addMessage({ role: "assistant", content: `❌ ${msg}` });
+    addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
     return;
   }
 }
@@ -669,13 +698,13 @@ if (hasFiles) {
     addMessage({
       role: "assistant",
       content: `Uploaded ${saved.length || files?.length || 0} file(s) to the governed local file store.${receipts ? `\n\n${receipts}` : ""}`,
-    });
+    }, originatingThreadId);
     cleanForBackend = `${clean}\n\nVerified uploaded-file context:\n${receipts || "Upload completed; backend returned no file receipt details."}`;
   } catch (error: any) {
     setTyping(false);
     const message = String(error?.message || error || "File upload failed");
     toast.error(message);
-    addMessage({ role: "assistant", content: `File upload failed: ${message}` });
+    addMessage({ role: "assistant", content: `File upload failed: ${message}`, meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
     return;
   }
 }
@@ -691,14 +720,14 @@ if (hasFiles) {
 
     try {
       // Never feed World observation turns into a general provider's history.
-      const messageHistory = communicationTarget==="world_avatar" ? [] : messages.filter(m=>m.meta?.communication_target!=="world_avatar").map((m) => ({ role: m.role, content: m.content }));
-      messageHistory.push({ role: "user" as const, content: cleanForBackend });
+      const messageHistory = communicationTarget==="world_avatar" ? [] : priorMessages.filter(m=>m.meta?.communication_target!=="world_avatar" && m.response_type!=="chat_bridge_diagnostic" && m.response_type!=="command_error_card" && m.meta?.source_execution_trace?.status!=="not_answered").slice(-15).map((m) => ({ role: m.role, content: m.content, id:m.id }));
+      messageHistory.push({ role: "user" as const, content: cleanForBackend, id:originatingMessageId });
 
       requestController = new AbortController();
       activeChatAbortRef.current = requestController;
 
       const response = await api.chat.sendMessage(messageHistory, {
-        conversationId: activeThreadId || undefined,
+        conversationId: originatingThreadId || undefined,
         lane: String((settings as any)?.mode || "any"),
         localOnly: Boolean((settings as any)?.localOnlyMode || (settings as any)?.mode === "local"),
         communicationTarget,
@@ -728,8 +757,8 @@ if (hasFiles) {
           tasks: response.tasks,
           pending_actions: response.pending_actions,
           capability: response.capability,
-          meta: {...response.meta,communication_target:communicationTarget},
-        });
+          meta: {...response.meta,communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+        }, originatingThreadId);
         return;
       }
 
@@ -747,8 +776,9 @@ if (hasFiles) {
         pending_actions: response.pending_actions,
         capability: response.capability,
         images: response.images,
-        meta: {...response.meta,communication_target:communicationTarget},
-      });
+        meta: {...response.meta,communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+      }, originatingThreadId);
+      if (useSarahStore.getState().activeThreadId !== originatingThreadId) return;
       // A denied or failed task must not trigger success-state avatar actions.
       if (response.blocked || response.ok === false) {
         if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
@@ -774,8 +804,8 @@ if (hasFiles) {
       addMessage({
         role: "assistant",
         content: "I'm having trouble connecting right now. Please try again in a moment.",
-        meta:{communication_target:communicationTarget},
-      });
+        meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+      }, originatingThreadId);
     } finally {
       if (requestController && activeChatAbortRef.current === requestController) {
         activeChatAbortRef.current = null;
@@ -806,9 +836,11 @@ if (hasFiles) {
         </label>
         <span role="status">{communicationTarget==="world_avatar"?"Local simulation only · read only":`Requested: ${String(settings.mode||"any").toUpperCase()} · ${settings.localOnlyMode||settings.mode==="local"?"request offline":backendLock===true?"backend sources restricted":backendLock===false?"backend network eligible; governance applies":"backend policy unknown"}`}</span>
         <button type="button" onClick={()=>void refreshSourcePolicy()} className="min-h-9 rounded border border-border px-2">Refresh policy</button>
-        {communicationTarget==="gcaios"&&backendLock===true&&<p className="w-full text-muted-foreground">ANY cannot override backend locality, safe mode, force-offline or disabled source flags. Review owner-controlled backend settings, then restart and refresh.</p>}
+        {communicationTarget==="gcaios"&&requestedSource!=="local"&&backendLock===true&&<p className="w-full text-muted-foreground">Backend restrictions: {sourceHolds.join(", ")}. Source selection does not override owner-controlled permissions.</p>}
+        {communicationTarget==="gcaios"&&backendLock===true&&backendPolicy?.source_policy_inputs&&<details className="w-full text-muted-foreground"><summary>Owner policy diagnostics (API PID {backendPolicy.source_policy_process_id??"unknown"})</summary>{Object.entries(backendPolicy.source_policy_inputs).map(([key,row])=><div key={key}>{key}: process env {String(row.process_environment??"unset")} · saved {String(row.saved_setting??"unset")} · effective {String(row.effective??"unknown")}</div>)}</details>}
+        {communicationTarget==="gcaios"&&requestedSource==="api"&&backendPolicy&&<p className="w-full text-muted-foreground">OpenAI: {backendPolicy.openai_provider_enabled?"enabled":"disabled"} · environment key {backendPolicy.openai_key_present===true?"present":backendPolicy.openai_key_present===false?"not detected":"not reported"}. This does not confirm provider connectivity or billing.</p>}
       </div>
-      <ChatWorldObservation />
+      <ChatWorldObservation onAsk={communicationTarget==="world_avatar"?question=>void sendText(question):undefined} disabled={isTyping} />
       {/* Messages Area - ONLY scrollable element */}
       <div
         ref={scrollContainerRef}
