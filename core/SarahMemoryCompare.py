@@ -889,6 +889,35 @@ def compare_retrieved_answer(query: str, result: Dict[str, Any], *, intent: str 
     return denied
 
 
+def compare_owned_knowledge(question: str, *, world_context: bool = False) -> Optional[Dict[str, Any]]:
+    """Re-read owner data before presentation; verify configuration fidelity only.
+
+    No client claims or model output can enter this owner lane. No new truth
+    attestation, runtime observation, persistence or execution is conferred.
+    """
+    from SarahMemoryWorld import world_knowledge_evidence
+    def read():
+        record = world_knowledge_evidence(question, world_context=world_context)
+        if isinstance(record, dict) and record.get("topic") != "creator":
+            return record
+        if world_context and record is None:
+            return None
+        from SarahMemoryCognitiveSelf import system_identity_evidence
+        return system_identity_evidence(question, world_creator=isinstance(record, dict))
+    first = read()
+    if first is None:
+        return None
+    second = read()
+    if (not isinstance(first, dict) or first != second or first.get("execution_authority") is not False
+            or first.get("source") not in {"SarahMemoryWorld.design_profile", "SarahMemoryCognitiveSelf.identity_contract"}
+            or not isinstance(first.get("facts"), dict) or not isinstance(first.get("reply"), str)
+            or not 1 <= len(first["reply"]) <= 3000):
+        return {"accepted": False, "decision": "REJECT", "reason": "owner_data_inconsistent", "execution_authority": False}
+    return {"ok": True, "accepted": True, "decision": "PASS_CONFIGURED_OWNER_EVIDENCE", "verified": False,
+            "configuration_fidelity_checked": True, "reply": first["reply"], "source": first["source"],
+            "topic": first["topic"], "schema": first["schema"], "do_not_learn": True, "execution_authority": False}
+
+
 def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, intent: str = "question") -> Dict[str, Any]:
     """R31: bounded, extractive, evidence-grounded answer composition.
 
@@ -995,17 +1024,23 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
         complete = [x for x in parts if 25 <= len(x) <= 900]
         return sorted(complete, key=lambda x: -relevance(x))[:3] or [raw[:1200]]
     selected, sentence_seen = [], set()
-    for idx in range(3):
-        for row in primary[:5]:
-            parts = passages(row)
-            if idx >= len(parts) or len(selected) >= 7:
-                continue
-            part = parts[idx]
-            key = _normalize_text(part).casefold()
-            if key in sentence_seen or (idx and relevance(part) == 0):
-                continue
-            sentence_seen.add(key)
-            selected.append((part, row["source"]))
+    model_draft = primary[0]["kind"] == "model"
+    if model_draft:
+        # Keep one bounded, already-admitted candidate in original order. Mixing
+        # isolated model sentences can erase uncertainty and break references.
+        selected = [(primary[0]["text"], primary[0]["source"])]
+    else:
+        for idx in range(3):
+            for row in primary[:5]:
+                parts = passages(row)
+                if idx >= len(parts) or len(selected) >= 7:
+                    continue
+                part = parts[idx]
+                key = _normalize_text(part).casefold()
+                if key in sentence_seen or (idx and relevance(part) == 0):
+                    continue
+                sentence_seen.add(key)
+                selected.append((part, row["source"]))
     if not selected:
         return denied
     if not retrieved and retained:
@@ -1027,8 +1062,8 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
                   "reason": "extractive_source_comparison_not_truth_attestation"}
     result.update(evidence_summary={"source_count": len({r["source"] for r in rows}), "distinct_content_count": len(rows), "retrieved_count": len({r["source"] for r in retrieved}),
                   "sources": [{k:v for k,v in row.items() if k != "text"} for row in rows],
-                  "comparisons": pairs, "independence_verified": False,
-                  "synthesis_method": "bounded_extractive", "execution_authority": False},
+                  "comparisons": pairs, "selected_sources": list(dict.fromkeys(source for _, source in selected)), "independence_verified": False,
+                  "synthesis_method": "coherent_provisional_candidate" if model_draft else "bounded_extractive", "execution_authority": False},
                   do_not_learn=True, verified=False, execution_authority=False)
     return _finalize_compare_result(result, query, result.get("reply", ""), started)
 

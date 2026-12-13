@@ -112,6 +112,7 @@ from __future__ import annotations
 # --- SARAHMETA END ---
 
 import asyncio
+from contextvars import ContextVar
 try:
     import aiohttp  # type: ignore
 except Exception:
@@ -647,7 +648,11 @@ def _looks_like_local_no_answer(text: str) -> bool:
         "api key missing",
         "blocked by safety/local-only mode",
     )
-    return any(marker in t for marker in bad)
+    if any(marker in t for marker in bad):
+        return True
+    # A short, standalone admission of missing knowledge is not evidence.
+    return bool(len(t) <= 300 and "\n" not in t and re.fullmatch(
+        r"i (?:do not|don[’']t) have (?:access to )?(?:specific |detailed |enough )?information (?:about|on) [^.!?]+[.!?]?", t))
 
 
 # ============================================================================
@@ -1648,6 +1653,19 @@ class LocalResearch:
 # WEB RESEARCH ENGINE
 # ============================================================================
 
+# Request-local, bounded transport receipts; never store query strings or bodies.
+_sm_web_transport_attempts = ContextVar("sm_web_transport_attempts", default=None)
+# Stable, truthful application identity per Wikimedia API User-Agent policy.
+_SM_WEB_USER_AGENT = "SarahMemory/9.1.0a (https://www.sarahmemory.com)"
+
+def _sm_record_web_transport(url, outcome, status=None):
+    host = str(urllib.parse.urlsplit(url).hostname or "unknown")[:100]
+    if outcome not in {"json_received", "html_received"}:
+        logger.warning("[WEB TRANSPORT] %s: %s (HTTP %s)", host, outcome, status)
+    rows = _sm_web_transport_attempts.get()
+    if isinstance(rows, list) and len(rows) < 16:
+        rows.append({"host": host, "outcome": outcome, "http_status": status})
+
 class WebResearch:
     """
     Web-based research engine with multiple source support.
@@ -1667,55 +1685,82 @@ class WebResearch:
     @staticmethod
     async def fetch_json(url: str, params: Optional[Dict] = None, timeout: int = HTTP_TIMEOUT_MEDIUM) -> Optional[Dict]:
         """Fetch bounded JSON from an existing configured provider URL."""
+        if not _external_research_allowed("web"):
+            _sm_record_web_transport(url, "policy_restricted")
+            return None
         if aiohttp is None:
-            logger.warning("[WEB] aiohttp unavailable; JSON fetch skipped for %s", url)
+            _sm_record_web_transport(url, "aiohttp_unavailable")
             return None
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers={"User-Agent": _SM_WEB_USER_AGENT, "Accept": "application/json"}) as session:
                 async with session.get(url, params=params, timeout=timeout, allow_redirects=False) as response:
-                    if response.status == 200:
-                        raw = await response.content.read(262145)
-                        if len(raw) > 262144:
-                            logger.warning("[WEB] JSON response exceeded limit for %s", url)
-                            return None
-                        parsed = json.loads(raw.decode("utf-8"))
-                        return parsed if isinstance(parsed, dict) else None
-                    else:
-                        logger.warning(f"[WEB] HTTP {response.status} for {url}")
+                    if response.status != 200:
+                        _sm_record_web_transport(url, "http_error", response.status)
                         return None
+                    # StreamReader.read(n) may return only the first available chunk.
+                    # Read through EOF, but never buffer more than the existing limit.
+                    raw = bytearray()
+                    async for chunk in response.content.iter_chunked(16384):
+                        if len(raw) + len(chunk) > 262144:
+                            _sm_record_web_transport(url, "body_limit", response.status)
+                            return None
+                        raw.extend(chunk)
+                    parsed = json.loads(raw.decode("utf-8"))
+                    if not _external_research_allowed("web"):
+                        _sm_record_web_transport(url, "policy_revoked", response.status)
+                        return None
+                    _sm_record_web_transport(url, "json_received" if isinstance(parsed, dict) else "unexpected_json", response.status)
+                    return parsed if isinstance(parsed, dict) else None
         except asyncio.TimeoutError:
-            logger.warning(f"[WEB] Timeout for {url}")
-            return None
-        except Exception as e:
-            logger.warning(f"[WEB JSON ERROR] {url}: {e}")
-            return None
-    
+            _sm_record_web_transport(url, "timeout")
+        except (ValueError, UnicodeError):
+            _sm_record_web_transport(url, "invalid_json")
+        except Exception:
+            _sm_record_web_transport(url, "transport_error")
+        return None
+
     @staticmethod
     async def fetch_html(url: str, timeout: int = HTTP_TIMEOUT_MEDIUM) -> Optional[str]:
-        """Fetch HTML response from URL."""
+        """Fetch bounded HTML using the existing configured web providers."""
+        if not _external_research_allowed("web"):
+            _sm_record_web_transport(url, "policy_restricted")
+            return None
         if aiohttp is None:
-            logger.warning("[WEB] aiohttp unavailable; HTML fetch skipped for %s", url)
+            _sm_record_web_transport(url, "aiohttp_unavailable")
             return None
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(headers={"User-Agent": _SM_WEB_USER_AGENT}) as session:
                 async with session.get(url, timeout=timeout) as response:
-                    if response.status == 200:
-                        return await response.text()
-                    else:
-                        logger.warning(f"[WEB] HTTP {response.status} for {url}")
+                    if response.status != 200:
+                        _sm_record_web_transport(url, "http_error", response.status)
                         return None
+                    raw = bytearray()
+                    async for chunk in response.content.iter_chunked(16384):
+                        if len(raw) + len(chunk) > 1048576:
+                            _sm_record_web_transport(url, "body_limit", response.status)
+                            return None
+                        raw.extend(chunk)
+                    if not _external_research_allowed("web"):
+                        _sm_record_web_transport(url, "policy_revoked", response.status)
+                        return None
+                    text = raw.decode(response.charset or "utf-8", errors="replace")
+                    _sm_record_web_transport(url, "html_received", response.status)
+                    return text
         except asyncio.TimeoutError:
-            logger.warning(f"[WEB] Timeout for {url}")
-            return None
-        except Exception as e:
-            logger.warning(f"[WEB HTML ERROR] {url}: {e}")
-            return None
-    
+            _sm_record_web_transport(url, "timeout")
+        except Exception:
+            _sm_record_web_transport(url, "transport_error")
+        return None
+
     @staticmethod
     def preprocess_query(query: str) -> str:
         """Preprocess query for web search optimization."""
         original = str(query or "").strip()
         query = re.sub(r"^(?:what (?:is|are)|who (?:is|are|was|were)|tell me about|give me information on|explain|define|describe|how does|why does|when did|where is|which is)\s+", "", original, flags=re.I).rstrip("?.!").strip()
+        # Remove an indefinite article introduced by a definition question,
+        # not by a direct title/search query. Canonical names remain untouched.
+        if re.match(r"^what\s+is\s+an?\s+", original, flags=re.I):
+            query = re.sub(r"^an?\s+", "", query, count=1, flags=re.I)
         return query or original
 
     
@@ -2083,11 +2128,28 @@ class WebResearch:
             title = str(query or "").strip()[:300]
             if not title:
                 return None
-            data = await WebResearch.fetch_json(WIKIPEDIA_API + urllib.parse.quote(title.replace(" ", "_"), safe=""), timeout=HTTP_TIMEOUT_SHORT)
+            # Capture this lookup's receipt independently of other concurrent
+            # providers and of the outer trace's size cap. Do not retry a
+            # provider denial through another endpoint on the same host.
+            parent_rows = _sm_web_transport_attempts.get()
+            lookup_rows = []
+            trace_token = _sm_web_transport_attempts.set(lookup_rows)
+            try:
+                data = await WebResearch.fetch_json(WIKIPEDIA_API + urllib.parse.quote(title.replace(" ", "_"), safe=""), timeout=HTTP_TIMEOUT_SHORT)
+            finally:
+                _sm_web_transport_attempts.reset(trace_token)
+                if isinstance(parent_rows, list):
+                    parent_rows.extend(lookup_rows[:max(0, 16 - len(parent_rows))])
             if not _external_research_allowed("web"):
                 return None
             if isinstance(data, dict) and data.get("type") != "disambiguation" and data.get("extract"):
                 return ("Wikipedia", str(data["extract"])[:4096])
+            if any(row.get("http_status") in (401, 403, 429, 451) for row in lookup_rows):
+                return None
+            # Only a missing/noncanonical/disambiguated title merits another
+            # lookup. Timeouts, oversized bodies and transport failures do not.
+            if not (isinstance(data, dict) or any(row.get("http_status") in (301, 302, 303, 307, 308, 404) for row in lookup_rows)):
+                return None
             # REST title lookups are case-sensitive and do not follow redirects.
             # A single official MediaWiki search recovers canonical titles.
             data = await WebResearch.fetch_json("https://en.wikipedia.org/w/api.php", params={
@@ -2112,7 +2174,7 @@ class WebResearch:
     async def _fetch_duckduckgo(query: str) -> Optional[Tuple[str, str]]:
         """Fetch from DuckDuckGo HTML."""
         try:
-            url = DUCKDUCKGO_HTML + query.replace(" ", "+")
+            url = DUCKDUCKGO_HTML + urllib.parse.quote_plus(query, safe="")
             html_text = await WebResearch.fetch_html(url, timeout=HTTP_TIMEOUT_SHORT)
             
             if html_text:
@@ -2137,7 +2199,7 @@ class WebResearch:
     async def _fetch_dictionary(query: str) -> Optional[Tuple[str, str]]:
         """Fetch from Free Dictionary."""
         try:
-            url = FREE_DICTIONARY_API + query
+            url = FREE_DICTIONARY_API + urllib.parse.quote(query, safe="")
             html_text = await WebResearch.fetch_html(url, timeout=HTTP_TIMEOUT_SHORT)
             
             if html_text:
@@ -2318,7 +2380,28 @@ def _send_to_api_with_resolver(query: str, *, provider: str, intent: str, tone: 
                            complexity=complexity, meta=meta2, do_not_persist=True, no_cache=True)
     except Exception:
         # Do not retry a failed provider by stripping its lane/retention contract.
-        return None
+        return {"error": "provider_adapter_exception"}
+
+
+def _r15_provider_attempt(provider: str, result: Any, elapsed_ms: int) -> Dict[str, Any]:
+    """Sanitized adapter outcome. Never retain provider response/error bodies."""
+    result = result if isinstance(result, dict) else {}
+    error = str(result.get("error") or "")[:480]
+    status = re.search(r"\bHTTP\s+(\d{3})\b", error, re.I)
+    allowed_errors = {"network_restricted_for_request", "external_network_blocked_by_globals", "provider_disabled", "missing_credentials",
+                      "provider_circuit_open", "provider_lane_mismatch", "unapproved_provider_endpoint", "no_eligible_provider",
+                      "empty_or_filtered_response", "empty_response", "provider_adapter_exception"}
+    reason = ("http_" + status.group(1)) if status else error if error in allowed_errors else "adapter_error" if error else "no_usable_data"
+    observed = str(result.get("source") or "")
+    returned = bool(not error and result.get("ok") is not False and isinstance(result.get("data"), str) and result["data"].strip() and observed == provider and not _looks_like_local_no_answer(result["data"]))
+    if returned:
+        reason = "cached_response" if result.get("cached") is True else "candidate_received"
+    elif observed and observed != provider:
+        reason = "provider_source_mismatch"
+    model = str(result.get("model_used") or "")[:100]
+    return {"provider": provider, "outcome": reason, "model": model if re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", model) else None,
+            "duration_ms": max(0, elapsed_ms), "candidate_received": returned,
+            "cached": result.get("cached") is True, "token_usage": None}
 
 
 # API RESEARCH ENGINE
@@ -2339,7 +2422,7 @@ class APIResearch:
     """
     
     @staticmethod
-    def query(query: str, intent: str) -> Optional[ResearchResult]:
+    def query(query: str, intent: str, *, attempts: Optional[List[Dict[str, Any]]] = None, budget_seconds=None) -> Optional[ResearchResult]:
         """
         Query external API providers with automatic fallback.
         
@@ -2366,13 +2449,16 @@ class APIResearch:
                 logger.warning("[API] No AI provider enabled in config")
                 return None
             
-            # Try each provider in order
+            # The owner may end its wait before a provider's transport returns.
+            # Never start another provider after that acquisition deadline.
+            deadline = time.monotonic() + max(0.0, float(budget_seconds)) if budget_seconds is not None else None
             for provider in provider_priority:
-                if not _external_research_allowed("api"):
+                if (deadline is not None and time.monotonic() >= deadline) or not _external_research_allowed("api"):
                     return None
                 try:
                     logger.info(f"[API] Attempting provider: {provider}")
                     
+                    attempt_started = time.monotonic()
                     result = _send_to_api_with_resolver(
                         query,
                         provider=provider,
@@ -2381,11 +2467,12 @@ class APIResearch:
                         complexity="adult"
                     )
                     
+                    outcome = _r15_provider_attempt(provider, result, int((time.monotonic() - attempt_started) * 1000))
+                    if attempts is not None and len(attempts) < 8:
+                        attempts.append(outcome)
                     if not _external_research_allowed("api"):
                         return None
-                    if (isinstance(result, dict) and result.get("ok") is not False
-                            and not result.get("error") and result.get("data")
-                            and not _looks_like_local_no_answer(result.get("data"))):
+                    if outcome["candidate_received"]:
                         latency_ms = int((time.time() - start_time) * 1000)
                         
                         # Map provider to ResearchSource. Unknown providers remain
@@ -2412,6 +2499,7 @@ class APIResearch:
                             latency_ms=latency_ms,
                             metadata={
                                 "provider": provider,
+                                "provider_attempts": list(attempts or [outcome]),
                                 "model": result.get("model_used"),
                                 "original_source": result.get("source", provider),
                                 "source_family": "api_provider",
@@ -2512,6 +2600,13 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
     if mode not in {"any", "local", "web", "api"}:
         mode = "any"
     cache_query = f"{mode}\x00{query}"
+    from dataclasses import replace as _replace_result
+    def cached_observation(cached):
+        metadata = dict(cached.metadata or {})
+        metadata.pop("provider_attempts", None)
+        metadata["research_cache_hit"] = True
+        return _replace_result(cached, metadata=metadata)
+    provider_attempts = []
     
     # Check cache first
     cached = get_cached_result(cache_query)
@@ -2525,7 +2620,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
         )
         if source_allowed:
             logger.info(f"[RESEARCH] Cache hit for query: '{query}' in mode {mode}")
-            return cached
+            return cached_observation(cached)
     
     # Check for duplicate active query. Never await while holding a
     # threading.Lock: doing so can deadlock the event loop when the owner
@@ -2547,7 +2642,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
                     or (source.startswith("api_") and mode in {"any", "api"} and _external_research_allowed("api"))
                     or (source.startswith("local_") and mode in {"any", "local"}
                         and bool(getattr(config, "LOCAL_DATA_ENABLED", False)))):
-                return cached
+                return cached_observation(cached)
         # The original request still owns the single-flight slot. A cache
         # miss must not dispatch another external provider request. Return a
         # bounded, non-cacheable pending result; the caller may retry.
@@ -2587,7 +2682,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
         async def api_task():
             """API research task."""
             if mode in {"any", "api"} and _external_research_allowed("api"):
-                result = await asyncio.to_thread(APIResearch.query, query, intent)
+                result = await asyncio.to_thread(APIResearch.query, query, intent, attempts=provider_attempts)
                 return result if _external_research_allowed("api") else None
             return None
         
@@ -2647,7 +2742,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
                     query=query,
                     intent=intent,
                     latency_ms=int((time.time() - start_time) * 1000),
-                    metadata={"method": "sml_evidence_court_unavailable"},
+                    metadata={"method": "sml_evidence_court_unavailable", "provider_attempts": provider_attempts},
                 )
             best_result = None
             if isinstance(evidence_court, dict):
@@ -2666,7 +2761,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
                         query=query,
                         intent=intent,
                         latency_ms=total_latency,
-                        metadata={"evidence_court": evidence_court, "method": "b09_evidence_court_rejected_all"}
+                        metadata={"evidence_court": evidence_court, "method": "b09_evidence_court_rejected_all", "provider_attempts": provider_attempts}
                     )
             if best_result is None:
                 # Backward-compatible fallback for timeless/general queries.
@@ -2688,11 +2783,13 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
                     query=query,
                     intent=intent,
                     latency_ms=int((time.time() - start_time) * 1000),
-                    metadata={"method": "external_research_authorization_revoked"},
+                    metadata={"method": "external_research_authorization_revoked", "provider_attempts": provider_attempts},
                 )
             if isinstance(best_result.metadata, dict) and isinstance(evidence_court, dict):
                 best_result.metadata.setdefault("evidence_court", evidence_court)
             
+            if provider_attempts:
+                best_result.metadata["provider_attempts"] = provider_attempts
             # Calculate total latency
             total_latency = int((time.time() - start_time) * 1000)
             best_result.latency_ms = total_latency
@@ -2722,7 +2819,8 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
             confidence=0.0,
             query=query,
             intent=intent,
-            latency_ms=int((time.time() - start_time) * 1000)
+            latency_ms=int((time.time() - start_time) * 1000),
+            metadata={"provider_attempts": provider_attempts}
         )
     
     finally:
@@ -2830,6 +2928,8 @@ def get_local_research_data(query: str, intent: Optional[str] = None, *, allow_l
 def _r16_model_failure_code(error):
     """Categorize provider errors without exporting paths, prompts or secrets."""
     text = str(error or "").lower()
+    if text in {"managed_recovery_not_safe", "managed_recovery_budget_or_busy", "managed_recovery_policy_changed", "managed_recovery_residency_unknown", "managed_recovery_budget_exhausted"}:
+        return text
     for code, needles in (
         ("provider_disabled", ("provider_disabled", "ollama_disabled")),
         ("circuit_open", ("circuit_open",)),
@@ -2853,16 +2953,60 @@ def _r16_local_model_budget():
         return 45.0
 
 
-def _r16_local_model_candidate(query, intent):
+def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_seconds=None):
     """Use configured local generation providers only; no recursive DB lane.
 
-    The public API owns provider eligibility and circuit breakers. The local
-    provider is a retrieval adapter, not a separate inference runtime.
+    The public API retains legacy provider eligibility and circuit breakers.
+    An explicitly configured managed local runtime is an additional bounded
+    text-candidate adapter. Neuron/Compare retain release authority.
     """
     started = time.monotonic()
     attempts = []
-    deadline = started + _r16_local_model_budget()
-    providers = ("local_llm", "ollama")
+    managed = None
+    budget = _r16_local_model_budget()
+    if budget_seconds is not None:
+        try:
+            budget = min(budget, float(budget_seconds))
+        except (ValueError, TypeError, OverflowError):
+            return None, [{"provider": "local", "reason": "invalid_model_budget"}]
+        if not 0.5 <= budget <= 60.0:
+            return None, [{"provider": "local", "reason": "model_budget_exhausted"}]
+    deadline = started + budget
+    # C05E: user-selected managed runtime is a candidate source, not a new release gate.
+    # Legacy providers remain unchanged when the managed mode is disabled.
+    try:
+        from SarahMemoryLLM import managed_model_policy, managed_local_text_candidate
+        if managed_model_policy().get("mode") != "legacy":
+            managed = managed_local_text_candidate(query, intent=intent,
+                budget_seconds=max(1.0, deadline - time.monotonic() - 0.5), local_evidence=local_evidence)
+            attempts = [{"provider": "managed_local_ollama", "reason": "output" if managed.get("ok") else managed.get("error", "unavailable"),
+                         "duration_ms": round((time.monotonic() - started) * 1000, 1),
+                         "stage": managed.get("failure_stage", ""), "fallback_safe": managed.get("fallback_safe") is True,
+                         "model": managed.get("model_used") or managed.get("last_attempted_model"),
+                         "selected_model": managed.get("selected_model")}]
+            if managed.get("ok") and _looks_like_local_no_answer(managed.get("answer", "")):
+                attempts[0]["reason"] = "empty_or_unusable_candidate"
+            if managed.get("ok") and not _looks_like_local_no_answer(managed.get("answer", "")):
+                result = ResearchResult(source=ResearchSource.LOCAL_LLM_ENSEMBLE,
+                    content=managed["answer"], confidence=0.66, query=query, intent=intent,
+                    metadata={"method": "managed_sequential_generation", "provider": "managed_local_ollama",
+                              "model_used": managed.get("model_used"), "model_attempts": attempts,
+                              "model_passes": managed.get("passes", []), "verified": False,
+                              "synthesis": managed.get("synthesis", False), "local_evidence_count": managed.get("evidence_count", 0),
+                              "local_evidence_sha256": managed.get("evidence_sha256"), "execution_authority": False})
+                return result, attempts
+            # C05G recovery: a failed candidate is not the entire local lane.
+            # Only use the existing folder provider after a safe managed handoff;
+            # never implicitly choose an unpinned Ollama tag or race timed-out inference.
+            if managed.get("fallback_safe") is not True:
+                return None, attempts
+            providers = ("local_llm",)
+        else:
+            providers = ("local_llm", "ollama")
+    except ImportError:
+        providers = ("local_llm", "ollama")
+    except Exception:
+        return None, [{"provider": "managed_local_ollama", "reason": "managed_runtime_error"}]
     for provider in providers:
         if time.monotonic() >= deadline:
             break
@@ -2876,10 +3020,16 @@ def _r16_local_model_candidate(query, intent):
             if provider == "ollama" and not bool(getattr(config, "OLLAMA_API", False)):
                 code = "provider_disabled"
             else:
-                response = send_to_api(query, provider=provider, intent=intent or "question",
-                    tone="neutral", complexity="adult", max_tokens=256, temperature=0.2,
-                    do_not_persist=True, no_cache=True,
-                    meta={"lane": "local", "local_only": True, "do_not_persist": True, "no_cache": True})
+                def invoke():
+                    return send_to_api(query, provider=provider, intent=intent or "question",
+                        tone="neutral", complexity="adult", max_tokens=256, temperature=0.2,
+                        do_not_persist=True, no_cache=True,
+                        meta={"lane": "local", "local_only": True, "do_not_persist": True, "no_cache": True})
+                if managed is not None:
+                    from SarahMemoryLLM import managed_local_folder_recovery
+                    response = managed_local_folder_recovery(managed, invoke, deadline=deadline)
+                else:
+                    response = invoke()
                 if isinstance(response, dict):
                     text = str(response.get("data") or response.get("reply") or "").strip()
                     if response.get("ok") is not False and not response.get("error") and text and not _looks_like_local_no_answer(text):
@@ -2912,7 +3062,7 @@ def _r16_local_model_candidate(query, intent):
     return None, attempts
 
 
-def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question") -> Dict[str, Any]:
+def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question", local_evidence=None, budget_seconds=None) -> Dict[str, Any]:
     """One bounded-source acquisition request; no cross-lane fallback or writes.
 
     Neuron owns the stage sequence and permission checks. Research rechecks
@@ -2930,7 +3080,7 @@ def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question"
         if not bool(getattr(config, "LOCAL_DATA_ENABLED", False)) and stage != "model":
             return {}
         if stage == "model":
-            result, attempts = _r16_local_model_candidate(q, intent)
+            result, attempts = _r16_local_model_candidate(q, intent, local_evidence=local_evidence, budget_seconds=budget_seconds)
             return result.to_dict() if result is not None else {"confidence": 0.0, "metadata": {"model_attempts": attempts}}
         method = {"memory": LocalResearch._search_qa_cache,
                   "dataset": LocalResearch._search_sqlite_dataset_pool}[stage]
@@ -2939,11 +3089,26 @@ def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question"
     if stage in {"web", "api"} and _external_research_allowed(stage):
         # Neuron already owns a bounded single-flight circuit and source order.
         # Do not run a second coordinator or perform unnecessary web synthesis.
-        candidate = asyncio.run(WebResearch.fetch_sources(q, raw_only=True)) if stage == "web" else APIResearch.query(q, intent)
+        provider_attempts: List[Dict[str, Any]] = []
+        web_attempts: List[Dict[str, Any]] = []
+        if stage == "web":
+            token = _sm_web_transport_attempts.set(web_attempts)
+            try:
+                candidate = asyncio.run(WebResearch.fetch_sources(q, raw_only=True))
+            finally:
+                _sm_web_transport_attempts.reset(token)
+        else:
+            candidate = APIResearch.query(q, intent, attempts=provider_attempts, budget_seconds=budget_seconds)
         if isinstance(candidate, ResearchResult) and _external_research_allowed(stage):
             result = candidate.to_dict()
             if str(result.get("source") or "").startswith(stage + "_"):
+                if stage == "web":
+                    result.setdefault("metadata", {})["web_attempts"] = web_attempts
                 return result
+        if stage == "web":
+            return {"confidence": 0.0, "metadata": {"web_attempts": web_attempts}}
+        if stage == "api":
+            return {"confidence": 0.0, "metadata": {"provider_attempts": provider_attempts}}
     return {}
 
 

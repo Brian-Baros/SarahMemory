@@ -71,6 +71,86 @@ HUD_PACKET_SCHEMA = "SMHUD_PACKET_V1"
 
 # Explicit chat target: read-only, browser-reported simulation evidence.
 # No tool dispatch, persisted memory, source text or provider calls.
+def world_knowledge_evidence(question: str, *, world_context: bool = False) -> Optional[Dict[str, Any]]:
+    """Answer bounded design questions from the existing World profile, not live state.
+
+    The question is only a selector. No client-supplied facts, execution, I/O,
+    memory mutation or provider calls are accepted by this interface.
+    """
+    import re
+    raw = str(question or "").strip().lower().replace("’", "").replace("'", "")
+    if not raw or len(raw) > 220 or re.search(r"[\n;\x00]", raw):
+        return None
+    q = re.sub(r"[^a-z0-9 ]", " ", raw)
+    q = " ".join(q.split())
+    m = re.fullmatch(r"(?:what (?:is|are) |whats |tell me about |describe |explain |how advanced is |who (?:built|created|designed) )(?:the |that )?(.+)", q)
+    if not m:
+        return None
+    subject = m.group(1)
+    anchored = bool(re.search(r"\bsarahmemory world(?: matrix)?\b", subject))
+    subject = re.sub(r"\s+(?:in|of|within) (?:the )?sarahmemory world(?: matrix)?$", "", subject)
+    aliases = {
+        "sarahmemory world": "overview", "sarahmemory world matrix": "overview",
+        "world matrix": "overview", "world": "overview", "dinosaur": "maintenance_leviathan",
+        "maintenance leviathan": "maintenance_leviathan", "leviathan": "maintenance_leviathan",
+        "volcano": "volcano", "volcano portal": "volcano", "mechanical dragon": "dragon",
+        "dragon": "dragon", "buildings": "buildings", "facilities": "buildings",
+        "spacecraft": "pathfinder", "ship": "pathfinder", "pathfinder": "pathfinder",
+        "hack the planet": "hacktheplanet", "cryptology lab": "hacktheplanet",
+        "matrix theme": "matrix", "citizens": "citizens",
+    }
+    topic = aliases.get(subject)
+    if not topic or not (world_context or anchored or subject in {"maintenance leviathan", "sarahmemory world", "sarahmemory world matrix"}):
+        return None
+    if q.startswith(("who built ", "who created ", "who designed ")):
+        if topic != "overview":
+            return None
+        # Creator of the platform is supplied by CognitiveSelf, not inferred
+        # from a simulation citizen, asset name or model output.
+        return {"topic": "creator", "source": "SarahMemoryWorld.design_profile", "reply": "", "execution_authority": False}
+    profile = world_development_profile()
+    integration = profile["theme_world_integration"]
+    if topic == "overview":
+        facts = {"schema": profile["schema"], "population_target": profile["population_target"],
+                 "population_status": profile["population_status"], "active_ceiling": profile["autonomy"]["active_population_ceiling"],
+                 "themes": [r["theme"] for r in profile["autonomy"]["theme_transfer"]]}
+        reply = ("SarahMemory World Matrix is the local simulated civilization and research environment described by " + facts["schema"] + ". "
+                 + f"The design specifies a target of {facts['population_target']} embodiments (not instantiated) and a bounded active citizen ceiling of {facts['active_ceiling']}. "
+                 + "Its theme-learning domains include " + ", ".join(facts["themes"]) + ".")
+    elif topic in {"volcano", "dragon"}:
+        facts = dict(integration["volcano"])
+        reply = ("The World volcano and mechanical dragon belong to the virtual citizen containment simulation. "
+                 + f"The configured transfer destination is {facts['destination'].upper()}; AgentX first opportunity is {'enabled' if facts['agentx_first_chance'] else 'disabled'}. "
+                 + f"The configured dragon miss probability is {facts['dragon_miss_probability']:.0%}, with misses routed to the {facts['miss_destination'].replace('_', ' ')}. "
+                 + "Random virtual drills require session opt-in. There is no real-agent enforcement authority.")
+    elif topic == "maintenance_leviathan":
+        facts = dict(integration[topic])
+        reply = ("The dinosaur is the Maintenance Leviathan, representing simulated diagnostic observation and maintenance. "
+                 + "Its associated organs are " + ", ".join(facts["organs"]) + ". "
+                 + "Its virtual TRON transfer is limited to an explicitly selected nearby citizen. It cannot close production tickets or perform actual cleanup.")
+    elif topic == "buildings":
+        facts = {"sites": profile["regional_facilities"]["sites"], "styles": profile["construction"]["styles"]}
+        reply = ("The configured regional facilities include " + ", ".join(row["id"].replace("_", " ") for row in facts["sites"]) + ". "
+                 + "Procedural building styles include " + ", ".join(row["id"].replace("_", " ") for row in facts["styles"]) + ". "
+                 + "These are design registries, not a count of currently rendered buildings.")
+    elif topic == "citizens":
+        facts = {"target": profile["population_target"], "status": profile["population_status"], "active_ceiling": profile["autonomy"]["active_population_ceiling"], "goals": profile["autonomy"]["goal_catalog"]}
+        reply = (f"The World design describes a target of {facts['target']} embodiments, not an actual live population. The active citizen ceiling is {facts['active_ceiling']}. "
+                 + "Configured goals include " + ", ".join(row["description"] for row in facts["goals"]) + ".")
+    else:
+        facts = dict(integration[topic])
+        if topic == "pathfinder":
+            reply = (f"Pathfinder represents local simulated flight and adaptive network-routing research. Voyager runs for {facts['space_seconds']} active seconds and World navigation for {facts['world_seconds']}. "
+                     + "Associated organs: " + ", ".join(facts["network_organs"]) + ". It has no production network authority.")
+        elif topic == "hacktheplanet":
+            reply = (f"Hack the Planet has {facts['stations']} configured stations and {facts['algorithm_count']} exercise types, with queued or random assignments after verification. "
+                     + "Its research site is the cryptology facility. Eligible retention requires explicit consent; these are closed synthetic lessons.")
+        else:
+            reply = "The Matrix theme represents " + facts["scope"].replace("_", " ") + ". Its emergence is a read-only glyph projection and eligible retention requires explicit consent."
+    return {"topic": topic, "source": "SarahMemoryWorld.design_profile", "reply": reply + " (Configured World design; not a live observation.)",
+            "facts": facts, "schema": profile["schema"], "execution_authority": False}
+
+
 def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]:
     import math
     import re
@@ -93,14 +173,40 @@ def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]
     position = observation.get("avatarPosition")
     if not isinstance(position, dict) or any(type(position.get(k)) not in (int, float) or not math.isfinite(position[k]) or abs(position[k]) > 100000 for k in ("x", "y", "z")):
         position = None
+    # Fixed vocabulary from the existing REGION_SITES registry, never user text.
+    sites = {"home": "SarahMemory Central", "west": "Cedarbrook", "east": "Riverhaven",
+             "market": "Central market", "clinic": "Central clinic", "forest": "Cedar forest",
+             "lake": "Willow lake shore", "mountain": "Highland lookout", "farm": "South fields",
+             "research": "Research station", "timberworks": "Cedar Timberworks", "fishery": "Willow Fishery",
+             "depot": "South Agricultural Depot", "industry": "Riverhaven Industrial Yard",
+             "civic": "East Civic and Medical Center", "observatory": "North Observatory",
+             "cryptology": "Hack the Planet Research Lab", "volcano": "Volcano Portal Lookout"}
+    site = observation.get("destinationSite")
+    destination = sites.get(site) if isinstance(site, str) else None
+    activity = observation.get("avatarActivity")
+    if observation["worldPaused"] or observation["avatarPaused"]:
+        activity = "paused"
+    if activity not in ("paused", "walking", "flying", "mounted", "observing"):
+        activity = None
     weather = observation.get("weather")
     if weather not in ("clear", "cloudy", "rain", "storm"):
         weather = "not observed"
     q = re.sub(r"[^a-z0-9 ]", "", str(text).lower()).strip()
     q = re.sub(r"^(sarah|agentx) +", "", q)
     # Deliberately narrow observation intents, not substring-based action routing.
-    if q in {"where are you", "where are you right now", "where are you in your world", "what is your location", "location"}:
+    if q in {"where are you", "where are you right now", "where are you in your world", "what is your location", "whats your location", "location"}:
         reply = (f"I am at virtual scene coordinates X {position['x']:.2f}, Y {position['y']:.2f}, Z {position['z']:.2f}." if position else "My virtual scene coordinates are not available.")
+    elif q in {"where are you going", "what is your destination", "whats your destination", "destination", "where are you headed"}:
+        reply = f"My reported destination is {destination}." if destination else "No named destination is reported by my World scene."
+    elif q in {"what are you doing", "what are you currently doing", "what is your activity", "activity"} and activity:
+        descriptions = {"paused": "paused", "walking": "walking", "flying": "flying on the dragon", "mounted": "mounted on the dragon", "observing": "observing the scene without a reported movement task"}
+        reply = f"My reported virtual activity is {descriptions[activity]}."
+        if destination:
+            reply += f" My reported destination is {destination}."
+    elif q in {"how many citizens", "how many citizens are there", "population"}:
+        reply = f"There are {observation['citizens']} simulated citizens, with {observation['observed']} observed actors."
+    elif q in {"how many meetings", "how many meetings have occurred", "meetings"}:
+        reply = f"The scene reports {observation['meetings']} local meetings in this observation session."
     elif q in {"what is the weather", "what is the weather like", "whats the weather", "weather"}:
         reply = f"The simulated weather is {weather}."
     elif q in {"what are you doing", "what are you currently doing", "what is happening", "world status", "status", "how many citizens", "how many citizens are there", "hello", "hi", "how are you"}:
@@ -110,7 +216,7 @@ def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]
                  f"There are {observation['citizens']} simulated citizens, {observation['observed']} observed actors, "
                  f"{observation['moving']} moving, {observation['traveling']} traveling and {observation['waiting']} waiting.")
     else:
-        return result("I can currently report my World location, weather and scene status. Other questions belong in GCAIOS Chat; World actions and unrestricted Avatar dialogue are not enabled by this observation interface.", tick=observation['tick'])
+        return result("I can currently report my World location, activity, destination, weather, population, meetings and scene status. Other questions belong in GCAIOS Chat; World actions and unrestricted Avatar dialogue are not enabled by this observation interface.", tick=observation['tick'])
     return result(reply + f" (Browser-reported simulation, tick {observation['tick']}; not verified physical or CORE activity.)", True, observation['tick'])
 
 

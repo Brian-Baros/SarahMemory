@@ -928,6 +928,255 @@ def smugcc_compatibility_report(envelope: Optional[Mapping[str, Any]] = None) ->
     }
 
 
+# C05A: inspectable communication preview; no model decoding or authority.
+SMUGCC_COMMUNICATION_PREVIEW_SCHEMA = "SarahMemory.SMUGCC.communication_preview.v1"
+
+
+SMUGCC_SURFACE_PACKET_SCHEMA = "SarahMemory.SMUGCC.surface_text.v1"
+SMUGCC_COMMUNICATION_SURFACES = ("chat", "world", "terminal", "nailde", "ui", "backend")
+
+
+def smugcc_surface_text_preview(request_data: Mapping[str, Any]) -> Dict[str, Any]:
+    """Pure format/integrity check for cross-surface text; not routing or authentication."""
+    result = {"ok": False, "schema": SMUGCC_SURFACE_PACKET_SCHEMA,
+              "execution_authority": False, "promotion_authority": False,
+              "semantic_verified": False, "sender_authenticated": False,
+              "contract_only": True, "display_only": True, "delivery_performed": False,
+              "requires_independent_evaluation": True}
+    if not isinstance(request_data, Mapping):
+        return dict(result, error="invalid_request")
+    mode = request_data.get("representation")
+    fields = {"source", "target", "correlation_id", "text"}
+    if mode == "surface_text":
+        if set(request_data) != fields | {"representation"}:
+            return dict(result, error="unexpected_fields")
+        body = {k: request_data[k] for k in fields}
+    elif mode == "surface_packet":
+        if set(request_data) != {"representation", "packet"}:
+            return dict(result, error="unexpected_fields")
+        packet = request_data.get("packet")
+        if not isinstance(packet, dict) or set(packet) != fields | {"schema", "sha256"} or packet["schema"] != SMUGCC_SURFACE_PACKET_SCHEMA:
+            return dict(result, error="invalid_packet")
+        body = {k: packet[k] for k in fields}
+    else:
+        return dict(result, error="unsupported_representation")
+    if (body["source"] not in SMUGCC_COMMUNICATION_SURFACES or body["target"] not in SMUGCC_COMMUNICATION_SURFACES
+            or body["source"] == body["target"]):
+        return dict(result, error="invalid_surface_pair")
+    correlation = body["correlation_id"]
+    if not isinstance(correlation, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,96}", correlation):
+        return dict(result, error="invalid_correlation_id")
+    text = body["text"]
+    if not isinstance(text, str) or not text.strip() or len(text) > 4096 or any(not c.isprintable() and c not in "\n\r\t" for c in text):
+        return dict(result, error="invalid_text")
+    try:
+        if len(text.encode("utf-8")) > 8192:
+            return dict(result, error="text_too_large")
+    except UnicodeError:
+        return dict(result, error="invalid_unicode")
+    canonical = dict(body, schema=SMUGCC_SURFACE_PACKET_SCHEMA)
+    digest = _sha256_obj(canonical)
+    if mode == "surface_packet":
+        supplied = packet["sha256"]
+        if not isinstance(supplied, str) or supplied != digest:
+            return dict(result, error="integrity_mismatch")
+    return dict(result, ok=True, packet=dict(canonical, sha256=digest),
+                integrity_verified=(mode == "surface_packet"),
+                interpretation="declared_surface_labels_only")
+
+
+# Adapted from gstack lib/skill-router-bm25.ts (bounded lexical scoring,
+# metadata specificity and runner-up margin) and skill-contract.ts (required
+# output declarations). Python implementation, catalog and gates are modified
+# for SarahMemory. No gstack executable, hooks, or host policy is imported.
+# MIT License
+#
+# Copyright (c) 2026 Garry Tan
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+# Catalog is locally owned, fixed-size and advisory. It is not a tool registry.
+# Completion labels describe future evidence, not evidence supplied by a model.
+SMUGCC_SKILL_PREVIEW_SCHEMA = "SarahMemory.SMUGCC.skill_advisory.v1"
+_SMUGCC_SKILL_CATALOG = (
+    ("code_review", "Compare / NAILDE", "review audit inspect source code patch regression defects bugs diff security correctness", ("source_diff", "independent_review", "regression_results")),
+    ("quality_test", "NAILDE / Diagnostics", "test reproduce browser application workflow failure qa validation integration smoke functional", ("test_scope", "observed_results", "failure_report")),
+    ("model_evaluation", "LLM / Compare", "benchmark evaluate model models inference accuracy latency vram tokens throughput reasoning quantization", ("model_identity", "matched_benchmark", "resource_measurements")),
+    ("context_recovery", "OperatorCore / Synapes", "restore recover resume conversation context checkpoint topic thread history continuity decisions", ("checkpoint_identity", "current_decisions", "unresolved_work")),
+    ("defensive_review", "AgentFirewall / AgentX", "defensive cybersecurity firewall agent passport authentication tampering threat quarantine integrity", ("authorized_scope", "defensive_fixture_results", "independent_security_review")),
+    ("network_diagnostics", "Network / Diagnostics", "network routing connection connectivity tcp udp protocol packet latency endpoint reliability", ("network_scope", "matched_measurements", "failure_report")),
+    ("maintenance_triage", "Cleanup / Audit / Diagnostics", "maintenance diagnostic tickets ticket cleanup poisoned data corruption repair audit storage cache", ("ticket_identity", "diagnostic_evidence", "repair_verification")),
+    ("visual_review", "NAILDE / World", "visual design layout animation graphics rendering accessibility interface screenshot mobile camera", ("visual_baseline", "comparison_capture", "interaction_results")),
+)
+
+
+def _smugcc_skill_terms(text: str) -> List[str]:
+    """Bounded lexical metadata only; never inspect attachments or the filesystem."""
+    # Adapted fenced-code handling from gstack's stripFencedCode.
+    lines = []
+    fence = ""
+    for line in text.splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = ""
+            continue
+        if marker:
+            fence = marker[1]
+            continue
+        lines.append(line)
+    clean = re.sub(r"https?://\S+|`[^`]*`|(?:[A-Za-z]:)?[\\/][^\s]+", " ", " ".join(lines), flags=re.I)
+    return re.findall(r"[a-z][a-z0-9]{1,31}", clean.lower())[:256]
+
+
+def smugcc_skill_advisory(request_data: Mapping[str, Any]) -> Dict[str, Any]:
+    """Rank local engineering capabilities; never grant permissions or certify completion."""
+    import math
+    result = {"ok": False, "schema": SMUGCC_SKILL_PREVIEW_SCHEMA,
+              "execution_authority": False, "promotion_authority": False,
+              "semantic_verified": False, "contract_only": True, "display_only": True,
+              "delivery_performed": False, "completion_verified": False,
+              "requires_independent_evaluation": True, "recommended_skill": None}
+    if not isinstance(request_data, Mapping) or set(request_data) != {"representation", "text"} or request_data.get("representation") != "skill_advisory":
+        return dict(result, error="invalid_skill_request")
+    text = request_data.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text) > 4096 or any(not c.isprintable() and c not in "\n\r\t" for c in text):
+        return dict(result, error="invalid_text")
+    try:
+        if len(text.encode("utf-8")) > 8192:
+            return dict(result, error="text_too_large")
+    except UnicodeError:
+        return dict(result, error="invalid_unicode")
+    query = set(_smugcc_skill_terms(text))
+    # Negated and conditional requests need contextual interpretation. Abstain
+    # rather than treating a prohibition or quoted plan as a positive instruction.
+    if query & {"not", "never", "without", "avoid", "except", "ignore", "dont", "cannot", "unless"} or re.search(r"\b(?:don['’]t|can['’]t|won['’]t|shouldn['’]t)\b", text, re.I):
+        return dict(result, ok=True, reason="negation_requires_context", candidates=[])
+    docs = [set(_smugcc_skill_terms(row[2])) for row in _SMUGCC_SKILL_CATALOG]
+    avgdl = sum(map(len, docs)) / len(docs)
+    ranked = []
+    # Simplified BM25, with one occurrence per metadata term and per query.
+    # Thresholds deliberately do not inherit gstack's Particle-only calibration.
+    for (skill, owner, _, required), doc in zip(_SMUGCC_SKILL_CATALOG, docs):
+        matched = sorted(query & doc)
+        idf = sum(math.log(1 + (len(docs) - sum(t in d for d in docs) + 0.5) / (sum(t in d for d in docs) + 0.5)) for t in matched)
+        score = idf * 2.2 / (1 + 1.2 * (0.6 + 0.4 * len(doc) / avgdl))
+        ranked.append((score, idf, len(matched), skill, owner, required, matched))
+    ranked.sort(key=lambda row: (-row[0], row[3]))
+    top, second = ranked[:2]
+    margin = top[0] / second[0] if second[0] > 0 else None
+    candidates = [{"skill": row[3], "score": round(row[0], 4), "matched_terms": row[6]} for row in ranked[:3] if row[0] > 0]
+    reason = ("insufficient_specificity" if top[2] < 2 or top[1] < 2.5 or top[0] < 2.5 else
+              "ambiguous_skill" if margin is not None and margin < 1.35 else "advisory_match")
+    response = dict(result, ok=True, reason=reason, candidates=candidates,
+                    margin=round(margin, 4) if margin is not None else None)
+    if reason == "advisory_match":
+        response.update(recommended_skill=top[3], owner=top[4],
+                        required_evidence=list(top[5]),
+                        catalog_sha256=_sha256_obj(_SMUGCC_SKILL_CATALOG),
+                        instruction="Verify fit with the user objective and existing governance before proceeding.")
+    return response
+
+
+# C05D: compact context handoff, inspired by gstack-context-checkpoint (MIT).
+# This is a validator, not a checkpoint writer or identity/authority provider.
+def smugcc_context_checkpoint_preview(request_data: Mapping[str, Any]) -> Dict[str, Any]:
+    result = {"ok": False, "schema": "SarahMemory.SMUGCC.context_checkpoint.v1",
+              "execution_authority": False, "promotion_authority": False,
+              "semantic_verified": False, "persisted": False, "display_only": True,
+              "contract_only": True, "requires_independent_evaluation": True,
+              "owner": "OperatorCore / Synapes"}
+    if not isinstance(request_data, Mapping) or set(request_data) != {"representation", "checkpoint"}:
+        return dict(result, error="unexpected_fields")
+    cp = request_data.get("checkpoint")
+    fields = {"thread_id", "lane", "topic", "objective", "active_decisions", "superseded_decisions", "unresolved"}
+    if not isinstance(cp, dict) or set(cp) != fields:
+        return dict(result, error="invalid_checkpoint_fields")
+    def valid_text(value, limit):
+        return isinstance(value, str) and 0 < len(value) <= limit and value.strip() == value and value.isprintable()
+    if not isinstance(cp["thread_id"], str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", cp["thread_id"]):
+        return dict(result, error="invalid_thread_id")
+    if cp["lane"] not in ("gcaios", "world_avatar") or not valid_text(cp["topic"], 160) or not valid_text(cp["objective"], 400):
+        return dict(result, error="invalid_context_header")
+    for key in ("active_decisions", "superseded_decisions", "unresolved"):
+        values = cp[key]
+        if not isinstance(values, list) or len(values) > 8 or any(not valid_text(v, 240) for v in values):
+            return dict(result, error="invalid_context_items")
+        if len({v.casefold() for v in values}) != len(values):
+            return dict(result, error="duplicate_context_item")
+    if {v.casefold() for v in cp["active_decisions"]} & {v.casefold() for v in cp["superseded_decisions"]}:
+        return dict(result, error="conflicting_decision")
+    packet = copy.deepcopy(cp)
+    return dict(result, ok=True, checkpoint=packet, checkpoint_sha256=_sha256_obj(packet),
+                interpretation="caller_declared_context_only", resume_authority=False)
+
+
+def smugcc_communication_preview(request_data: Mapping[str, Any]) -> Dict[str, Any]:
+    """Render declared symbols as untrusted text, never infer opaque latent semantics.
+
+    A caller-provided codebook is not an authenticated or independently verified
+    translator. The preview is not an SML packet, passport, or action contract.
+    """
+    result = {
+        "ok": False, "schema": SMUGCC_COMMUNICATION_PREVIEW_SCHEMA,
+        "execution_authority": False, "promotion_authority": False,
+        "semantic_verified": False, "requires_independent_evaluation": True,
+        "contract_only": True, "display_only": True,
+    }
+    if not isinstance(request_data, Mapping):
+        return dict(result, error="invalid_request")
+    if request_data.get("representation") == "context_checkpoint":
+        return smugcc_context_checkpoint_preview(request_data)
+    if request_data.get("representation") == "skill_advisory":
+        return smugcc_skill_advisory(request_data)
+    if request_data.get("representation") in ("surface_text", "surface_packet"):
+        return smugcc_surface_text_preview(request_data)
+    if set(request_data) - {"representation", "tokens", "codebook"}:
+        return dict(result, error="unexpected_fields")
+    representation = request_data.get("representation")
+    if representation != "declared_symbols":
+        return dict(result, error="unsupported_representation",
+                    reason="Opaque latent vectors, embeddings and KV caches require a compatible, independently validated decoder.")
+    tokens = request_data.get("tokens")
+    codebook = request_data.get("codebook")
+    if not isinstance(tokens, list) or not 1 <= len(tokens) <= 128:
+        return dict(result, error="invalid_token_count")
+    if not isinstance(codebook, dict) or not 1 <= len(codebook) <= 128:
+        return dict(result, error="invalid_codebook_count")
+    def valid_symbol(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,48}", value) is not None
+    for symbol, text in codebook.items():
+        if (not valid_symbol(symbol) or not isinstance(text, str) or not 1 <= len(text) <= 120
+                or not text.strip() or not text.isprintable()):
+            return dict(result, error="invalid_codebook_entry")
+    if any(not valid_symbol(token) for token in tokens):
+        return dict(result, error="invalid_symbol")
+    if any(token not in codebook for token in tokens):
+        return dict(result, error="unmapped_symbol")
+    preview = " ".join(codebook[token] for token in tokens)
+    if len(preview) > 4096:
+        return dict(result, error="preview_too_large")
+    return dict(result, ok=True, representation=representation, preview=preview,
+                token_count=len(tokens), codebook_sha256=_sha256_obj(codebook),
+                input_sha256=_sha256_obj(tokens), preview_sha256=_sha256_obj(preview),
+                interpretation="caller_declared_mapping_only")
+
+
 def smugcc_status() -> Dict[str, Any]:
     return {
         "ok": True,
@@ -938,6 +1187,7 @@ def smugcc_status() -> Dict[str, Any]:
         "contract_version": SMUGCC_CONTRACT_VERSION,
         "doctrine": copy.deepcopy(NO_EXECUTION_AUTHORITY),
         "lifecycle": list(SMUGCC_LIFECYCLE),
+        "communication_preview": {"schema": SMUGCC_COMMUNICATION_PREVIEW_SCHEMA, "supported": ["declared_symbols", "surface_text", "surface_packet", "skill_advisory", "context_checkpoint"], "surface_packet_schema": SMUGCC_SURFACE_PACKET_SCHEMA, "surfaces": list(SMUGCC_COMMUNICATION_SURFACES), "latent_decoder_available": False, "execution_authority": False},
         "adapter_count": len(ADAPTER_DECLARATIONS),
         "known_adapters": sorted(ADAPTER_DECLARATIONS.keys()),
         "owners": smugcc_ownership_map(),
@@ -1233,6 +1483,8 @@ __all__ = [
     "smugcc_ownership_map",
     "smugcc_schema_view",
     "smugcc_status",
+    "smugcc_communication_preview",
+    "SMUGCC_COMMUNICATION_PREVIEW_SCHEMA",
     "smugcc_lifecycle_trace",
     "smugcc_owner_trace",
     "smugcc_receipt_payload",

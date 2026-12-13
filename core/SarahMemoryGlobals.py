@@ -513,6 +513,9 @@ SAFE_MODE = _env_flag("SARAH_SAFE_MODE", "false")
 # The UI/session layer may temporarily arm online research/API use by changing this flag or
 # by using a governed online session token; cloud/provider access is not assumed at boot.
 LOCAL_ONLY_MODE = _env_flag("SARAH_LOCAL_ONLY_MODE", "true")  # True = bypass external network research/API use unless the UI/user explicitly arms it.
+# Owner-requested C05H-C: enable cognitive online capability, not network or execution authority.
+# Local-only, SAFE_MODE, force-offline, consent and per-request governor checks remain independent.
+COGNITIVE_ONLINE_ENABLED = _env_flag("SARAH_COGNITIVE_ONLINE_ENABLED", "true")
 
 # SARAHMEMORY_PATCH_NOTE 2026-06-23:
 # Required boot-governance overlay. These flags do not replace the existing
@@ -800,6 +803,18 @@ VISION_ALT_REPO           = "qualcomm/RF-DETR"                         # Alterna
 
 IMAGEGEN_MODEL_REPO       = "black-forest-labs/FLUX.1-schnell"                   # Image generation (heavy; consider API fallback)
 TTS_MODEL_REPO            = "FunAudioLLM/CosyVoice2-0.5B"               # Low-latency TTS
+
+# C05E managed text inference catalog. These are acquisition suggestions, not installed models.
+# The legacy Ollama provider flag is unchanged; the managed local lane requires explicit UI selection.
+MANAGED_LOCAL_OLLAMA_ALLOWED = _env_flag("SARAH_MANAGED_LOCAL_OLLAMA_ALLOWED", "true")
+# Background artifact downloads require a separately persisted operator approval.
+MANAGED_OLLAMA_ACQUISITION_ALLOWED = _env_flag("SARAH_MANAGED_OLLAMA_ACQUISITION_ALLOWED", "true")
+MANAGED_LOCAL_MODEL_CATALOG = (
+    {"label": "Qwen3.5 9B", "repo": "unsloth/Qwen3.5-9B-GGUF", "quant": "Q6_K", "role": "everyday"},
+    {"label": "Qwen3.8 27B", "repo": "unsloth/Qwen3.8-27B-GGUF", "quant": "UD-Q4_K_M", "role": "research / coding"},
+    {"label": "Qwen3.6 35B-A3B", "repo": "unsloth/Qwen3.6-35B-A3B-GGUF", "quant": "UD-Q4_K_M", "role": "research / review"},
+    {"label": "Nemotron 3 Nano 30B-A3B", "repo": "bartowski/nvidia_Nemotron-3-Nano-30B-A3B-GGUF", "quant": "Q4_K_M", "role": "research / review"},
+)
 
 # ---- End-user model catalog tiers (Low / Mid / High/ Beast) ----
 # Keep this list short and high-signal: ~3 choices per tier.
@@ -4256,23 +4271,70 @@ def load_user_settings(settings_path: str = None) -> None:
                 logger.warning(f"[CONFIG_PROTECTED] Ignored protected constitution key {key} from {os.path.basename(path)}")
                 continue
             if key in globals():
+                if key == "COGNITIVE_ONLINE_ENABLED":
+                    # An explicit process-level refusal cannot be overridden by saved settings.
+                    # Normalize old string values and reject malformed grants.
+                    value = _sm_boolish_runtime(value) and _env_flag("SARAH_COGNITIVE_ONLINE_ENABLED", "true")
                 globals()[key] = value
                 logger.info(f"[CONFIG] Override {key} set to {value} from {os.path.basename(path)}")
     except Exception as e:
         logger.error(f"Failed to load user settings: {e}")
 
-def is_offline(host: str = "8.8.8.8", port: int = 53, timeout: float = 1.5) -> bool:
+# C05H-D: short-lived, process-local reachability observation, not authorization.
+_sm_https_probe_cache = {}
+
+def is_offline(host: str | None = None, port: int = 53, timeout: float = 1.5) -> bool:
+    """Observe permitted HTTPS reachability; explicit host/port calls remain TCP probes.
+
+    Default checks never send credentials, prompts, or follow redirects. A response
+    such as HTTP 401 confirms transport only. No socket-wide timeout mutation.
+    This observation cannot override owner policy, provider eligibility or courts.
     """
-    Check internet connectivity by attempting a TCP connection to a public DNS resolver.
-    Returns True if the connection fails (offline), False if online.
-    """
+    import socket
+    import urllib.request
+    import urllib.error
     try:
-        import socket
-        socket.setdefaulttimeout(timeout)
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.connect((host, port))
-        sock.close()
-        return False
+        if (str(globals().get("LOCAL_ONLY_MODE", True)).strip().lower() not in {"false", "0", "no", "off"}
+                or _sm_boolish_runtime(globals().get("SAFE_MODE", False))
+                or _sm_boolish_runtime(os.getenv("SARAH_FORCE_OFFLINE", "false"))):
+            return True
+        if host is not None or port != 53:
+            with socket.create_connection((host or "8.8.8.8", port), timeout=timeout):
+                return False
+        urls = tuple(url for enabled, url in (
+            (_sm_boolish_runtime(globals().get("API_RESEARCH_ENABLED", False)), "https://api.openai.com/v1/models"),
+            (_sm_boolish_runtime(globals().get("WEB_RESEARCH_ENABLED", False)), "https://en.wikipedia.org/w/api.php"),
+        ) if enabled)
+        if not urls:
+            return True
+        budget = max(0.1, min(5.0, float(timeout)))
+        cache_key = (urls, budget)
+        now = time.monotonic()
+        cached = _sm_https_probe_cache.get(cache_key)
+        if cached is not None and now - cached[0] < (5.0 if not cached[1] else 1.0):
+            return cached[1]
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+        opener = urllib.request.build_opener(_NoRedirect())
+        offline = True
+        for url in urls:
+            try:
+                request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "SarahMemory/9.1.0a"})
+                with opener.open(request, timeout=budget) as response:
+                    offline = not (200 <= response.status < 400)
+            except urllib.error.HTTPError as exc:
+                # Provider rejection can still demonstrate a reachable HTTPS service.
+                offline = exc.code not in {400, 401, 403, 404, 405, 429, 500, 502, 503, 504}
+                exc.close()
+            except Exception:
+                offline = True
+            if not offline:
+                break
+        if len(_sm_https_probe_cache) >= 8:
+            _sm_https_probe_cache.clear()
+        _sm_https_probe_cache[cache_key] = (time.monotonic(), offline)
+        return offline
     except Exception:
         return True
 
@@ -4697,7 +4759,7 @@ def _sm_group_for_key(key_name):
         return "Vision"
     
     # Research & Learning
-    if any(s in k for s in ["research", "learning", "wikipedia", "duckduckgo", "stackoverflow", "route_mode", "local_data", "web_research"]):
+    if any(s in k for s in ["research", "learning", "wikipedia", "duckduckgo", "stackoverflow", "route_mode", "local_data", "web_research", "cognitive_online"]):
         return "Research"
     
     # Voice & Audio
@@ -4742,6 +4804,7 @@ def _sm_get_default_settings():
     "DEBUG_MODE": True,
     "SAFE_MODE": False,
     "LOCAL_ONLY_MODE": True,
+    "COGNITIVE_ONLINE_ENABLED": True,
 
     # Research
     "LOCAL_DATA_ENABLED": True,
@@ -5068,6 +5131,7 @@ def _sm_get_setting_help_text(key_name: str, category: str = "", value=None) -> 
     desc_map = {
         "SAFE_MODE": "Master safety gate. When enabled, heavy or risky runtime behavior is constrained.",
         "LOCAL_ONLY_MODE": "Keep reasoning and operations local-first and avoid external network/provider use where possible.",
+        "COGNITIVE_ONLINE_ENABLED": "Enable cognitive online capability; local-only, safe mode, explicit consent and governor decisions still apply.",
         "RUN_MODE": "Declares whether the platform is running locally, in cloud mode, or in a test environment.",
         "DEVICE_PROFILE": "Sets the coarse device performance profile used by several runtime selectors.",
         "UI_MODE": "Chooses which user interface surface is active: classic, legacy web, or custom web UI.",
@@ -5126,7 +5190,7 @@ def _sm_is_essential_setting(key_name: str, category: str = "") -> bool:
     key = str(key_name or "").strip().upper()
     essentials = {
         "DEBUG_MODE", "SAFE_MODE", "LOCAL_ONLY_MODE", "RUN_MODE", "DEVICE_PROFILE", "UI_MODE",
-        "ROUTE_MODE", "WEB_RESEARCH_ENABLED", "API_RESEARCH_ENABLED", "LOCAL_DATA_ENABLED",
+        "ROUTE_MODE", "WEB_RESEARCH_ENABLED", "API_RESEARCH_ENABLED", "LOCAL_DATA_ENABLED", "COGNITIVE_ONLINE_ENABLED",
         "OPEN_AI_API", "GEMINI_API", "LOCAL_LLM_API", "LOCAL_API", "MESH_API", "API_TIMEOUT",
         "VOICE_FEEDBACK_ENABLED", "AVATAR_IS_SPEAKING", "TTS_ASYNC", "TTS_BLOCKING",
         "AI_AGENT_ENABLED", "SARAHNET_ENABLED", "REMOTE_SYNC_ENABLED", "ENABLE_MINI_BROWSER",

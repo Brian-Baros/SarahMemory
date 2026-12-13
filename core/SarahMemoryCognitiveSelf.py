@@ -902,7 +902,7 @@ def _build_capability_map(context: Optional[Dict[str, Any]] = None) -> Dict[str,
         "action_lane": not status.public_web,
         "creative_lane": True,
         "system_lane": not status.public_web,
-        "network_lane": (not status.local_only) and bool(getattr(config, "COGNITIVE_ONLINE_ENABLED", False)),
+        "network_lane": (not status.local_only) and _strict_bool(getattr(config, "COGNITIVE_ONLINE_ENABLED", os.getenv("SARAH_COGNITIVE_ONLINE_ENABLED", "false"))),
         "filesystem_mutation": not status.public_web and (status.neoskymatrix or status.developersmode),
         "command_execution": not status.public_web and (status.neoskymatrix or status.developersmode),
         "live_self_mutation": False,
@@ -1794,6 +1794,30 @@ SML_ORGAN_METADATA = {
 # -----------------------------------------------------------------------------
 # GCOP identity/runtime question ownership
 # -----------------------------------------------------------------------------
+def system_identity_evidence(question: str, *, world_creator: bool = False) -> Optional[Dict[str, Any]]:
+    """Configured product identity, without model inference or body discovery."""
+    import re
+    raw = str(question or "").strip().lower().replace("’", "").replace("'", "")
+    if len(raw) > 220 or re.search(r"[\n;\x00]", raw):
+        return None
+    q = " ".join(re.sub(r"[^a-z0-9 ]", " ", raw).split())
+    product = r"sarahmemory(?: gcaios| aios)?"
+    if world_creator:
+        if not re.fullmatch(r"who (?:built|created|designed) (?:the |that )?(?:sarahmemory )?world(?: matrix)?", q):
+            return None
+    elif not re.fullmatch(r"(?:what is |whats |tell me about |describe |explain |who (?:built|created|designed) )?(?:the )?" + product, q):
+        return None
+    contract = config.get_identity_contract()
+    facts = {k: str(contract.get(k) or "unknown") for k in ("species_identity", "platform", "creator", "organization")}
+    facts["version"] = str(getattr(config, "PROJECT_VERSION", "unknown"))
+    reply = (f"{facts['species_identity']} is the governed cognitive artificial intelligence operating system ({facts['platform']}), version {facts['version']}. "
+             + f"The platform identity contract identifies its creator as {facts['creator']} / {facts['organization']}.")
+    if world_creator:
+        reply += " The World Matrix is part of that project; this identifies the platform creator, not every contributor to individual assets."
+    return {"topic": "creator" if world_creator else "identity", "source": "SarahMemoryCognitiveSelf.identity_contract", "reply": reply,
+            "facts": facts, "schema": str(contract.get("contract") or "identity_contract"), "execution_authority": False}
+
+
 def answer_identity_question(question: str = "") -> Dict[str, Any]:
     """Answer identity/creator/version questions from CognitiveSelf-owned state.
 

@@ -824,6 +824,28 @@ except Exception as _e:
 # =============================================================================
 # API SERVER MANAGEMENT - v9.0 Enhanced
 # =============================================================================
+def _sm_api_child_source_policy(child_env):
+    """Pass effective parent restrictions to the API without arming new authority."""
+    true_values = {"1", "true", "yes", "on", "enabled"}
+    false_values = {"0", "false", "no", "off", "disabled"}
+    def restrictive(key, env_name, default):
+        value = str(getattr(config, key, default)).strip().lower()
+        inherited = str(child_env.get(env_name, "")).strip().lower()
+        return value not in false_values or (bool(inherited) and inherited not in false_values)
+    def permitted(key, env_name, default):
+        inherited = str(child_env.get(env_name, "")).strip().lower()
+        value = str(getattr(config, key, child_env.get(env_name, default))).strip().lower()
+        return value in true_values and (not inherited or inherited in true_values)
+    for key, env_name, default in (("LOCAL_ONLY_MODE", "SARAH_LOCAL_ONLY_MODE", True),
+                                    ("SAFE_MODE", "SARAH_SAFE_MODE", False)):
+        child_env[env_name] = "true" if restrictive(key, env_name, default) else "false"
+    for key, env_name, default in (("WEB_RESEARCH_ENABLED", "SARAH_WEB_RESEARCH_ENABLED", False),
+                                    ("API_RESEARCH_ENABLED", "SARAH_API_RESEARCH_ENABLED", False),
+                                    ("COGNITIVE_ONLINE_ENABLED", "SARAH_COGNITIVE_ONLINE_ENABLED", False)):
+        child_env[env_name] = "true" if permitted(key, env_name, default) else "false"
+    return child_env
+
+
 def start_local_api_server() -> bool:
     """Launch or safely adopt the single local SarahMemory API instance."""
     global _LOCAL_API_PROCESS, _LOCAL_API_LOG_HANDLE
@@ -857,6 +879,19 @@ def start_local_api_server() -> bool:
 
         healthy, health = _sm_probe_api_health(probe_host, port, timeout=1.0)
         if healthy:
+            # A healthy old process can retain a different source policy. Never silently
+            # kill it or assume the current shell's environment was applied to it.
+            try:
+                desired = _sm_api_child_source_policy(os.environ.copy())
+                live = requests.get(f"http://{probe_host}:{port}/api/settings", timeout=2.0).json().get("settings", {})
+                fields = {"local_only": "SARAH_LOCAL_ONLY_MODE", "safe_mode": "SARAH_SAFE_MODE",
+                          "web_research_enabled": "SARAH_WEB_RESEARCH_ENABLED", "api_research_enabled": "SARAH_API_RESEARCH_ENABLED",
+                          "cognitive_online_enabled": "SARAH_COGNITIVE_ONLINE_ENABLED"}
+                mismatched = [key for key, env in fields.items() if type(live.get(key)) is bool and live[key] != (desired[env] == "true")]
+                if mismatched:
+                    logger.warning("[BOOT] Existing API source policy differs: %s. Stop both runtimes normally and relaunch to apply owner settings.", ", ".join(mismatched))
+            except Exception:
+                logger.warning("[BOOT] Existing API source policy could not be compared.")
             if stale_pid and _sm_pid_is_sarah_api(stale_pid, api_server_script):
                 _LOCAL_API_OWNED_PIDS.add(stale_pid)
                 os.environ["SARAHMEMORY_LOCAL_API_PID"] = str(stale_pid)
@@ -895,7 +930,10 @@ def start_local_api_server() -> bool:
         child_env = os.environ.copy()
         child_env["PORT"] = str(port)
         child_env["SARAHMEMORY_API_HOST"] = host
-        child_env["SARAH_LOCAL_ONLY_MODE"] = "true" if bool(getattr(config, "LOCAL_ONLY_MODE", True)) else "false"
+        _sm_api_child_source_policy(child_env)
+        logger.info("[BOOT] Effective API child source policy: local_only=%s cognitive_online=%s web=%s api=%s safe_mode=%s",
+                    child_env["SARAH_LOCAL_ONLY_MODE"], child_env["SARAH_COGNITIVE_ONLINE_ENABLED"],
+                    child_env["SARAH_WEB_RESEARCH_ENABLED"], child_env["SARAH_API_RESEARCH_ENABLED"], child_env["SARAH_SAFE_MODE"])
         child_env["SARAHMEMORY_PARENT_PID"] = str(os.getpid())
         child_env["SARAHMEMORY_RUNTIME_INSTANCE_ID"] = _RUNTIME_INSTANCE_ID
         logs_dir = os.path.join(base_dir, "data", "logs")

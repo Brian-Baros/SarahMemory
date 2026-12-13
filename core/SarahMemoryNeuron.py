@@ -1433,6 +1433,19 @@ def _try_research(text: str, *, local_only: bool = False, intent: Optional[str] 
     return result
 
 
+def neuron_owned_knowledge(question, *, meta, policy, world_context=False):
+    """Narrow source-owned identity/World read through the existing Compare gate."""
+    gov = meta.get("governor") or {}
+    effects = policy.get("side_effects") or {} if isinstance(policy, dict) else {}
+    tiers = policy.get("allowed_tiers") or {} if isinstance(policy, dict) else {}
+    if (str(gov.get("decision") or "").upper() != "ALLOW" or gov.get("allow") is False
+            or gov.get("require_user") or effects.get("compare") is not True or tiers.get("tier2") is not True
+            or not _Compare or not _core_module_allowed("SarahMemoryCompare", "utility", _Compare)):
+        return None
+    fn = getattr(_Compare, "compare_owned_knowledge", None)
+    return fn(question, world_context=world_context) if callable(fn) else None
+
+
 def _r15_answer_stage_plan(meta, policy, allowed_tiers):
     """Subtractive plan. UI intent never overrides global or governor denial."""
     gov = meta.get("governor") or {}
@@ -1461,6 +1474,7 @@ def _r15_run_answer_stages(text, intent, meta, policy, allowed_tiers, trace):
     trace["r15_answer_stages"] = []
     trace["r15_stage_plan"] = list(plan)
     trace["r15_staged_answer"] = True
+    trace["r15_requested_source"] = str(meta.get("lane") or meta.get("api_mode") or "any").lower()
     flags = policy.get("flags") or {} if isinstance(policy, dict) else {}
     trace["r16_network_policy"] = {
         "backend_local_only": _is_local_only(), "request_local_only": bool(meta.get("r16_request_local_only", meta.get("local_only") or meta.get("offline"))),
@@ -1469,6 +1483,7 @@ def _r15_run_answer_stages(text, intent, meta, policy, allowed_tiers, trace):
         "governor_local_only": bool(flags.get("LOCAL_ONLY_MODE")), "governor_tier3": allowed_tiers.get("tier3") is True,
         "ui_network_permission": meta.get("external_api_allowed_by_ui_lane") is True,
         "web_enabled": _flag("WEB_RESEARCH_ENABLED", False), "api_enabled": _flag("API_RESEARCH_ENABLED", False),
+        "cognitive_online_enabled": _flag("COGNITIVE_ONLINE_ENABLED", str(os.getenv("SARAH_COGNITIVE_ONLINE_ENABLED", "false")).lower() in {"1", "true", "yes", "on"}),
     }
     if not plan or not _Research or not _Compare:
         return None
@@ -1508,9 +1523,25 @@ def _r15_run_answer_stages(text, intent, meta, policy, allowed_tiers, trace):
                 timeout = min(timeout, 8.0)
             if stage == "web" and "api" in plan:
                 timeout = min(timeout, max(1.0, remaining - 10.0))
+            # C05E: the existing evidence owner can supply already acquired local excerpts.
+            # No new dataset scans, external calls or authority are granted to either model.
+            local_evidence = []
+            if stage == "model" and "dataset" in _r15_answer_stage_plan(meta, policy, allowed_tiers):
+                for candidate in candidates:
+                    record = candidate.get("data") or {}
+                    if candidate.get("stage") == "dataset" and record.get("source") == "local_datasets":
+                        rows = (record.get("metadata") or {}).get("r31_dataset_excerpts") or []
+                        if isinstance(rows, list):
+                            local_evidence.extend({"source": str(x.get("source") or "local_dataset")[:120], "text": x["text"][:600]}
+                                                  for x in rows[:2] if isinstance(x, dict) and isinstance(x.get("text"), str))
+                local_evidence = local_evidence[:2]
+            stage_budget = min(timeout, remaining)
+            # Give Research the same model deadline as its owning circuit, so a
+            # short local allowance does not consume the reserved web/API budget.
             call = _bounded_call({"memory": "research_exact_memory", "model": "research_local", "dataset": "research_dataset", "web": "research_web", "api": "api_generation"}[stage],
-                lambda stage=stage: acquire(text, stage=stage, intent=intent),
-                timeout_s=min(timeout, remaining), default=None)
+                lambda stage=stage, evidence=local_evidence, budget=stage_budget: acquire(text, stage=stage, intent=intent,
+                    **({"local_evidence": evidence} if evidence else {}), **({"budget_seconds": budget} if stage in {"model", "api"} else {})),
+                timeout_s=stage_budget, default=None)
             data = call.get("value") if call.get("ok") else None
         verdict = {}
         usable = _research_has_usable_content(data) or (stage == "web" and isinstance(data, dict) and isinstance((data.get("metadata") or {}).get("raw_source_artifacts"), list) and bool((data.get("metadata") or {}).get("raw_source_artifacts")))
@@ -1540,6 +1571,18 @@ def _r15_run_answer_stages(text, intent, meta, policy, allowed_tiers, trace):
         if stage == "model" and isinstance(data, dict):
             details = (data.get("metadata") or {}).get("model_attempts") or []
             row["model_attempts"] = [dict(x) for x in details[:2] if isinstance(x, dict)]
+            passes = (data.get("metadata") or {}).get("model_passes")
+            if isinstance(passes, list):
+                row["model_passes"] = [{k: x.get(k) for k in ("model", "digest", "role", "response_sha256", "prompt_tokens", "output_tokens", "duration_ms")}
+                                       for x in passes[:2] if isinstance(x, dict)]
+        if isinstance(data, dict):
+            details = data.get("metadata") or {}
+            if stage == "api" and isinstance(details.get("provider_attempts"), list):
+                row["provider_attempts"] = details["provider_attempts"][:8]
+            if stage == "web" and isinstance(details.get("web_attempts"), list):
+                row["web_attempts"] = details["web_attempts"][:16]
+            if stage == "web" and isinstance(details.get("raw_source_artifacts"), list):
+                row["retrieved_sources"] = list(dict.fromkeys(str(x.get("source") or "")[:80] for x in details["raw_source_artifacts"][:8] if isinstance(x, dict)))
         trace["r15_answer_stages"].append(row)
         trace["tiers"].append({"tier": "r15", "engine": stage, "ok": accepted})
         try:
