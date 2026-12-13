@@ -44,6 +44,8 @@ export type WorldObservation = Readonly<{
   moving: number; traveling: number; waiting: number; meetings: number;
   worldPaused: boolean; avatarPaused: boolean;
   avatarPosition?: Readonly<{x:number;y:number;z:number}>;
+  avatarActivity?: "paused"|"walking"|"flying"|"mounted"|"observing";
+  destinationSite?: string;
   remoteCitizens?:number; regionalVisits?:number; occupationalTasks?:number; researchJobs?:number; questsCompleted?:number; electedOffices?:number; weather?:"clear"|"cloudy"|"rain"|"storm";
 }>;
 export class WorldObservationChannel {
@@ -71,9 +73,12 @@ export class WorldObservationChannel {
     if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(now) ||
         moving > observed || traveling > observed || waiting > observed ||
         typeof worldPaused !== 'boolean' || typeof avatarPaused !== 'boolean') return false;
+    const {avatarActivity,destinationSite}=value;
+    if(avatarActivity!==undefined&&!( ["paused","walking","flying","mounted","observing"] as const).includes(avatarActivity))return false;
+    if(destinationSite!==undefined&&(typeof destinationSite!=="string"||! /^(home|west|east|market|clinic|forest|lake|mountain|farm|research|timberworks|fishery|depot|industry|civic|observatory|cryptology|volcano)$/.test(destinationSite)))return false;
     const position=value.avatarPosition;
     if(position&&![position.x,position.y,position.z].every(n=>Number.isFinite(n)&&Math.abs(n)<=100000))return false;
-    this.latest = Object.freeze({tick,activeSeconds,citizens,observed,moving,traveling,waiting,meetings,worldPaused,avatarPaused,remoteCitizens,regionalVisits,occupationalTasks,researchJobs,weather,questsCompleted,electedOffices,avatarPosition:position?Object.freeze({x:position.x,y:position.y,z:position.z}):undefined});
+    this.latest = Object.freeze({tick,activeSeconds,citizens,observed,moving,traveling,waiting,meetings,worldPaused,avatarPaused,remoteCitizens,regionalVisits,occupationalTasks,researchJobs,weather,questsCompleted,electedOffices,avatarActivity,destinationSite,avatarPosition:position?Object.freeze({x:position.x,y:position.y,z:position.z}):undefined});
     this.receivedAt = now;
     return true;
   }

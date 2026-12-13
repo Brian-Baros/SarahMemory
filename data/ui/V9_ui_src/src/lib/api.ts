@@ -320,6 +320,47 @@ export interface ModelManagerModel {
   user_classified?: boolean;
 }
 
+export interface ManagedLocalModelPolicy {
+  mode: "legacy" | "manual" | "auto";
+  primary: string;
+  coder: string;
+  research: string;
+  reviewer: string;
+  dual: boolean;
+  primary_weight: number;
+  temperature: number;
+  context: number;
+  max_tokens: number;
+  pins: Record<string, string>;
+}
+export interface ManagedAcquisitionStatus {
+  ok: boolean;
+  enabled: boolean;
+  allowed: boolean;
+  running: boolean;
+  tags: string[];
+  budget_gib: number;
+  store: string;
+  detected_store: string;
+  catalog: Array<{tag: string; ceiling_bytes: number}>;
+  jobs: Record<string, {state: string; error?: string; name?: string; digest?: string; size_bytes?: number}>;
+  progress: {tag?: string; completed_bytes?: number; total_bytes?: number; phase?: string};
+  inference_verified: boolean;
+}
+export interface ManagedLocalModelStatus {
+  ok: boolean;
+  policy: ManagedLocalModelPolicy;
+  installed: Array<{name: string; digest: string; size_bytes: number; quantization: string; parameter_size: string}>;
+  catalog: Array<{label: string; repo: string; quant: string; role: string}>;
+  runtime_available: boolean;
+  runtime_error?: string;
+  residency_observed?: boolean;
+  resident_models?: Array<{name: string; size_bytes: number; size_vram: number}>;
+  inference_verified: boolean;
+  enabled: boolean;
+  scope: string;
+}
+
 export interface ModelManagerStatus {
   ok: boolean;
   version?: string;
@@ -333,6 +374,7 @@ export interface ModelManagerStatus {
   groups?: Record<string, ModelManagerModel[]>;
   active_models?: Record<string, string>;
   active_records?: Record<string, ModelManagerModel>;
+  generation_preflight?: Record<string, {status: string; model?: string; adapter?: string; inference_verified?: boolean}>;
   hardware?: Record<string, unknown>;
   live_scan_interval_sec?: number;
   recommended_poll_interval_sec?: number;
@@ -903,9 +945,31 @@ export const bootstrapApi = {
 // CHAT API (canonical: /api/chat)
 // ============================================================================
 
+// The AgentFirewall inspects both parsed JSON and the raw request body (12k chars).
+// Budget their combined escaped representation before transport; never clip the current task.
+function fitChatWirePayload<T extends {text:string;messages:Array<{role:"user"|"assistant";content:string;id?:string}>}>(payload:T): T | null {
+  const last = payload.messages[payload.messages.length - 1];
+  if (!last || last.role !== "user" || last.content !== payload.text) return null;
+  const encoder = new TextEncoder();
+  const fits = (body:T) => {
+    const raw = JSON.stringify(body);
+    const envelope = JSON.stringify({path:"/api/v1/chat",method:"POST",args:{},json:body,text:raw});
+    // Margin covers Python JSON whitespace, route aliases and encoding differences.
+    return encoder.encode(envelope).length <= 9500;
+  };
+  let selected = {...payload,messages:[last]} as T;
+  if (!fits(selected)) return null;
+  for (let i=payload.messages.length-2; i>=Math.max(0,payload.messages.length-16); i--) {
+    const next = {...selected,messages:[payload.messages[i],...selected.messages]} as T;
+    if (!fits(next)) break;
+    selected=next;
+  }
+  return selected;
+}
+
 export const chatApi = {
   async sendMessage(
-    messages: Array<{ role: "user" | "assistant"; content: string }>,
+    messages: Array<{ role: "user" | "assistant"; content: string; id?:string }>,
     options?: {
       useAI?: boolean;
       conversationId?: string;
@@ -932,20 +996,14 @@ export const chatApi = {
     }
 
     try {
-      const { data } = await tryDirectEndpoints<any>(["/api/chat", "/chat", "/api/v1/chat"], {
-        method: "POST",
-        signal: options?.signal,
-        ...(worldTarget?{redirect:"error" as const}:{}),
-        timeoutMs: 180000,
-        allowStatuses: [400, 401, 403, 409, 422, 429],
-        body: JSON.stringify({
+      const wirePayload = fitChatWirePayload({
           text,
           messages,
           intent: options?.intent || "question",
           tone: options?.tone || "friendly",
           complexity: options?.complexity || "adult",
-          lane: requestLocal ? "local" : selectedLane,
-          api_mode: requestLocal ? "local" : selectedLane,
+          lane: worldTarget ? "local" : selectedLane,
+          api_mode: worldTarget ? "local" : selectedLane,
           local_only: requestLocal,
           external_api_allowed_by_ui_lane: !requestLocal && Boolean(options?.lane) && ["any", "auto", "web", "api"].includes(selectedLane),
           conversation_id: options?.conversationId,
@@ -953,9 +1011,27 @@ export const chatApi = {
           research_mode: options?.researchMode || false,
           communication_target: worldTarget ? "world_avatar" : "gcaios",
           ...(worldTarget ? {world_observation:options?.worldObservation} : {}),
-        }),
+        });
+      if (!wirePayload) {
+        const content="This message exceeds the current governed Chat request budget. Send a shorter question or use the governed file-upload workflow. No request was sent.";
+        return {ok:false,content,reply:content,source:"sarah_backend",error:"chat_request_budget_exceeded",response_type:"chat_bridge_diagnostic"};
+      }
+      const { data } = await tryDirectEndpoints<any>(["/api/chat", "/chat", "/api/v1/chat"], {
+        method: "POST",
+        signal: options?.signal,
+        ...(worldTarget?{redirect:"error" as const}:{}),
+        timeoutMs: 180000,
+        allowStatuses: [400, 401, 403, 409, 422, 429],
+        body: JSON.stringify(wirePayload),
       });
 
+      if (data?.error === "agent_firewall_denied" || data?.decision === "DENY") {
+        const reason = String(data?.reason || data?.error || "governance_denied");
+        const explanation = reason === "payload_exceeds_inspection_budget"
+          ? "AgentFirewall rejected the request because it exceeded the inspection budget. No provider request was dispatched. Start a shorter conversation or reduce the message size."
+          : `The backend denied this request: ${reason}. No answer was released.`;
+        return {ok:false,blocked:true,reason,error:reason,reply:explanation,content:explanation,source:"sarah_backend",response_type:"chat_bridge_diagnostic",meta:data?.meta};
+      }
       const ok = data?.ok === false ? false : (data?.ok === true || isTruthySuccess(data));
       const reply = extractChatReplyText(data);
       const governanceEvidence = formatGovernanceEvidence(data);
@@ -2320,6 +2396,20 @@ function normalizeCommandResponse(data: any): ChatResponse {
 // ============================================================================
 
 export const modelsApi = {
+  async managedAcquisitionStatus(): Promise<ManagedAcquisitionStatus> {
+    return directCall<ManagedAcquisitionStatus>("/api/models/managed-acquisition", {method: "GET", timeoutMs: 8000});
+  },
+  async configureManagedAcquisition(config: {action: "enable"; tags: string[]; budget_gib: number; store: string} | {action: "pause"}): Promise<{ok: boolean; error?: string}> {
+    return directCall("/api/models/managed-acquisition", {method: "POST", timeoutMs: 20000,
+      body: JSON.stringify({...config, user_confirmed: true})});
+  },
+  async managedLocalStatus(): Promise<ManagedLocalModelStatus> {
+    return directCall<ManagedLocalModelStatus>("/api/models/managed-local", { method: "GET", timeoutMs: 8000 });
+  },
+  async configureManagedLocal(changes: Partial<Omit<ManagedLocalModelPolicy, "pins">>): Promise<{ok: boolean; policy?: ManagedLocalModelPolicy; error?: string}> {
+    return directCall("/api/models/managed-local", { method: "POST", timeoutMs: 20000,
+      body: JSON.stringify({ changes, user_confirmed: true }) });
+  },
   async status(refresh = true): Promise<ModelManagerStatus> {
     return directCall<ModelManagerStatus>(`/api/models/status?refresh=${refresh ? "1" : "0"}`, { method: "GET" });
   },
