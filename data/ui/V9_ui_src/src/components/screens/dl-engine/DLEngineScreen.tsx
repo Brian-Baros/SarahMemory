@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Progress } from "@/components/ui/progress";
 import { api } from "@/lib/api";
+import { ManagedModelControls } from "@/components/screens/settings/SettingsScreen";
 import { apiFetch } from "@/lib/config";
 import { cn } from "@/lib/utils";
 import { useNavigationStore } from "@/stores/useNavigationStore";
@@ -942,7 +943,7 @@ export function DLEngineScreen() {
   const statusAbortRef = useRef<AbortController | null>(null);
   const statusRunRef = useRef(false);
   const [activeConsoleTab, setActiveConsoleTab] = useState<
-    "overview" | "rem" | "weights" | "trace" | "subjects" | "jobs"
+    "overview" | "rem" | "weights" | "trace" | "subjects" | "jobs" | "models"
   >("overview");
 
   const selectedSubject = useMemo(
@@ -1844,6 +1845,7 @@ export function DLEngineScreen() {
     { id: "overview", label: "Overview", icon: Gauge },
     { id: "rem", label: "REM", icon: Moon },
     { id: "weights", label: "Weights", icon: SlidersHorizontal },
+    { id: "models", label: "Models & Downloads", icon: Cpu },
     { id: "trace", label: "Trace", icon: Brain },
     { id: "subjects", label: "Subjects", icon: Search },
     { id: "jobs", label: "Jobs", icon: TrendingUp },
@@ -1944,6 +1946,7 @@ export function DLEngineScreen() {
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="p-4">
+          {activeConsoleTab === "models" && <ManagedModelControls />}
           {activeConsoleTab === "overview" && (
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-[0.85fr_1.15fr]">
               <div className="rounded-xl border border-border bg-card p-4">
@@ -2041,6 +2044,7 @@ export function DLEngineScreen() {
             </div>
           )}
 
+          {activeConsoleTab === "weights" && <div className="mb-3 flex flex-wrap items-center gap-2"><p className="text-xs text-muted-foreground">Governance profile weights remain separate from model synthesis preferences.</p><Button size="sm" variant="outline" onClick={()=>setActiveConsoleTab("models")}>Model selection & synthesis weights</Button></div>}
           {activeConsoleTab === "weights" && (
             <div className="rounded-xl border border-border bg-card p-4">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-3">

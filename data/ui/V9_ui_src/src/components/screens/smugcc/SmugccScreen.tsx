@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { apiFetch } from "@/lib/config";
+import { apiFetch, getApiBase } from "@/lib/config";
 
 type SmugccPacket = {
   status?: any;
@@ -141,6 +141,28 @@ export function SmugccScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [communicationDraft, setCommunicationDraft] = useState(JSON.stringify({
+    representation: "declared_symbols", tokens: ["OBS", "READY"], codebook: { OBS: "Observation", READY: "ready for review" },
+  }, null, 2));
+  const [communicationPreview, setCommunicationPreview] = useState<any>(null);
+  const previewCommunication = async (draft = communicationDraft) => {
+    setCommunicationPreview(null);
+    let parsed: unknown;
+    try { parsed = JSON.parse(draft); } catch { setCommunicationPreview({ ok: false, error: "Invalid JSON" }); return; }
+    if (new TextEncoder().encode(JSON.stringify(parsed)).length > 16384) {
+      setCommunicationPreview({ ok: false, error: "Preview exceeds 16 KiB" }); return;
+    }
+    // Never send a codebook to a configured remote provider or cloud API.
+    let base: URL;
+    try { base = new URL(getApiBase(), window.location.href); } catch { setCommunicationPreview({ ok: false, error: "Invalid API origin" }); return; }
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(base.hostname) || base.origin !== window.location.origin) {
+      setCommunicationPreview({ ok: false, error: "Open the local same-origin SarahMemory UI for private previews." }); return;
+    }
+    setBusy("communication");
+    try { setCommunicationPreview(await apiFetch("/api/smugcc/communication/preview", { method: "POST", body: JSON.stringify(parsed), redirect: "error" })); }
+    catch (error) { setCommunicationPreview({ ok: false, error: String(error) }); }
+    finally { setBusy(""); }
+  };
 
   const refresh = async () => {
     setIsLoading(true);
@@ -281,7 +303,7 @@ export function SmugccScreen() {
       {error ? <div className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive"><AlertCircle className="h-4 w-4" />{error}</div> : null}
 
       <Tabs defaultValue="overview" className="flex min-h-0 flex-1 flex-col">
-        <TabsList className="mx-3 mt-3 grid grid-cols-4 lg:grid-cols-8">
+        <TabsList className="mx-3 mt-3 grid h-auto grid-cols-3 gap-1 sm:grid-cols-5 lg:grid-cols-9">
           <TabsTrigger value="overview">Overview</TabsTrigger>
           <TabsTrigger value="builder">Builder</TabsTrigger>
           <TabsTrigger value="validator">Validator</TabsTrigger>
@@ -290,6 +312,7 @@ export function SmugccScreen() {
           <TabsTrigger value="tasks">Tasks</TabsTrigger>
           <TabsTrigger value="quarantine">Security</TabsTrigger>
           <TabsTrigger value="nailde">NAILDE</TabsTrigger>
+          <TabsTrigger value="communication">Translation</TabsTrigger>
         </TabsList>
 
         <ScrollArea className="min-h-0 flex-1">
@@ -349,6 +372,24 @@ export function SmugccScreen() {
           <TabsContent value="quarantine" className="m-0 grid gap-3 p-3 md:grid-cols-2"><div className="rounded-lg border border-border bg-card/70 p-3"><div className="mb-2 text-sm font-semibold">Quarantine</div><JsonBlock value={packet.quarantine || { quarantine: {} }} /></div><div className="rounded-lg border border-border bg-card/70 p-3"><div className="mb-2 text-sm font-semibold">Passports</div><JsonBlock value={packet.passports || { passports: [] }} /></div></TabsContent>
 
           <TabsContent value="nailde" className="m-0 space-y-3 p-3"><div className="flex flex-wrap gap-2"><Button onClick={() => void sendToNailde("Create adapter")}>Stage Create Adapter</Button><Button variant="outline" onClick={() => void sendToNailde("Create test harness")}>Stage Test Harness</Button><Button variant="outline" onClick={() => void sendToNailde("Create app/tool", true)}>Stage App/Tool</Button><Button variant="secondary" onClick={() => openSurface("nailde")}>Open NAILDE</Button></div><JsonBlock value={naildeResult || { workspace_status: "No NAILDE mission staged from this panel yet.", sandbox_first: true }} /></TabsContent>
+
+          <TabsContent value="communication" className="m-0 space-y-3 p-3">
+            <div className="rounded-lg border border-border bg-card/70 p-3 space-y-2">
+              <h2 className="text-sm font-semibold">SMUGCC communication preview</h2>
+              <p className="text-xs text-muted-foreground">Local, display-only declared-symbol translation, cross-surface message inspection and engineering skill advisory. Skill matches are suggestions only, not completed tasks or permission to execute. A SHA-256 match detects changes against a supplied digest; it does not authenticate a sender or prove meaning. Neuralese latent vectors and KV caches are not supported. No delivery or execution occurs.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" disabled={Boolean(busy)} onClick={()=>{setCommunicationDraft(JSON.stringify({representation:"declared_symbols",tokens:["OBS","READY"],codebook:{OBS:"Observation",READY:"ready for review"}},null,2));setCommunicationPreview(null);}}>Symbol example</Button>
+                <Button variant="outline" disabled={Boolean(busy)} onClick={()=>{setCommunicationDraft(JSON.stringify({representation:"surface_text",source:"chat",target:"world",correlation_id:"preview-1",text:"Request a World observation."},null,2));setCommunicationPreview(null);}}>Surface message example</Button>
+                <Button variant="outline" disabled={Boolean(busy)} onClick={()=>{setCommunicationDraft(JSON.stringify({representation:"skill_advisory",text:"Benchmark model inference latency and accuracy."},null,2));setCommunicationPreview(null);}}>Skill advisory example</Button>
+                <Button variant="outline" disabled={Boolean(busy)} onClick={()=>{setCommunicationDraft(JSON.stringify({representation:"context_checkpoint",checkpoint:{thread_id:"preview-1",lane:"gcaios",topic:"Model evaluation",objective:"Compare installed models using matched fixtures.",active_decisions:["Preserve local-first execution"],superseded_decisions:["Choose by parameter count alone"],unresolved:["Measure inference quality"]}},null,2));setCommunicationPreview(null);}}>Context checkpoint example</Button>
+                {communicationPreview?.packet&&<Button variant="outline" disabled={Boolean(busy)} onClick={()=>{const draft=JSON.stringify({representation:"surface_packet",packet:communicationPreview.packet},null,2);setCommunicationDraft(draft);void previewCommunication(draft);}}>Verify packet integrity</Button>}
+              </div>
+              <label className="block text-xs font-medium" htmlFor="smugcc-communication-draft">Communication packet (JSON)</label>
+              <Textarea id="smugcc-communication-draft" spellCheck={false} maxLength={16384} disabled={Boolean(busy)} value={communicationDraft} onChange={e => {setCommunicationDraft(e.target.value);setCommunicationPreview(null);}} className="min-h-[180px] font-mono text-xs" />
+              <Button disabled={Boolean(busy)} onClick={() => void previewCommunication()}>Inspect communication</Button>
+              <div aria-live="polite"><JsonBlock value={communicationPreview || { status: "Not evaluated" }} /></div>
+            </div>
+          </TabsContent>
 
           <TabsContent value="schema" className="m-0 p-3"><div className="rounded-lg border border-border bg-card/70 p-3"><div className="mb-2 flex items-center gap-2 text-sm font-semibold"><FileCode2 className="h-4 w-4 text-primary" />Canonical Envelope</div><JsonBlock value={schema.envelope || {}} height="max-h-[560px]" /></div></TabsContent>
         </ScrollArea>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Volume2, Palette, Bell, Sparkles, Play, Loader2, Zap, Globe, Database, Cpu, ShieldCheck, AlertTriangle, Monitor, Settings2, Bot, Wrench } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useSarahStore } from '@/stores/useSarahStore';
 import { useNavigationStore } from "@/stores/useNavigationStore";
-import { api, speakWithSarahBrowserVoice } from '@/lib/api';
+import { api, speakWithSarahBrowserVoice, type ModelManagerStatus, type ManagedLocalModelStatus, type ManagedLocalModelPolicy, type ManagedAcquisitionStatus } from '@/lib/api';
 import { toast } from 'sonner';
 import { applyThemeStyles } from '@/lib/themeStyles';
 import { ThemeSceneSettings } from '@/components/shell/ThemeSceneSettings';
@@ -68,6 +68,252 @@ function numberSetting(settings: any, key: string, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+// C05G: one in-page model console shared by Settings and DL Engine. The
+// backend registry and acquisition queue remain the sole durable authority.
+type ManagedTuning = Pick<ManagedLocalModelPolicy, "primary_weight" | "temperature" | "context" | "max_tokens">;
+const managedTuningFrom = ({primary_weight, temperature, context, max_tokens}: ManagedLocalModelPolicy): ManagedTuning => ({primary_weight, temperature, context, max_tokens});
+type ManagedConsoleState = {
+  managedStatus: ManagedLocalModelStatus | null; managedBusy: boolean; managedError: string;
+  managedTuning: ManagedTuning; tuningDirty: boolean; tuningConflict: boolean;
+  acquisition: ManagedAcquisitionStatus | null; acquisitionTags: string[]; acquisitionBudget: number;
+  acquisitionBusy: boolean; acquisitionError: string; acquisitionDirty: boolean;
+};
+let managedConsole: ManagedConsoleState = {
+  managedStatus: null, managedBusy: false, managedError: "", managedTuning: {primary_weight:50, temperature:0.3, context:4096, max_tokens:384},
+  tuningDirty:false, tuningConflict:false, acquisition:null, acquisitionTags:[], acquisitionBudget:96,
+  acquisitionBusy:false, acquisitionError:"", acquisitionDirty:false,
+};
+const managedSubscribers = new Set<() => void>();
+let managedPollTimer: ReturnType<typeof setTimeout> | undefined;
+let managedPoll: Promise<void> | null = null;
+let managedRevision = 0;
+const getManagedConsole = () => managedConsole;
+function patchManagedConsole(patch: Partial<ManagedConsoleState>) {
+  managedConsole = {...managedConsole, ...patch};
+  managedSubscribers.forEach(notify => notify());
+}
+const sameTuning = (a: ManagedTuning, b: ManagedTuning) => a.primary_weight===b.primary_weight && a.temperature===b.temperature && a.context===b.context && a.max_tokens===b.max_tokens;
+function acceptManagedStatus(status: ManagedLocalModelStatus) {
+  const previous = managedConsole.managedStatus;
+  const actual = managedTuningFrom(status.policy);
+  const dirty = managedConsole.tuningDirty;
+  const conflict = dirty && (managedConsole.tuningConflict || !!previous && !sameTuning(managedTuningFrom(previous.policy), actual));
+  patchManagedConsole({managedStatus:status, managedError:status.runtime_available ? "" : "Local Ollama is not reachable. Start the installed Ollama app or service; the console reconnects automatically.",
+    ...(dirty ? {tuningConflict:conflict} : {managedTuning:actual, tuningConflict:false})});
+}
+function acceptAcquisitionStatus(status: ManagedAcquisitionStatus) {
+  const previous = managedConsole.acquisition;
+  const changed = !!previous && (previous.enabled!==status.enabled || previous.budget_gib!==status.budget_gib || previous.tags.join("\n")!==status.tags.join("\n"));
+  const sync = !managedConsole.acquisitionDirty || status.running || changed;
+  patchManagedConsole({acquisition:status, acquisitionError:"", ...(sync ? {
+    acquisitionTags:status.tags.length ? status.tags : status.catalog.slice(0,2).map(m=>m.tag), acquisitionBudget:status.budget_gib, acquisitionDirty:false
+  } : {})});
+}
+function refreshManagedConsole(): Promise<void> {
+  if (managedPoll) return managedPoll;
+  if (managedConsole.managedBusy || managedConsole.acquisitionBusy) return Promise.resolve();
+  const revision = managedRevision;
+  managedPoll = Promise.allSettled([api.models.managedLocalStatus(), api.models.managedAcquisitionStatus()]).then(([models, queue]) => {
+    if (revision!==managedRevision || managedSubscribers.size===0) return;
+    if (models.status==="fulfilled" && models.value.ok) acceptManagedStatus(models.value);
+    else patchManagedConsole({managedStatus:null, managedError:"Managed local model status unavailable; retrying."});
+    if (queue.status==="fulfilled" && queue.value.ok) acceptAcquisitionStatus(queue.value);
+    else patchManagedConsole({acquisition:null, acquisitionError:"Background acquisition status unavailable; retrying."});
+  }).finally(()=>{ managedPoll=null; });
+  return managedPoll;
+}
+function scheduleManagedPoll() {
+  if (managedPollTimer!==undefined || !managedSubscribers.size) return;
+  managedPollTimer=setTimeout(async()=>{
+    managedPollTimer=undefined;
+    await refreshManagedConsole();
+    scheduleManagedPoll();
+  }, 5000);
+}
+function subscribeManagedConsole(notify:()=>void) {
+  managedSubscribers.add(notify);
+  if(managedSubscribers.size===1) { void refreshManagedConsole(); scheduleManagedPoll(); }
+  return ()=>{
+    managedSubscribers.delete(notify);
+    if(!managedSubscribers.size && managedPollTimer!==undefined) { clearTimeout(managedPollTimer); managedPollTimer=undefined; }
+  };
+}
+function setManagedTuning(update:(old:ManagedTuning)=>ManagedTuning) {
+  if(managedConsole.managedBusy || managedConsole.acquisitionBusy) return;
+  const next=update(managedConsole.managedTuning);
+  patchManagedConsole({managedTuning:next,tuningDirty:true});
+}
+function discardManagedTuning() {
+  if(managedConsole.managedStatus) patchManagedConsole({managedTuning:managedTuningFrom(managedConsole.managedStatus.policy),tuningDirty:false,tuningConflict:false});
+}
+function setAcquisitionTags(update:(old:string[])=>string[]) {
+  if(managedConsole.managedBusy || managedConsole.acquisitionBusy) return;
+  patchManagedConsole({acquisitionTags:update(managedConsole.acquisitionTags),acquisitionDirty:true});
+}
+function setAcquisitionBudget(budget:number) {
+  if(managedConsole.managedBusy || managedConsole.acquisitionBusy) return;
+  patchManagedConsole({acquisitionBudget:budget,acquisitionDirty:true});
+}
+async function applyManagedPolicy(changes: Partial<Omit<ManagedLocalModelPolicy, "pins">>, tuning=false) {
+  if(managedConsole.managedBusy || managedConsole.acquisitionBusy || !managedConsole.managedStatus || (tuning && managedConsole.tuningConflict)) return;
+  ++managedRevision;
+  patchManagedConsole({managedBusy:true,managedError:""});
+  try {
+    const result=await api.models.configureManagedLocal(changes);
+    if(!result.ok || !result.policy) throw new Error(result.error || "Managed model selection rejected");
+    const status=managedConsole.managedStatus;
+    if(status) patchManagedConsole({managedStatus:{...status,policy:result.policy}});
+    if(tuning || !managedConsole.tuningDirty) patchManagedConsole({managedTuning:managedTuningFrom(result.policy),tuningDirty:false,tuningConflict:false});
+    toast.success("Model policy saved — applies to the next eligible request");
+  } catch(error:any) {
+    patchManagedConsole({managedError:String(error?.message || error)});
+    toast.error("Model policy was not changed");
+  } finally { patchManagedConsole({managedBusy:false}); }
+}
+async function changeAcquisition(action:"enable"|"pause") {
+  const {acquisition,acquisitionTags,acquisitionBudget}=managedConsole;
+  if(managedConsole.acquisitionBusy || managedConsole.managedBusy || !acquisition) return;
+  if(action==="enable" && !window.confirm(`Allow background downloads of these exact Hugging Face tags via local Ollama?\n${acquisitionTags.join("\n")}\n\nConfirm the Ollama server stores its models at:\n${acquisition.detected_store}\nTotal Ollama blob budget: ${acquisitionBudget} GiB. At least 30 GiB free-space reserve. This permits network artifact transfers even with local-only reasoning. No automatic activation or replacement. Review upstream licenses before approving.`)) return;
+  ++managedRevision;
+  patchManagedConsole({acquisitionBusy:true,acquisitionError:""});
+  try {
+    const result=await api.models.configureManagedAcquisition(action==="pause" ? {action} : {action,tags:acquisitionTags,budget_gib:acquisitionBudget,store:acquisition.detected_store});
+    if(!result.ok) throw new Error(result.error || "Background acquisition policy rejected");
+    const status=await api.models.managedAcquisitionStatus();
+    if(!status.ok) throw new Error("Acquisition status unavailable after request; refresh to verify.");
+    patchManagedConsole({acquisitionDirty:false}); acceptAcquisitionStatus(status);
+    toast.success(action==="pause"?"Pause requested":"Background acquisition authorized");
+  } catch(error:any) { patchManagedConsole({acquisitionError:String(error?.message || error)}); }
+  finally { patchManagedConsole({acquisitionBusy:false}); }
+}
+
+export function ManagedModelControls() {
+  const shared=useSyncExternalStore(subscribeManagedConsole,getManagedConsole,getManagedConsole);
+  const {managedStatus,managedError,managedTuning,tuningDirty,tuningConflict,acquisition,acquisitionTags,acquisitionBudget,acquisitionError}=shared;
+  const managedBusy=shared.managedBusy || shared.acquisitionBusy;
+  const acquisitionBusy=managedBusy;
+  const loadManagedStatus=refreshManagedConsole;
+  return <div className="space-y-3">
+      <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <Label className="text-sm font-medium">Managed Local Intelligence (Ollama)</Label>
+            <p className="text-xs text-muted-foreground">Shared Settings / AI Models console. Text reasoning candidates for governed Chat and Research. Selections are saved immediately; inference starts on the next eligible request, not on selection.</p>
+          </div>
+          <Button variant="outline" size="sm" disabled={managedBusy} onClick={() => void loadManagedStatus()}>Refresh local models</Button>
+        </div>
+        {managedError && <p className="text-xs text-yellow-500" role="status">{managedError}</p>}
+        {managedStatus && <>
+          <p className="text-xs text-muted-foreground">{managedStatus.installed.length} local tags observed · {managedStatus.enabled ? "Managed lane available" : "Managed lane disabled by Globals"} · inference not verified</p>
+          <div className="rounded-md border border-border p-2 text-xs space-y-1">
+            <div>Ollama runtime: {managedStatus.runtime_available ? "Reachable" : "Unavailable"}</div>
+            <div>Resident models: {managedStatus.residency_observed ? managedStatus.resident_models?.length || 0 : "Unknown"}</div>
+            {managedStatus.resident_models?.map(m=><div key={m.name} className="break-all">{m.name} · {(m.size_bytes/1024**3).toFixed(2)} GiB reported resident · {(m.size_vram/1024**3).toFixed(2)} GiB reported VRAM</div>)}
+            <p className="text-muted-foreground">Ollama-reported model residency only, not total GPU or system RAM usage.</p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <Label>Routing mode</Label>
+              <Select value={managedStatus.policy.mode} disabled={managedBusy} onValueChange={mode => { if (mode === "legacy" || mode === "manual" || mode === "auto") void applyManagedPolicy({ mode }); }}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent className="z-[100000]">
+                  <SelectItem value="legacy">Existing model registry</SelectItem>
+                  <SelectItem value="manual" disabled={!managedStatus.policy.primary || !managedStatus.runtime_available || !managedStatus.enabled}>Manual selected model</SelectItem>
+                  <SelectItem value="auto" disabled={!managedStatus.policy.primary || !managedStatus.runtime_available || !managedStatus.enabled}>Automatic task routing</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {([['primary', 'Everyday / manual'], ['coder', 'Coding'], ['research', 'Research / analysis'], ['reviewer', 'Second model / synthesis']] as const).map(([role, label]) => <div className="space-y-1 min-w-0" key={role}>
+              <Label>{label}</Label>
+              <Select value={managedStatus.policy[role] || '__none'} disabled={managedBusy || !managedStatus.runtime_available || !managedStatus.enabled} onValueChange={value => {
+                const next = value === '__none' ? '' : value;
+                const changes: Partial<Omit<ManagedLocalModelPolicy, "pins">> = { [role]: next };
+                if (role === 'primary' && next && managedStatus.policy.mode === 'legacy') changes.mode = 'manual';
+                if (role === 'primary' && (!next || next === managedStatus.policy.reviewer)) changes.dual = false;
+                if (role === 'primary' && !next) changes.mode = 'legacy';
+                if (role === 'reviewer' && (!next || next === managedStatus.policy.primary)) changes.dual = false;
+                void applyManagedPolicy(changes);
+              }}>
+                <SelectTrigger className="min-w-0"><SelectValue /></SelectTrigger>
+                <SelectContent className="z-[100000]">
+                  <SelectItem value="__none">{role === 'primary' ? 'No managed selection' : 'Use primary / disabled'}</SelectItem>
+                  {managedStatus.policy[role] && !managedStatus.installed.some(m => m.name === managedStatus.policy[role]) && <SelectItem disabled value={managedStatus.policy[role]}>{managedStatus.policy[role]} (missing)</SelectItem>}
+                  {managedStatus.installed.map(m => <SelectItem key={m.name} value={m.name}>{m.name} · {(m.size_bytes / (1024 ** 3)).toFixed(1)} GiB {m.quantization}</SelectItem>)}
+                </SelectContent>
+              </Select>
+            </div>)}
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <div><Label>Sequential second-model synthesis</Label><p className="text-xs text-muted-foreground">The second model reviews the first candidate. Matching models run once.</p></div>
+            <Switch checked={managedStatus.policy.dual} disabled={managedBusy || managedStatus.policy.mode === 'legacy' || !managedStatus.policy.reviewer || managedStatus.policy.primary === managedStatus.policy.reviewer} onCheckedChange={dual => void applyManagedPolicy({dual})} />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1"><Label>Primary contribution preference: {managedTuning.primary_weight}%</Label><Slider min={0} max={100} step={5} value={[managedTuning.primary_weight]} disabled={managedBusy} onValueChange={([primary_weight]) => setManagedTuning(old => ({ ...old, primary_weight }))} /><p className="text-xs text-muted-foreground">Reviewer receives {100-managedTuning.primary_weight}% complementary preference; not tensor weights or factual confidence.</p></div>
+            <div className="space-y-1"><Label>Temperature: {managedTuning.temperature.toFixed(1)}</Label><Slider min={0} max={1} step={0.1} value={[managedTuning.temperature]} disabled={managedBusy} onValueChange={([temperature]) => setManagedTuning(old => ({ ...old, temperature }))} /></div>
+            <div className="space-y-1"><Label>Context window</Label><Select value={String(managedTuning.context)} onValueChange={value => setManagedTuning(old => ({ ...old, context: Number(value) }))} disabled={managedBusy}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent className="z-[100000]">{[2048,4096,8192].map(n => <SelectItem key={n} value={String(n)}>{n} tokens</SelectItem>)}</SelectContent></Select></div>
+            <div className="space-y-1"><Label>Maximum output: {managedTuning.max_tokens} tokens</Label><Slider min={64} max={768} step={64} value={[managedTuning.max_tokens]} disabled={managedBusy} onValueChange={([max_tokens]) => setManagedTuning(old => ({ ...old, max_tokens }))}/></div>
+          </div>
+          {tuningConflict && <p className="text-xs text-yellow-500" role="status">Saved tuning changed in another session. Discard the draft and review the new values before applying.</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" disabled={managedBusy || !tuningDirty || tuningConflict} onClick={() => void applyManagedPolicy(managedTuning, true)}>Apply tuning</Button>
+            <Button variant="outline" size="sm" disabled={managedBusy || !tuningDirty} onClick={discardManagedTuning}>Discard tuning draft</Button>
+            <Button variant="outline" size="sm" disabled={managedBusy || managedStatus.policy.mode === 'legacy'} onClick={() => {
+              if (window.confirm('Revalidate the currently selected model artifacts and accept their current digests?')) {
+                const {primary, coder, research, reviewer} = managedStatus.policy;
+                void applyManagedPolicy({primary, coder, research, reviewer});
+              }
+            }}>Revalidate selected models</Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Managed inference is serialized and requests unload after each pass. If another Ollama model is still resident, the request abstains rather than force-unloading it. Large models may exceed the existing request budget.</p>
+          <details className="space-y-2">
+            <summary className="text-sm cursor-pointer">Recommended Hugging Face model artifacts</summary>
+            <p className="text-xs text-muted-foreground">Review the licenses and model artifacts here. Use Background acquisition below to pull the approved tags automatically without duplicating weights into the folder registry.</p>
+            {managedStatus.catalog.map(m => <div key={m.repo} className="rounded-md border border-border p-2 space-y-1">
+              <div className="text-sm font-medium">{m.label} · {m.role}</div>
+              <a className="text-xs underline break-all" href={`https://huggingface.co/${m.repo}`} target="_blank" rel="noreferrer">{m.repo}</a>
+              <code className="block text-xs break-all">ollama pull hf.co/{m.repo}:{m.quant}</code>
+            </div>)}
+          </details>
+        </>}
+      </div>
+
+      <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-3">
+        <Label className="text-sm font-medium">Background model acquisition (Ollama)</Label>
+        <p className="text-xs text-muted-foreground">Authorize once, then SarahMemory pulls missing approved tags sequentially, even when this panel is closed. Existing tags are not overwritten. Downloads do not activate models.</p>
+        {acquisitionError && <p className="text-xs text-yellow-500" role="status">{acquisitionError}</p>}
+        {acquisition && <>
+          <p className="text-xs break-all text-muted-foreground">Detected model store: {acquisition.detected_store} (confirm this matches the Ollama server)</p>
+          <p className="text-xs text-muted-foreground">{!acquisition.allowed ? "Blocked by runtime policy" : acquisition.running ? "Worker active" : acquisition.enabled ? "Approved / idle" : "Paused or not approved"}</p>
+          {acquisition.catalog.map(m => {
+            const job = acquisition.jobs[m.tag];
+            const live = acquisition.progress.tag === m.tag;
+            const done = acquisition.progress.completed_bytes || 0;
+            const total = acquisition.progress.total_bytes || 0;
+            return <div key={m.tag} className="rounded-md border border-border p-2 space-y-1">
+              <label className="flex items-start gap-2 text-xs break-all"><input type="checkbox" checked={acquisitionTags.includes(m.tag)} disabled={acquisitionBusy || acquisition.running} onChange={e => setAcquisitionTags(old => e.target.checked ? [...old, m.tag] : old.filter(t => t !== m.tag))}/><span>{m.tag}</span></label>
+              <div className="text-xs text-muted-foreground">{job?.state || "Not queued"} · transfer ceiling {(m.ceiling_bytes / 1024 ** 3).toFixed(0)} GiB {job?.error ? `· ${job.error}` : ""}</div>
+              {live && <><progress className="w-full" max={total || 1} {...(total ? {value: Math.min(done,total)} : {})}/><div className="text-xs text-muted-foreground">{(done/1024**3).toFixed(2)} / {(total/1024**3).toFixed(2)} GiB reported layers · {acquisition.progress.phase}</div></>}
+              {job?.state === "installed" && <div className="text-xs text-muted-foreground">Artifact observed in local inventory; choose it in Managed Local Intelligence above. Inference not yet verified.</div>}
+            </div>;
+          })}
+          <div className="flex items-center gap-2 flex-wrap"><Label>Total Ollama blob budget</Label><Select value={String(acquisitionBudget)} disabled={acquisitionBusy || acquisition.running} onValueChange={v => setAcquisitionBudget(Number(v))}><SelectTrigger className="w-32"><SelectValue /></SelectTrigger><SelectContent className="z-[100000]">{[32,64,96,128,192,256].map(n => <SelectItem key={n} value={String(n)}>{n} GiB</SelectItem>)}</SelectContent></Select></div>
+          <div className="flex flex-wrap gap-2"><Button size="sm" disabled={acquisitionBusy || acquisition.running || !acquisition.allowed || !managedStatus?.runtime_available || acquisitionTags.length === 0} onClick={() => void changeAcquisition("enable")}>Approve & start / resume</Button><Button size="sm" variant="outline" disabled={acquisitionBusy || (!acquisition.enabled && !acquisition.running)} onClick={() => void changeAcquisition("pause")}>Pause downloads</Button></div>
+          <p className="text-xs text-muted-foreground">30 GiB free-space reserve. Transfer ceilings are conservative planning bounds, not exact sizes. Ollama controls partial transfer resumption and bandwidth; progress may change as layers are discovered. Pause requests disconnect the stream at the next response or timeout.</p>
+        </>}
+      </div>
+
+  </div>;
+}
+
+// C05G hotfix: the folder-model warning observes the shared console, not a
+// component-local variable from ManagedModelControls. No extra polling loop.
+const getManagedRoutingMode = () => getManagedConsole().managedStatus?.policy.mode;
+function ManagedModelRoutingNotice({ category }: { category: string }) {
+  const mode = useSyncExternalStore(subscribeManagedConsole, getManagedRoutingMode, getManagedRoutingMode);
+  if ((mode !== 'manual' && mode !== 'auto') || !['reasoning', 'coder'].includes(category)) return null;
+  return <p className="text-xs text-muted-foreground">Managed local text routing is active. To use this folder model in the managed Chat/Research lane, first choose Existing model registry above. Other folder-model adapters remain unchanged.</p>;
+}
+
 type SettingsPanelProps = {
   /** When true, renders as a regular screen (no Dialog wrapper) */
   embedded?: boolean;
@@ -108,7 +354,6 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
   const [customModelRepo, setCustomModelRepo] = useState("");
   const [selectedModelDomain, setSelectedModelDomain] = useState("general");
   const [lastModelScanAt, setLastModelScanAt] = useState<string>("");
-
   const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
   const [wallpaperDraftUrl, setWallpaperDraftUrl] = useState<string>(() => String((settings as any).wallpaperUrl || ""));
   const [wallpaperOriginalUrl, setWallpaperOriginalUrl] = useState<string>(() => String((settings as any).wallpaperUrl || ""));
@@ -955,6 +1200,19 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
         </div>
       </div>
 
+      <ManagedModelControls />
+
+      {modelStatus?.generation_preflight && <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-2">
+        <Label className="text-sm font-medium">Local generation readiness</Label>
+        <p className="text-xs text-muted-foreground">Artifact and runtime preflight only. Ready does not mean inference quality has been tested. Ollama service models are not covered by this registry preflight.</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {Object.entries(modelStatus.generation_preflight as NonNullable<ModelManagerStatus["generation_preflight"]>).map(([category, report]) => <div key={category} className="min-w-0 rounded-md border border-border p-2">
+            <div className="text-xs font-medium capitalize">{category}</div>
+            <div className="break-words text-xs">{report.model || "No selected registry model"}</div>
+            <div className="text-xs text-muted-foreground">{report.status.replace(/_/g, " ")} · inference not verified</div>
+          </div>)}
+        </div>
+      </div>}
       <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -998,6 +1256,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
             <p className="text-xs text-muted-foreground">
               {activeModel ? `${activeModel.simple_label || activeModel.display_name || activeModel.id} · ${activeModel.status_label || activeModel.status || "Ready"}` : "No active model selected for this job yet."}
             </p>
+            <ManagedModelRoutingNotice category={selectedModelCategory} />
           </div>
         </div>
 

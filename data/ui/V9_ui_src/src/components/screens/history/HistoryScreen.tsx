@@ -22,6 +22,7 @@ interface CachedConversationMessages {
   messages: Array<{
     role: string;
     content: string;
+    meta?: { communication_target?: "world_avatar" };
   }>;
   updatedAt: string;
 }
@@ -35,7 +36,7 @@ const HISTORY_PENDING_KEY = "sarahmemory:panel:pending:history";
  * Mobile-first panel that shows all past conversations
  */
 export function HistoryScreen() {
-  const { threads, activeThreadId, setActiveThread, clearMessages, addMessage } = useSarahStore();
+  const { threads, activeThreadId, setActiveThread, loadThreadMessages } = useSarahStore();
   const { setCurrentScreen } = useNavigationStore();
 
   const [searchDate, setSearchDate] = useState("");
@@ -120,7 +121,7 @@ export function HistoryScreen() {
   }, []);
 
   const saveCachedConversationMessages = useCallback(
-    (conversationId: string, messages: Array<{ role: string; content: string }>) => {
+    (conversationId: string, messages: Array<{ role: string; content: string; meta?: { communication_target?: string } }>) => {
       if (!conversationId || !Array.isArray(messages) || messages.length === 0) return;
 
       try {
@@ -130,6 +131,7 @@ export function HistoryScreen() {
           messages: messages.map((msg) => ({
             role: String(msg?.role || "assistant"),
             content: String(msg?.content || ""),
+            ...(msg.meta?.communication_target === "world_avatar" ? { meta: { communication_target: "world_avatar" as const } } : {}),
           })),
           updatedAt: new Date().toISOString(),
         };
@@ -278,6 +280,7 @@ export function HistoryScreen() {
     async (conv: Conversation) => {
       setActiveThread(conv.id);
       setCurrentScreen("chat");
+      if (useSarahStore.getState().messages.length) return;
 
       try {
         const response = await api.proxy.call(`/api/conversations/${conv.id}`);
@@ -286,18 +289,17 @@ export function HistoryScreen() {
               .map((msg: any) => ({
                 role: String(msg?.role || (msg?.is_user ? "user" : "assistant")),
                 content: String(msg?.content || msg?.text || ""),
+                meta: msg?.meta?.communication_target === "world_avatar" ? { communication_target: "world_avatar" } : undefined,
               }))
               .filter((msg: { role: string; content: string }) => msg.content.trim().length > 0)
           : [];
 
         if (remoteMessages.length > 0) {
-          clearMessages();
-          remoteMessages.forEach((msg: { role: string; content: string }) => {
-            addMessage({
-              role: msg.role as any,
-              content: msg.content,
-            });
-          });
+          if (!loadThreadMessages(conv.id, remoteMessages.map(msg => ({
+            role: msg.role === "user" ? "user" : "assistant",
+            content: msg.content,
+            meta: msg.meta,
+          })))) return;
 
           saveCachedConversationMessages(conv.id, remoteMessages);
 
@@ -328,14 +330,7 @@ export function HistoryScreen() {
         const cached = cachedMessageMap[conv.id];
 
         if (cached && Array.isArray(cached.messages) && cached.messages.length > 0) {
-          clearMessages();
-          cached.messages.forEach((msg) => {
-            addMessage({
-              role: msg.role as any,
-              content: msg.content,
-            });
-          });
-          toast.success("Loaded cached conversation");
+          if (loadThreadMessages(conv.id, cached.messages.map(msg => ({ role: msg.role === "user" ? "user" : "assistant", content: msg.content, meta: msg.meta })))) toast.success("Loaded cached conversation");
           return;
         }
 
@@ -350,16 +345,10 @@ export function HistoryScreen() {
           : [];
 
         if (localThreadMessages.length > 0) {
-          clearMessages();
-          localThreadMessages.forEach((msg: { role: string; content: string }) => {
-            addMessage({
-              role: msg.role as any,
-              content: msg.content,
-            });
-          });
-
-          saveCachedConversationMessages(conv.id, localThreadMessages);
-          toast.success("Loaded local conversation");
+          if (loadThreadMessages(conv.id, localThreadMessages.map((msg: { role: string; content: string }) => ({ role: msg.role === "user" ? "user" : "assistant", content: msg.content })))) {
+            saveCachedConversationMessages(conv.id, localThreadMessages);
+            toast.success("Loaded local conversation");
+          }
           return;
         }
 
@@ -367,8 +356,7 @@ export function HistoryScreen() {
       }
     },
     [
-      addMessage,
-      clearMessages,
+      loadThreadMessages,
       displayConversations,
       loadCachedMessageMap,
       mergeConversationSources,
