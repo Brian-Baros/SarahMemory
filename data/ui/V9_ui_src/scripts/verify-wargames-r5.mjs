@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ const ts=createRequire(import.meta.url)('typescript');
 const source=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const output=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(output.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(output.outputText).toString('base64'));
+const m=await importTranspiled(output.outputText);
 const bank=m.createThemeLearningSession();
 const chess=m.createChessGame(71,bank.chess);assert.equal(chess.legal().length,20);let checks=0;for(let i=0;i<6000;i++){chess.step();assert.equal(chess.board.filter(x=>x===6).length,1);assert.equal(chess.board.filter(x=>x===-6).length,1);assert(chess.board.filter(x=>x>0).length<=16);assert(chess.board.filter(x=>x<0).length<=16);checks++;}assert(chess.games>=30);assert.equal(bank.chess[0].observations,chess.games);console.log('chess',chess.games,'episodes',checks,'bounded plies');
 const d=m.createDraughtsGame(72,bank.draughts);assert.equal(d.legal().length,7);for(let i=0;i<12000;i++){d.step();assert(d.board.filter(x=>x>0).length<=12);assert(d.board.filter(x=>x<0).length<=12);assert(d.board.every((v,j)=>!v||((j>>3)+j%8)%2===1));}assert(d.games>40);assert.equal(bank.draughts[0].observations,d.games);console.log('checkers',d.games,'episodes');

@@ -1,10 +1,11 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const out=ts.transpileModule(readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const bank=m.createThemeLearningSession();
 const cube=m.createCubePuzzle(22,bank.cube),su=m.createSudokuPuzzle(23,bank.sudoku),te=m.createTetrisPuzzle(24,bank.tetris);
 const validateSudoku=b=>{for(let i=0;i<9;i++){assert.equal(new Set(Array.from({length:9},(_,j)=>b[i*9+j])).size,9);assert.equal(new Set(Array.from({length:9},(_,j)=>b[j*9+i])).size,9);assert.equal(new Set(Array.from({length:9},(_,j)=>b[((i/3|0)*3+(j/3|0))*9+(i%3)*3+j%3])).size,9);}assert(b.every(x=>x>=1&&x<=9));};

@@ -1,10 +1,11 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 const ts=createRequire(import.meta.url)('typescript');
 const out=ts.transpileModule(readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const bank=m.createThemeLearningSession();
 for(const [name,game] of [['chess',m.createChessGame(1,bank.chess)],['checkers',m.createDraughtsGame(2,bank.draughts)],['backgammon',m.createBackgammonGame(3,bank.backgammon)]]){
   let last=0;for(let i=0;i<6000;i++){game.step(.6);if(game.games!==last){assert(game.stats.last);assert(game.stats.last.moves.some(n=>n>0));assert(game.stats.last.seconds.every(Number.isFinite));assert.equal(game.stats.wins.reduce((a,b)=>a+b,0),game.games);last=game.games;}}assert(last>0);console.log(name,last,'scoreboard episodes');

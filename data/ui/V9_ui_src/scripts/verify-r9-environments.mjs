@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 const src=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const bank=m.createThemeLearningSession(),pilot=m.createVoyagerPilot(912,bank.pilotSpatial),directions=new Set(),bounds=[Infinity,-Infinity,Infinity,-Infinity];let diagonal=0;
 for(let i=0;i<12000;i++){const a=i*.025;pilot.step(0,0,[{x:.25*Math.cos(a),y:.25*Math.sin(a)},{x:.4,y:-.2}],.1);directions.add(pilot.action);bounds[0]=Math.min(bounds[0],pilot.x);bounds[1]=Math.max(bounds[1],pilot.x);bounds[2]=Math.min(bounds[2],pilot.y);bounds[3]=Math.max(bounds[3],pilot.y);if(Math.abs(pilot.x)>.12&&Math.abs(pilot.y)>.12)diagonal++;}
 assert.equal(directions.size,9);assert(bounds[0]<-.2&&bounds[1]>.2&&bounds[2]<-.2&&bounds[3]>.2);assert(diagonal>0);assert(pilot.trials>100);

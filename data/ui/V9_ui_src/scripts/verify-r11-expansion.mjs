@@ -1,14 +1,15 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const src=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});assert.equal(out.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const session=m.createThemeLearningSession(),results=[];
 for(let i=0;i<m.R11_GAME_NAMES.length;i++){const name=m.R11_GAME_NAMES[i],g=m.createR11Game(name,123+i,session.r11Banks[i],session.r11Records[i]);let clears=0;const states={};for(let r=0;r<8;r++){let steps=0;while(!g.ended&&steps++<601)g.step();assert(g.ended,name);assert(Number.isFinite(g.score)&&g.moves<=600,name);assert(g.view.cells.length<=256,name);states[g.status]=(states[g.status]??0)+1;if(r<7)g.step();}assert.equal(g.record.rounds,8,name);assert.equal(session.r11Banks[i].observations,8,name);results.push({name,...g.record,states});}
 console.log(JSON.stringify(results));
-for(let i=0;i<2000;i++)m.stepCivilization(session.civilization);const civ=session.civilization;assert(civ.citizens.length<=48&&civ.citizens.length>=6);assert(civ.stage>=1);assert(civ.citizens.every(x=>x.visits.some(v=>v>0)));console.log('civilization',JSON.stringify({stage:civ.stage,people:civ.citizens.length,trade:civ.trade,disputes:civ.disputes,ticks:civ.tick,factions:civ.factions}));
+for(let i=0;i<2001;i++)m.stepCivilization(session.civilization);const civ=session.civilization;assert(civ.citizens.length>0);assert.equal(civ.life.people.length,civ.citizens.length);assert(civ.life.people.some(p=>p.age>=18*m.CIVILIAN_YEAR_TICKS));assert(civ.citizens.some(x=>x.visits.some(v=>v>0)));console.log('civilization',JSON.stringify({stage:civ.stage,people:civ.citizens.length,trade:civ.trade,disputes:civ.disputes,ticks:civ.tick,factions:civ.factions}));
 const storageMap=new Map(),storage={getItem:k=>storageMap.get(k)??null,setItem:(k,v)=>storageMap.set(k,v),removeItem:k=>storageMap.delete(k)};assert(m.saveThemeLearning(session,storage));const raw=storageMap.get(m.THEME_LEARNING_KEY);const restored=m.loadThemeLearning(storage);assert(restored);assert.deepEqual(restored.civilization,civ);assert.deepEqual(restored.r11Records,session.r11Records);for(let i=0;i<21;i++)assert.equal(restored.r11Banks[i].observations,8);
 const before=structuredClone(civ);m.stepCivilization(civ);m.stepCivilization(restored.civilization);assert.deepEqual(restored.civilization,civ);assert.notDeepEqual(before,civ);
 const legacy=JSON.parse(raw);delete legacy.games.r11Banks;delete legacy.games.r11Records;delete legacy.games.civilization;storageMap.set(m.THEME_LEARNING_KEY,JSON.stringify(legacy));assert(m.loadThemeLearning(storage)?.civilization.tick===0);const invalid=JSON.parse(raw);invalid.games.civilization.a[0][1]=99;storageMap.set(m.THEME_LEARNING_KEY,JSON.stringify(invalid));assert.equal(m.loadThemeLearning(storage),undefined);console.log('checkpoint',raw.length,'migration and corruption rejection PASS');

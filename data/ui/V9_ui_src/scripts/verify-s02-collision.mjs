@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -6,7 +7,7 @@ const require=createRequire(import.meta.url), ts=require('typescript');
 const src=readFileSync(new URL('../src/lib/avatarEmbodiment.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
-const {actorGroundStepClear:f}=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const {actorGroundStepClear:f}=await importTranspiled(out.outputText);
 const a={x:0,z:0};
 const cases=[
  [1,0,[a],true],[1,0,[{x:.5,z:0}],false],[3,0,[{x:1.5,z:0}],false],

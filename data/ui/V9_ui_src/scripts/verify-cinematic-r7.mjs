@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 const source=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const bank=m.createThemeLearningSession();
 const store=new Map(),storage={getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
 // Seed only by measured updates to test visual progression and checkpoint migration.

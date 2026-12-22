@@ -1,10 +1,11 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const source=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const js=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext}}).outputText;
-const m=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'));
+const m=await importTranspiled(js);
 const bank=m.createThemeLearningSession();
 const pac=m.createPacGame(45,bank.pacman,bank.riders,bank.pacProgress);
 for(let i=0;i<10000;i++)pac.step();

@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 const src=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(src,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const bank=m.createThemeLearningSession(),runner=m.createBackgroundCurriculum(bank,15);
 const text=[],gradient={addColorStop(){}};const ctx=new Proxy({}, {get(o,k){if(k==='createLinearGradient'||k==='createRadialGradient')return ()=>gradient;if(k==='fillText')return s=>text.push(s);return o[k]??(()=>{});},set(o,k,v){o[k]=v;return true;}});
 const start=bank.ticTacToe.games;for(let i=0;i<2000;i++)runner.tick();

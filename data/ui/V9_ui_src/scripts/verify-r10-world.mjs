@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 const src=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(src+'\nexport {ARCADE_REGIONS};',{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 function inside(p,poly){let hit=false;for(let i=0,j=poly.length-1;i<poly.length;j=i++){const [x,y]=poly[i],[a,b]=poly[j];if((y>p.y)!==(b>p.y)&&p.x<(a-x)*(p.y-y)/(b-y)+x)hit=!hit;}return hit;}
 const world=m.createFictionalWorld(12),pairs=new Set();
 for(let i=0;i<1200;i++){world.step();pairs.add(world.names.join(':'));assert.notEqual(world.pair[0],world.pair[1]);world.sites.forEach((p,j)=>assert(inside(p,m.ARCADE_REGIONS[world.pair[j]]),`site outside region ${world.pair[j]}`));}

@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 /** Offline deterministic tests using the existing TypeScript dev dependency. */
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -7,7 +8,7 @@ const ts = require('typescript');
 const source = readFileSync(new URL('../src/lib/themeScenes.ts', import.meta.url), 'utf8');
 const output = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext }, reportDiagnostics: true });
 assert.equal(output.diagnostics.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0);
-const { createLightcycleArena, resolveThemeScene, canvasSize, SCENE_FPS, SCENE_NAMES } = await import('data:text/javascript;base64,' + Buffer.from(output.outputText).toString('base64'));
+const { createLightcycleArena, resolveThemeScene, canvasSize, SCENE_FPS, SCENE_NAMES } = await importTranspiled(output.outputText);
 let frames=0, crashes=0, rounds=0, resets=0;
 const champions=new Set();const spawnLayouts=new Set();
 for(let seed=0;seed<48;seed++){
@@ -28,7 +29,7 @@ for(let seed=0;seed<48;seed++){
   assert(a.roundsFinished>0&&a.crashes>0);crashes+=a.crashes;
 }
 assert.equal(spawnLayouts.size,48);assert.equal(champions.size,8);assert(resets>0);
-for(const [id,expected] of Object.entries({default:'dark',Dark_Theme:'dark',Matrix_Theme:'matrix','Tron.css':'tron',HAL2000_Theme:'hal2000',Vibrant_Theme:'vibrant',Light_Theme:'light',Skynet_Theme:'skynet',WarGames_Theme:'wargames'})) assert.equal(resolveThemeScene(id),expected);
-assert.equal(Object.keys(SCENE_NAMES).length,8);assert.equal(resolveThemeScene('custom'),undefined);
+for(const [id,expected] of Object.entries({default:'dark',Dark_Theme:'dark',Matrix_Theme:'matrix','Tron.css':'tron',HAL2000_Theme:'hal2000',Vibrant_Theme:'vibrant',Light_Theme:'light',Skynet_Theme:'skynet',WarGames_Theme:'wargames',HackThePlanet_Theme:'hacktheplanet'})) assert.equal(resolveThemeScene(id),expected);
+assert.deepEqual(Object.keys(SCENE_NAMES).sort(),['dark','hacktheplanet','hal2000','light','matrix','skynet','tron','vibrant','wargames']);assert.equal(resolveThemeScene('custom'),undefined);
 assert.deepEqual(canvasSize(3840,2160),{width:1440,height:810});assert.equal(SCENE_FPS.high,30);
-console.log(`PASS: ${frames} paired arena steps; ${rounds} unique-winner rounds; ${resets} resets; ${crashes} collisions; ${champions.size} champion IDs; ${spawnLayouts.size} distinct initial layouts; bounded state and 8 theme aliases.`);
+console.log(`PASS: ${frames} paired arena steps; ${rounds} unique-winner rounds; ${resets} resets; ${crashes} collisions; ${champions.size} champion IDs; ${spawnLayouts.size} distinct initial layouts; bounded state and 9 themes.`);

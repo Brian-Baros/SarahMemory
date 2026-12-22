@@ -1,3 +1,4 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
@@ -5,7 +6,7 @@ const require=createRequire(import.meta.url),ts=require('typescript');
 const source=readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8');
 const out=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext},reportDiagnostics:true});
 assert.equal(out.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
-const m=await import('data:text/javascript;base64,'+Buffer.from(out.outputText).toString('base64'));
+const m=await importTranspiled(out.outputText);
 const bank=m.createThemeLearningSession();
 for(let i=0;i<1600;i++){bank.pacman.observe(i%4,.5);bank.maze.observe(i%6,.5);for(const p of bank.pong)p.observe(i%4,.5);}
 const pac=m.createPacGame(77,bank.pacman,bank.riders);assert.equal(pac.ghosts.length,5);for(let i=0;i<5000;i++){pac.step();assert(pac.ghosts.every(g=>!pac.walls[g]));assert.equal(pac.ghosts.length,5);assert.equal(pac.pellets.reduce((a,b)=>a+b,0)+pac.score,pac.walls.filter(x=>!x).length-1);}assert(pac.games>0);console.log('Pac-Man',pac.games,'episodes, five ghosts');

@@ -1,9 +1,10 @@
+import {importTranspiled} from './verify-module-loader.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 const require=createRequire(import.meta.url),ts=require('typescript');
 const code=ts.transpileModule(readFileSync(new URL('../src/lib/themeScenes.ts',import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.ESNext}}).outputText;
-const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const m=await importTranspiled(code);
 const fixtures=JSON.parse(readFileSync(process.argv[2],'utf8'));
 const bank=m.createThemeLearningSession();let seed=42;const random=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
 m.publishThemeLearning(bank);assert.equal(m.buildSimulationTttCandidate(fixtures),undefined);
