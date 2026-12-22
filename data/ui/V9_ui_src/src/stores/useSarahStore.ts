@@ -307,6 +307,8 @@ interface SarahState {
   // Messages
   messages: Message[];
   isTyping: boolean;
+  mediaRelatedTopic: string | null;
+  mediaMusicPlaying: boolean;
   addMessage: (message: Omit<Message, "id" | "timestamp">, targetThreadId?: string | null) => string;
   clearMessages: () => void;
   setTyping: (typing: boolean) => void;
@@ -532,12 +534,29 @@ async function playVoiceResponseAudio(res: any, text: string, onDone: () => void
   return "none";
 }
 
+// Volatile presentation telemetry: intentionally outside the persisted store.
+export type MediaMusicRhythm = { bpm: number; energy: number; beatAt: number };
+let mediaMusicRhythm: MediaMusicRhythm | null = null;
+const mediaTempoListeners = new Set<() => void>();
+export const getMediaMusicRhythm = () => mediaMusicRhythm;
+export const getMediaMusicTempo = () => mediaMusicRhythm?.bpm || 0;
+export const subscribeMediaMusicTempo = (listener: () => void) => {
+  mediaTempoListeners.add(listener);
+  return () => { mediaTempoListeners.delete(listener); };
+};
+export function setMediaMusicRhythm(next: MediaMusicRhythm | null) {
+  const prior = getMediaMusicTempo(); mediaMusicRhythm = next;
+  if (prior !== getMediaMusicTempo()) mediaTempoListeners.forEach(listener => listener());
+}
+
 export const useSarahStore = create<SarahState>()(
   persist(
     (set, get) => ({
       // Messages (START EMPTY)
       messages: [],
       isTyping: false,
+      mediaRelatedTopic: null,
+      mediaMusicPlaying: false,
 
       addMessage: (message, targetThreadId) => {
         const id = generateId();

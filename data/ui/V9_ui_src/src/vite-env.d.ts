@@ -16,10 +16,6 @@ declare module '*?format=webp' {
   export default src;
 }
 
-declare global {
-  interface WindowEventMap {
-    "sarah:ui": CustomEvent<{ source?: string; ts?: number; actions?: any[] }>;
-  }
+interface WindowEventMap {
+  "sarah:ui": CustomEvent<{ source?: string; ts?: number; actions?: any[] }>;
 }
-
-export {};

@@ -1,5 +1,5 @@
-import {sampleRegionalWeather} from './worldClimate';
-import {chooseTrafficApproach,SOCIETY_POLICY,validCivicCheckpoint,type CivicCheckpoint} from './worldSociety';
+import {sampleRegionalWeather,sampleZoneWeather} from './worldClimate';
+import {isCitizenId,chooseTrafficApproach,SOCIETY_POLICY,validCivicCheckpoint,type CivicCheckpoint} from './worldSociety';
 export {WorldResearchComputer} from './worldVirtualCPU';
 /** R22–R28 session-local visual tools. No network, storage or execution authority. */
 export type GridCell = { x: number; z: number };
@@ -11,7 +11,7 @@ export const WORLD_SPAWN:GridCell={x:1,z:1};
 export const WORLD_GUEST:GridCell={x:2,z:1};
 export const cellKey=(p:GridCell)=>p.z*WORLD_WIDTH+p.x;
 export function validCell(p:GridCell){return Number.isInteger(p.x)&&Number.isInteger(p.z)&&p.x>=0&&p.x<WORLD_WIDTH&&p.z>=0&&p.z<WORLD_DEPTH;}
-export type CivilizationSnapshot={tick:number;stage:number;homes:number[];citizens:{id:number;faction:number;x:number;y:number;work:number;generation?:number;skill?:number;wallet?:number;arenaFitness?:number;xp?:number;courseRounds?:number[];navigationPractice?:NavigationPractice}[]};
+export type CivilizationSnapshot={tick:number;stage:number;homes:number[];citizens:{id:number;faction:number;x:number;y:number;work:number;generation?:number;homeZone?:number;skill?:number;wallet?:number;arenaFitness?:number;xp?:number;courseRounds?:number[];navigationPractice?:NavigationPractice}[]};
 export function isRiver(cell:GridCell){return cell.x===WORLD_RIVER_X&&!WORLD_BRIDGES.some(z=>z===cell.z);}
 export function isStreet(cell:GridCell){return [1,6,10,12,17,22].includes(cell.x)||[1,4,7,10,13,16,19].includes(cell.z);}
 export const WORLD_WORK_LABELS=['Farming','Forestry','Construction','Research','Clinic','Craft workshop','Forge','Hunting','Gathering','Fishery','Civil defense','Market'] as const;
@@ -240,7 +240,20 @@ export function visualBlink(t:number){if(!Number.isFinite(t)||t<0)return 0;const
 export const BODY_MOTION_CLIPS=['Walking','Running','Agree_Gesture','Big_Wave_Hello','Checkout_Gesture','Cheer_with_Both_Hands','Discuss_While_Moving','Formal_Bow','Hand_on_Hip_Gesture','Listening_Gesture','Shrug','Talk_with_Left_Hand_Raised','Wave_One_Hand','open_door'] as const;
 
 /** R33: bounded regional extension. Original town coordinates and checkpoint remain unchanged. */
-export const REGION={minX:-30,maxX:53,minZ:-30,maxZ:49} as const;
+export const LEGACY_REGION={minX:-30,maxX:53,minZ:-30,maxZ:49} as const;
+// Equal 84x80 tiles; old cells remain in their original coordinate system.
+export const REGION={minX:-198,maxX:221,minZ:-190,maxZ:209} as const;
+export const WORLD_ZONES=[{"id": 1, "key": "hotzone", "name": "Hotzone", "biome": "volcanic", "cell": {"x": -78, "z": -70}, "color": "#78564a", "resources": ["obsidian", "basalt", "sulfur", "geothermal heat"], "discoveries": ["buried settlements", "volcanic artifacts"], "roles": [2, 3, 6]}, {"id": 2, "key": "desert", "name": "Desert Plains", "biome": "arid", "cell": {"x": 6, "z": -70}, "color": "#c6ae70", "resources": ["silica", "sandstone", "gypsum", "solar energy"], "discoveries": ["fossils", "ancient tablets", "trade routes"], "roles": [2, 3, 8]}, {"id": 3, "key": "winter", "name": "Winter City", "biome": "alpine", "cell": {"x": 90, "z": -70}, "color": "#d9e5ec", "resources": ["ice", "freshwater", "cold air"], "discoveries": ["glacial artifacts", "ice cores"], "roles": [3, 5, 6]}, {"id": 4, "key": "wilderness", "name": "Wilderness", "biome": "forest", "cell": {"x": -78, "z": 10}, "color": "#416b3b", "resources": ["timber", "rubber", "botanical compounds"], "discoveries": ["hidden ruins", "simulated organisms"], "roles": [1, 3, 7, 8]}, {"id": 5, "key": "metro", "name": "Megacybertropolis", "biome": "temperate", "cell": {"x": 6, "z": 10}, "color": "#759343", "resources": ["manufactured goods", "knowledge"], "discoveries": ["archives", "museums"], "roles": [3, 4, 10, 11]}, {"id": 6, "key": "highlands", "name": "Highlands", "biome": "mountain", "cell": {"x": 90, "z": 10}, "color": "#878478", "resources": ["iron ore", "copper", "rare-earth-bearing ore", "quartz"], "discoveries": ["ancient mines", "geological samples"], "roles": [2, 3, 6]}, {"id": 7, "key": "agriculture", "name": "Agriculture", "biome": "farmland", "cell": {"x": -78, "z": 90}, "color": "#93a453", "resources": ["fertile soil", "crops", "livestock"], "discoveries": ["irrigation ruins", "ancient farming tools"], "roles": [0, 8, 11]}, {"id": 8, "key": "maritime", "name": "Maritime", "biome": "coast", "cell": {"x": 6, "z": 90}, "color": "#a8a77d", "resources": ["salt", "marine resources", "imported cargo"], "discoveries": ["shipwrecks", "navigation artifacts"], "roles": [5, 9, 11]}, {"id": 9, "key": "space_industry", "name": "Space & Industry", "biome": "industrial", "cell": {"x": 90, "z": 90}, "color": "#819099", "resources": ["refined metals", "silicon", "composites"], "discoveries": ["historical machinery", "aviation artifacts"], "roles": [2, 3, 5, 6, 11]}, {"id": 10, "key": "volcanic_frontier", "name": "Volcanic Wasteland", "biome": "volcanic", "cell": {"x": -162, "z": -150}, "color": "#70534b", "resources": ["basalt", "geothermal heat"], "discoveries": ["lava fields", "mineral samples"], "roles": [2, 3, 6]}, {"id": 11, "key": "ancient_civilizations", "name": "Ancient Civilizations", "biome": "arid", "cell": {"x": -78, "z": -150}, "color": "#ba9966", "resources": ["sandstone", "clay"], "discoveries": ["buried settlements", "artifacts"], "roles": [2, 3, 8]}, {"id": 12, "key": "savanna", "name": "Savanna & Wildlife", "biome": "farmland", "cell": {"x": 6, "z": -150}, "color": "#a3a65c", "resources": ["grassland", "wildlife"], "discoveries": ["habitat surveys"], "roles": [0, 3, 7]}, {"id": 13, "key": "arctic_glaciers", "name": "Arctic Glaciers", "biome": "alpine", "cell": {"x": 90, "z": -150}, "color": "#c6dce7", "resources": ["ice", "freshwater"], "discoveries": ["ice cores"], "roles": [3, 5]}, {"id": 14, "key": "frozen_frontier", "name": "Frozen Frontier", "biome": "alpine", "cell": {"x": 174, "z": -150}, "color": "#dce8ed", "resources": ["freshwater", "minerals"], "discoveries": ["historic expeditions"], "roles": [2, 3, 6]}, {"id": 15, "key": "geothermal_industries", "name": "Geothermal Industries", "biome": "industrial", "cell": {"x": -162, "z": -70}, "color": "#887164", "resources": ["geothermal heat", "minerals"], "discoveries": ["thermal engineering trials"], "roles": [2, 3, 5, 6]}, {"id": 16, "key": "alpine_wilderness", "name": "Alpine Wilderness", "biome": "mountain", "cell": {"x": 174, "z": -70}, "color": "#a2a8a2", "resources": ["stone", "alpine timber"], "discoveries": ["geological samples"], "roles": [1, 3, 8]}, {"id": 17, "key": "rainforest_preserve", "name": "Rainforest Preserve", "biome": "forest", "cell": {"x": -162, "z": 10}, "color": "#315f43", "resources": ["timber", "botanical compounds"], "discoveries": ["ecosystem discoveries"], "roles": [1, 3, 7, 8]}, {"id": 18, "key": "mining_refineries", "name": "Mining & Refineries", "biome": "industrial", "cell": {"x": 174, "z": 10}, "color": "#80838d", "resources": ["ore", "refined metals"], "discoveries": ["mineral surveys"], "roles": [2, 3, 5, 6, 8]}, {"id": 19, "key": "freshwater_lakes", "name": "Freshwater Lakes", "biome": "coast", "cell": {"x": -162, "z": 90}, "color": "#73978c", "resources": ["freshwater", "fish"], "discoveries": ["freshwater ecology"], "roles": [3, 8, 9]}, {"id": 20, "key": "advanced_research", "name": "Advanced Research", "biome": "industrial", "cell": {"x": 174, "z": 90}, "color": "#758b99", "resources": ["laboratory materials"], "discoveries": ["experimental prototypes"], "roles": [3, 5, 6]}, {"id": 21, "key": "rural_frontier", "name": "Rural Frontier", "biome": "farmland", "cell": {"x": -162, "z": 170}, "color": "#9ca762", "resources": ["fertile soil", "crops"], "discoveries": ["early settlement remains"], "roles": [0, 2, 8]}, {"id": 22, "key": "coastal_communities", "name": "Coastal Communities", "biome": "coast", "cell": {"x": -78, "z": 170}, "color": "#8ca497", "resources": ["fish", "salt"], "discoveries": ["coastal history"], "roles": [2, 5, 9, 11]}, {"id": 23, "key": "deep_ocean", "name": "Deep Ocean", "biome": "coast", "cell": {"x": 6, "z": 170}, "color": "#316b84", "resources": ["marine resources"], "discoveries": ["deep-water surveys"], "roles": [3, 9]}, {"id": 24, "key": "island_archipelago", "name": "Island Archipelago", "biome": "coast", "cell": {"x": 90, "z": 170}, "color": "#7a9e8d", "resources": ["fish", "botanical samples"], "discoveries": ["maritime archaeology"], "roles": [3, 8, 9]}, {"id": 25, "key": "aerospace_range", "name": "Aerospace Test Range", "biome": "industrial", "cell": {"x": 174, "z": 170}, "color": "#8c959f", "resources": ["silica", "metals"], "discoveries": ["flight test results"], "roles": [2, 3, 5, 6]}] as const;
+const WORLD_ZONE_GRID=[[10,11,12,13,14],[15,1,2,3,16],[17,4,5,6,18],[19,7,8,9,20],[21,22,23,24,25]] as const;
+export function worldZoneId(x:number,z:number){return WORLD_ZONE_GRID[Math.max(0,Math.min(4,Math.floor((z-REGION.minZ)/80)))][Math.max(0,Math.min(4,Math.floor((x-REGION.minX)/84)))];}
+export function worldZone(cell:GridCell){return WORLD_ZONES[worldZoneId(cell.x,cell.z)-1]!;}
+export function inLegacyRegion(x:number,z:number){return x>=LEGACY_REGION.minX-.5&&x<=LEGACY_REGION.maxX+.5&&z>=LEGACY_REGION.minZ-.5&&z<=LEGACY_REGION.maxZ+.5;}
+export function regionalOcean(c:GridCell){if(c.z>=116&&c.z<=129&&c.x>=-30&&c.x<=137)return true;
+ const zone=worldZoneId(c.x,c.z);return zone===23&&Math.abs(c.z-170)>3&&Math.abs(c.x-6)>3||zone===24&&Math.abs(c.z-170)>8&&Math.abs(c.x-90)>8;}
+// Main interregional axes connect the original road at (6,10). Roads terminate on the coast.
+export function expansionRoad(c:GridCell){return !regionalOcean(c)&&([-162,-78,6,90,174].includes(c.x)||[-150,-70,10,90,170].includes(c.z));}
+export function worldZoneTerrainColor(c:GridCell){if(regionalOcean(c))return '#286b82';if(regionRoad(c))return '#62676a';return worldZone(c).color;}
+
 export type RegionSite={id:string;name:string;kind:'town'|'market'|'clinic'|'forest'|'lake'|'mountain'|'farm'|'research';cell:GridCell};
 export const WORLD_VOLCANO_CENTER:GridCell={x:-18,z:-24};
 export const WORLD_VOLCANO_RADIUS=6;
@@ -279,9 +292,13 @@ export const REGION_SITES:readonly RegionSite[]=[
  {id:'observatory',name:'North Observatory',kind:'research',cell:{x:12,z:-15}},
  {id:'cryptology',name:'Hack the Planet Research Lab',kind:'research',cell:{x:24,z:-15}},
  {id:'volcano',name:'Volcano Portal Lookout',kind:'mountain',cell:{x:-18,z:-17}},
+ ...WORLD_ZONES.filter(z=>z.id!==5&&z.id<=9).map(z=>({id:`zone-${z.key}`,name:z.name,kind:({volcanic:'research',arid:'research',alpine:'research',forest:'forest',mountain:'mountain',farmland:'farm',coast:'lake',industrial:'market'} as const)[z.biome as Exclude<typeof z.biome,'temperate'>],cell:{...z.cell}})),
+ {id:'regional-airport',name:'Regional airport & spaceport',kind:'research',cell:{x:90,z:98}},
+ {id:'maritime-port',name:'Maritime cargo terminal',kind:'market',cell:{x:6,z:112}},
+ ...WORLD_ZONES.filter(z=>z.id>9).map(z=>({id:`zone-${z.key}`,name:z.name,kind:({volcanic:'research',arid:'research',alpine:'research',forest:'forest',mountain:'mountain',farmland:'farm',coast:'lake',industrial:'market'} as const)[z.biome as Exclude<typeof z.biome,'temperate'>],cell:{...z.cell}})),
 ];
 /** Existing terrain keys and the original forest mask are preserved for S21 checkpoints. */
-export const REGIONAL_FACILITIES = [
+const LEGACY_REGIONAL_FACILITIES = [
  {id:'timberworks',roles:[1,7,8],activity:'Timber and habitat survey',plots:[[-22,-16],[-20,-14]],kind:'workshop'},
  {id:'fishery',roles:[9],activity:'Fishery inventory survey',plots:[[-22,29],[-20,31]],kind:'fishery'},
  {id:'depot',roles:[0,8],activity:'Agricultural inventory survey',plots:[[7,28],[8,29]],kind:'warehouse'},
@@ -290,9 +307,11 @@ export const REGIONAL_FACILITIES = [
  {id:'observatory',roles:[3],activity:'Regional research observation',plots:[[10,-16],[13,-14]],kind:'observatory'},
  {id:'cryptology',roles:[3],activity:'Closed cryptology lesson research',plots:[[25,-14],[26,-16]],kind:'observatory'},
 ] as const;
+const EXPANSION_FACILITIES=WORLD_ZONES.filter(z=>z.id!==5).map(z=>({id:`zone-${z.key}`,roles:z.roles,activity:({1:'Geothermal and mineral survey',2:'Archaeology and solar survey',3:'Cooling and glacial survey',4:'Biological and habitat survey',6:'Geological and rare-earth survey',7:'Agriculture and food production survey',8:'Maritime cargo and marine survey',9:'Industrial and aerospace survey'} as Record<number,string>)[z.id]??`${z.name} occupational survey`,plots:[[z.cell.x+2,z.cell.z+2],[z.cell.x-2,z.cell.z+2],[z.cell.x+2,z.cell.z-2]],kind:z.id===7||z.id===8?'warehouse':z.id===9||z.id===3?'workshop':'observatory'}));
+export const REGIONAL_FACILITIES=[...LEGACY_REGIONAL_FACILITIES,...EXPANSION_FACILITIES];
 /** Existing World inspection tokens. The source variant is display metadata, never an executable name. */
 export type WorldInspection = {kind:"citizen";id:number;generation:number} |
-  {kind:"site";id:string} | {kind:"building";key:string} | {kind:"source";id:WorldInspectionSourceId};
+  {kind:"site";id:string} | {kind:"building";key:string} | {kind:"terrain";x:number;z:number} | {kind:"source";id:WorldInspectionSourceId};
 
 export const WORLD_INSPECTION_SOURCES = [
   {id:"development", path:"core/SarahMemoryWorld.py", symbol:"world_development_profile", title:"World development profile", summary:"Read-only display contract describing planned population and available World policies. A target does not mean citizens were instantiated."},
@@ -306,6 +325,7 @@ export function worldInspectionKey(value: WorldInspection): string {
     case "citizen": return `citizen:${value.id}:g${value.generation}`;
     case "site": return `site:${value.id}`;
     case "building": return `building:${value.key}`;
+    case "terrain": return `terrain:${value.x},${value.z}`;
     case "source": return `source:${value.id}`;
   }
 }
@@ -348,7 +368,7 @@ export type WorldSiteReceipt={site:string;citizen:number;generation:number;tick:
 export class WorldSiteLedger {
  private counts=new Map<string,{visits:number;work:number}>();private recent:WorldSiteReceipt[]=[];private last=new Map<number,{generation:number;tick:number;site:string}>();
  record(agent:CivilizationSnapshot['citizens'][number],cell:GridCell,job:CitizenActivity,tick:number,blocked:ReadonlySet<number>):boolean {
-  if(!Number.isInteger(agent.id)||agent.id<0||agent.id>=48||!Number.isInteger(agent.generation??0)||(agent.generation??0)<0||!Number.isInteger(tick)||tick<0||tick>1e9||!regionValid(cell)||blocked.has(regionKey(cell)))return false;
+  if(!isCitizenId(agent.id)||!Number.isInteger(agent.generation??0)||(agent.generation??0)<0||!Number.isInteger(tick)||tick<0||tick>1e9||!regionValid(cell)||blocked.has(regionKey(cell)))return false;
   const site=REGION_SITES.find(s=>s.cell.x===job.cell.x&&s.cell.z===job.cell.z);if(!site||Math.hypot(cell.x-site.cell.x,cell.z-site.cell.z)>3||!['work','travel','market','research'].includes(job.kind))return false;
   const facility=REGIONAL_FACILITIES.find(f=>f.id===site.id),occupational=job.kind==='work'&&!!facility&&(facility.roles as readonly number[]).includes(agent.work);
   if(job.kind==='work'&&!occupational)return false;
@@ -364,10 +384,10 @@ export const regionValid=(c:GridCell)=>Number.isInteger(c.x)&&Number.isInteger(c
 export const regionKey=(c:GridCell)=>(c.z-REGION.minZ)*rw+c.x-REGION.minX;
 export const regionCell=(k:number):GridCell=>({x:k%rw+REGION.minX,z:Math.floor(k/rw)+REGION.minZ});
 export const regionTown=(c:GridCell)=>validCell(c);
-export const regionRiver=(c:GridCell)=>c.x===WORLD_RIVER_X;
-export const regionBridge=(c:GridCell)=>regionRiver(c)&&[...WORLD_BRIDGES,-15,30].includes(c.z);
+export const regionRiver=(c:GridCell)=>c.x===WORLD_RIVER_X&&c.z<116;
+export const regionBridge=(c:GridCell)=>regionRiver(c)&&[...WORLD_BRIDGES,-15,30,-70,90].includes(c.z);
 export const regionLake=(c:GridCell)=>((c.x+17)/5.5)**2+((c.z-24)/6)**2<1;
-export const regionRoad=(c:GridCell)=>!inVolcanoZone(c.x,c.z)&&(regionTown(c)?isStreet(c):c.z===10||c.z===30||c.z===-15||[-21,6,12,24,36].includes(c.x));
+export const regionRoad=(c:GridCell)=>!inVolcanoZone(c.x,c.z)&&(inLegacyRegion(c.x,c.z)?(regionTown(c)?isStreet(c):c.z===10||c.z===30||c.z===-15||[-21,6,12,24,36].includes(c.x)):expansionRoad(c));
 export function regionHeight(x:number,z:number){
  const edge=Math.max(0,-x,x-23,-z,z-19),blend=Math.min(1,edge/6);
  const riverFade=Math.min(1,Math.abs(x-WORLD_RIVER_X)/4);
@@ -376,7 +396,18 @@ export function regionHeight(x:number,z:number){
  const mountain=11*Math.exp(-((x-42)**2+(z+22)**2)/95);
  const radius=Math.hypot(x-WORLD_VOLCANO_CENTER.x,z-WORLD_VOLCANO_CENTER.z);
  const crater=radius<1.8?1.2+radius/1.8*5.5:6.7*Math.max(0,(WORLD_VOLCANO_RADIUS-radius)/(WORLD_VOLCANO_RADIUS-1.8));
- return blend*riverFade*lakeFade*Math.max(0,hill+mountain+crater);
+ const old=blend*riverFade*lakeFade*Math.max(0,hill+mountain+crater);
+ if(inLegacyRegion(x,z))return old;
+ const zone=worldZoneId(x,z),edgeDistance=Math.max(0,LEGACY_REGION.minX-.5-x,x-LEGACY_REGION.maxX-.5,LEGACY_REGION.minZ-.5-z,z-LEGACY_REGION.maxZ-.5),mix=Math.min(1,edgeDistance/12);
+ const ridge=18*Math.exp(-((x-111)**2+(z+3)**2)/390)+11*Math.exp(-((x-119)**2+(z+49)**2)/490);
+ const volcano=12*Math.exp(-((x+93)**2+(z+86)**2)/220);
+ const roadDistance=Math.min(...[-162,-78,6,90,174].map(v=>Math.abs(x-v)),...[-150,-70,10,90,170].map(v=>Math.abs(z-v)));
+ const roadFade=Math.min(1,roadDistance/9);
+ const waves=.6+.25*Math.sin(x*.13+z*.09)+.15*Math.cos(z*.16-x*.08);
+ const elevation=zone===1?waves+volcano:zone===2?waves*1.7:zone===3?waves+ridge*.6:zone===6?waves+ridge:zone===4?waves*1.8:zone===7?waves*.4:zone===8||zone===9?waves*.25:waves;
+ const coastal=x>=-30&&x<=137&&z<=129?Math.max(0,Math.min(1,(116-z)/5)):regionalOcean({x:Math.round(x),z:Math.round(z)})?0:1;
+ return (old*(1-mix)+elevation*roadFade*mix)*coastal*riverFade;
+
 }
 /** Swept planar clearance for visual actors, in existing world units.
  * Existing overlaps may move apart, but never deeper together. No execution authority.
@@ -511,13 +542,33 @@ export class CrowdNavigationLearning {
 export function regionPosition(c:GridCell):[number,number,number]{const [x,,z]=gridToWorld(c);return [x,regionHeight(c.x,c.z),z];}
 export function regionSurfaceHeight(x:number,z:number){return regionHeight(x/WORLD_CELL+(WORLD_WIDTH-1)/2,z/WORLD_CELL+(WORLD_DEPTH-1)/2);}
 export function regionHash(c:GridCell){return (Math.imul(c.x+103,73856093)^Math.imul(c.z+107,19349663))>>>0;}
-export function regionTree(c:GridCell){return !inVolcanoZone(c.x,c.z)&&!regionTown(c)&&!regionRoad(c)&&!regionRiver(c)&&!regionLake(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.slice(0,10).every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>5)&&(regionHash(c)%((c.x<0&&c.z<4)?6:23)===0);}
-export function regionBuildings(stage:number){const out:{cell:GridCell;faction:number;kind:string}[]=[];for(const [i,site] of REGION_SITES.filter(s=>s.id==='west'||s.id==='east').entries())for(let j=0;j<4+Math.max(0,Math.min(3,Math.floor(stage)))*2;j++){const dx=[-3,-1,1,3][j%4],dz=j<4?-2:j<8?2:4;out.push({cell:{x:site.cell.x+dx,z:site.cell.z+dz},faction:i,kind:j===0?'market':j===1?'clinic':'house'});}for(const [i,facility] of REGIONAL_FACILITIES.entries())for(const [x,z] of facility.plots)out.push({cell:{x,z},faction:i%3,kind:facility.kind});return out;}
-export function regionObstacles(town:ReadonlySet<number>,stage:number){const blocked=new Set<number>();for(let k=0;k<rw*(REGION.maxZ-REGION.minZ+1);k++){const c=regionCell(k);if(inVolcanoZone(c.x,c.z)||(regionTown(c)&&town.has(cellKey(c)))||(regionRiver(c)&&!regionBridge(c))||regionLake(c)||regionTree(c)||regionHeight(c.x,c.z)>5.5)blocked.add(k);}for(const b of regionBuildings(stage))blocked.add(regionKey(b.cell));return blocked;}
+export function regionTree(c:GridCell){if(!inLegacyRegion(c.x,c.z)){const zone=worldZoneId(c.x,c.z);return !regionRoad(c)&&!regionRiver(c)&&!regionalOcean(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>7)&&regionHash(c)%(zone===4||zone===17?14:zone===3||zone===6||zone===16?100:zone===7||zone===21?140:10000)===0;}return !inVolcanoZone(c.x,c.z)&&!regionTown(c)&&!regionRoad(c)&&!regionRiver(c)&&!regionLake(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.slice(0,10).every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>5)&&(regionHash(c)%((c.x<0&&c.z<4)?6:23)===0);}
+// Dedicated roadside lots: odd offsets avoid the legacy even-offset housing allocator.
+const districtPlotCache=new Map<number,GridCell[]>();
+export function districtPlots(zone:number):readonly GridCell[]{
+ if(zone===5||zone===23||!WORLD_ZONES[zone-1])return [];
+ const existing=districtPlotCache.get(zone);if(existing)return existing;
+ const {cell:center}=WORLD_ZONES[zone-1],plots:GridCell[]=[];
+ const reserved=new Set(regionBuildings(3,[]).map(b=>regionKey(b.cell)));
+ for(let distance=7;distance<=35;distance+=2)for(const side of [-1,1])for(const axis of [0,1])for(const sign of [-1,1]){
+  const c={x:center.x+(axis?sign*distance:side),z:center.z+(axis?side:sign*distance)};
+  if(!regionValid(c)||worldZoneId(c.x,c.z)!==zone||regionRoad(c)||regionRiver(c)||regionalOcean(c)||regionTree(c)||regionHeight(c.x,c.z)>3||reserved.has(regionKey(c))||REGION_SITES.some(s=>s.cell.x===c.x&&s.cell.z===c.z))continue;
+  const road={x:center.x+(axis?sign*distance:0),z:center.z+(axis?0:sign*distance)};
+  if(!regionRoad(road)||regionalOcean(road)||regionHeight(road.x,road.z)>5.5)continue;
+  if(!plots.some(p=>p.x===c.x&&p.z===c.z))plots.push(c);
+ }
+ districtPlotCache.set(zone,plots);return plots;
+}
+export function regionBuildings(stage:number,homes:readonly number[]=[],districts:readonly {cell:GridCell;faction:number;kind:string}[]=[]){const out:{cell:GridCell;faction:number;kind:string}[]=[];for(const [i,site] of REGION_SITES.filter(s=>s.id==='west'||s.id==='east').entries())for(let j=0;j<4+Math.max(0,Math.min(3,Math.floor(stage)))*2;j++){const dx=[-3,-1,1,3][j%4],dz=j<4?-2:j<8?2:4;out.push({cell:{x:site.cell.x+dx,z:site.cell.z+dz},faction:i,kind:j===0?'market':j===1?'clinic':'house'});}for(const [i,facility] of REGIONAL_FACILITIES.entries())for(const [x,z] of facility.plots)out.push({cell:{x,z},faction:i%3,kind:facility.kind});
+ const occupied=new Set(out.map(b=>regionKey(b.cell)));
+ for(let f=0;f<3;f++){let remaining=Math.max(0,Math.floor(homes[f]??0)-16);const areas=f===0?[7,17,19,21]:f===1?[6,16,18,20,25]:[2,12,3,22,24];for(const area of areas){if(!remaining)break;const zone=WORLD_ZONES[area-1];for(let r=4;r<=30&&remaining;r+=2)for(let dz=-r;dz<=r&&remaining;dz+=2)for(let dx=-r;dx<=r&&remaining;dx+=2){if(Math.max(Math.abs(dx),Math.abs(dz))!==r)continue;const cell={x:zone.cell.x+dx,z:zone.cell.z+dz};if(worldZoneId(cell.x,cell.z)!==area||!regionValid(cell)||regionRoad(cell)||regionRiver(cell)||regionTree(cell)||regionalOcean(cell)||regionHeight(cell.x,cell.z)>3||occupied.has(regionKey(cell)))continue;occupied.add(regionKey(cell));out.push({cell,faction:f,kind:'house'});remaining--;}}}
+ for(const b of districts){const key=regionKey(b.cell);if(!occupied.has(key)){occupied.add(key);out.push({cell:b.cell,faction:b.faction,kind:b.kind});}}
+ return out;}
+export function regionObstacles(town:ReadonlySet<number>,stage:number,homes:readonly number[]=[],districts:readonly {cell:GridCell;faction:number;kind:string}[]=[]){const blocked=new Set<number>();for(let k=0;k<rw*(REGION.maxZ-REGION.minZ+1);k++){const c=regionCell(k);if(inVolcanoZone(c.x,c.z)||(regionTown(c)&&town.has(cellKey(c)))||(regionRiver(c)&&!regionBridge(c))||regionLake(c)||regionalOcean(c)||regionTree(c)||regionHeight(c.x,c.z)>5.5)blocked.add(k);}for(const b of regionBuildings(stage,homes,districts))blocked.add(regionKey(b.cell));return blocked;}
 export function planRegionRoute(start:GridCell,goal:GridCell,blocked:ReadonlySet<number>):GridCell[]|null{
  if(!regionValid(start)||!regionValid(goal)||blocked.has(regionKey(goal)))return null;
- const n=rw*(REGION.maxZ-REGION.minZ+1),a=regionKey(start),b=regionKey(goal),parents=new Int32Array(n);parents.fill(-2);parents[a]=-1;const q=new Int32Array(n);q[0]=a;let count=1;
- for(let i=0;i<count;i++){const k=q[i];if(k===b)break;const c=regionCell(k);for(const p of [{x:c.x+1,z:c.z},{x:c.x-1,z:c.z},{x:c.x,z:c.z+1},{x:c.x,z:c.z-1}]){if(!regionValid(p))continue;const v=regionKey(p);if(parents[v]!==-2||blocked.has(v)||Math.abs(regionHeight(c.x,c.z)-regionHeight(p.x,p.z))>.9)continue;parents[v]=k;q[count++]=v;}}
+ const heights=crowdCellHeights(),n=heights.length,a=regionKey(start),b=regionKey(goal),parents=new Int32Array(n);parents.fill(-2);parents[a]=-1;const q=new Int32Array(n);q[0]=a;let count=1;
+ for(let i=0;i<count;i++){const k=q[i];if(k===b)break;const c=regionCell(k);for(const p of [{x:c.x+1,z:c.z},{x:c.x-1,z:c.z},{x:c.x,z:c.z+1},{x:c.x,z:c.z-1}]){if(!regionValid(p))continue;const v=regionKey(p);if(parents[v]!==-2||blocked.has(v)||Math.abs(heights[k]-heights[v])>.9)continue;parents[v]=k;q[count++]=v;}}
  if(parents[b]===-2)return null;const out:GridCell[]=[];for(let k=b;k!==a;k=parents[k])out.push(regionCell(k));return out.reverse();
 }
 export const regionSiteNear=(c:GridCell)=>REGION_SITES.reduce((a,b)=>Math.hypot(c.x-b.cell.x,c.z-b.cell.z)<Math.hypot(c.x-a.cell.x,c.z-a.cell.z)?b:a);
@@ -616,10 +667,10 @@ export function readWorldEnvironment(value:unknown):WorldEnvironmentProfile|null
  if(!Array.isArray(v.seasons)||v.seasons.length!==4||b.seasons.some((x,i)=>x!==v.seasons![i])||!Number.isInteger(v.forest_seed)||v.forest_seed!<0||v.forest_seed!>0xffffffff||!Number.isInteger(v.broadleaf_percent)||v.broadleaf_percent!<0||v.broadleaf_percent!>100)return null;
  return {...b,seasons:[...b.seasons],forest_seed:v.forest_seed!,broadleaf_percent:v.broadleaf_percent!};
 }
-export function sampleWorldEnvironment(tick:number,rain:number|null,policy=localWorldEnvironment){
+export function sampleWorldEnvironment(tick:number,rain:number|null,policy=localWorldEnvironment,zone?:number){
  if(!Number.isInteger(tick)||tick<0||tick>1e9||rain!==null&&(!Number.isInteger(rain)||rain<0||rain>100000))throw new RangeError('Invalid visual environment sample');
  const day=tick%policy.day_ticks,season=Math.floor(tick/policy.season_ticks)%4;
- return {weather:sampleRegionalWeather(tick),day,season,daylight:day>=8&&day<=40?Math.max(0,Math.sin(Math.PI*(day-8)/32)):0,rain,cloud:rain===null?null:Math.min(1,rain/policy.rain_reference)};
+ return {weather:zone===undefined?sampleRegionalWeather(tick):sampleZoneWeather(tick,zone),day,season,daylight:day>=8&&day<=40?Math.max(0,Math.sin(Math.PI*(day-8)/32)):0,rain,cloud:rain===null?null:Math.min(1,rain/policy.rain_reference)};
 }
 export function designWorldTree(cell:GridCell,policy=localWorldEnvironment){
  if(!Number.isInteger(cell.x)||!Number.isInteger(cell.z)||Math.abs(cell.x)>4096||Math.abs(cell.z)>4096)throw new RangeError('Invalid local tree cell');
@@ -631,6 +682,7 @@ export function designWorldTree(cell:GridCell,policy=localWorldEnvironment){
 export type WorldDevelopmentProfile = {
   schema: 'SARAHMEMORY_WORLD_DEVELOPMENT_PROFILE_V1';
   population_target: number;
+  geography?:unknown;
   autonomy?:WorldAutonomyProfile|null;
   construction?:WorldConstructionProfile|null;
   environment?:WorldEnvironmentProfile|null;
@@ -648,8 +700,9 @@ export function readWorldDevelopment(value: unknown): WorldDevelopmentProfile | 
   if (!value || typeof value !== 'object') return null;
   const v = value as Partial<WorldDevelopmentProfile>;
   if(v.schema!=='SARAHMEMORY_WORLD_DEVELOPMENT_PROFILE_V1'||v.population_status!=='target_not_instantiated'||v.agentx_population_assignment!=='pending_owner_decision'||v.portal_policy!=='earth_only_planned_not_implemented'||v.execution_authority!==false||v.physical_action_authority!==false||!Number.isSafeInteger(v.population_target)||v.population_target!<1||v.population_target!>10000||!Array.isArray(v.embodiments)||v.embodiments.length!==5)return null;
+  if(v.geography!==undefined){const g=v.geography as {schema?:unknown;bounds?:unknown;central_bounds?:unknown;zone_cells?:unknown;zones?:unknown;population_objective?:unknown;population_objective_is_cap?:unknown;simulation_only?:unknown;execution_authority?:unknown;physical_action_authority?:unknown};if(!g||g.schema!=='SMWORLD_NINE_ZONE_V1'||JSON.stringify(g.bounds)!==JSON.stringify([REGION.minX,REGION.maxX,REGION.minZ,REGION.maxZ])||JSON.stringify(g.central_bounds)!==JSON.stringify([-30,53,-30,49])||JSON.stringify(g.zone_cells)!==JSON.stringify([84,80])||g.population_objective!==100||g.population_objective_is_cap!==false||g.simulation_only!==true||g.execution_authority!==false||g.physical_action_authority!==false||!Array.isArray(g.zones)||g.zones.length!==WORLD_ZONES.length)return null;for(let i=0;i<WORLD_ZONES.length;i++){const a=g.zones[i],b=WORLD_ZONES[i];if(!a||a.id!==b.id||a.key!==b.key||a.name!==b.name||a.biome!==b.biome||a.color!==b.color||a.cell?.x!==b.cell.x||a.cell?.z!==b.cell.z||JSON.stringify(a.roles)!==JSON.stringify(b.roles)||JSON.stringify(a.resources)!==JSON.stringify(b.resources)||JSON.stringify(a.discoveries)!==JSON.stringify(b.discoveries))return null;}}
   const regional=(v as Partial<WorldDevelopmentProfile>&{regional_facilities?:unknown}).regional_facilities;
-  if(regional!==undefined){const f=regional as {schema?:unknown;sites?:unknown;receipt_limit?:unknown;scope?:unknown;economic_mutation?:unknown;execution_authority?:unknown;physical_action_authority?:unknown};if(!f||f.schema!=='SMWORLD_REGIONAL_FACILITIES_V1'||f.receipt_limit!==WORLD_SITE_RECEIPT_LIMIT||f.scope!=='local_simulated_activity_observation'||f.economic_mutation!==false||f.execution_authority!==false||f.physical_action_authority!==false||!Array.isArray(f.sites)||(f.sites.length!==REGIONAL_FACILITIES.length&&f.sites.length!==REGIONAL_FACILITIES.length-1))return null;for(let i=0;i<f.sites.length;i++){const expected=REGIONAL_FACILITIES[i],site=REGION_SITES.find(s=>s.id===expected.id)!,row=f.sites[i];if(!row||row.id!==expected.id||!Array.isArray(row.cell)||row.cell.length!==2||row.cell[0]!==site.cell.x||row.cell[1]!==site.cell.z||!Array.isArray(row.roles)||row.roles.length!==expected.roles.length||!expected.roles.every((role,j)=>row.roles[j]===role))return null;}}
+  if(regional!==undefined){const f=regional as {schema?:unknown;sites?:unknown;receipt_limit?:unknown;scope?:unknown;economic_mutation?:unknown;execution_authority?:unknown;physical_action_authority?:unknown};if(!f||f.schema!=='SMWORLD_REGIONAL_FACILITIES_V1'||f.receipt_limit!==WORLD_SITE_RECEIPT_LIMIT||f.scope!=='local_simulated_activity_observation'||f.economic_mutation!==false||f.execution_authority!==false||f.physical_action_authority!==false||!Array.isArray(f.sites)||(![LEGACY_REGIONAL_FACILITIES.length-1,LEGACY_REGIONAL_FACILITIES.length,REGIONAL_FACILITIES.length].includes(f.sites.length)))return null;for(let i=0;i<f.sites.length;i++){const expected=REGIONAL_FACILITIES[i],site=REGION_SITES.find(s=>s.id===expected.id)!,row=f.sites[i];if(!row||row.id!==expected.id||!Array.isArray(row.cell)||row.cell.length!==2||row.cell[0]!==site.cell.x||row.cell[1]!==site.cell.z||!Array.isArray(row.roles)||row.roles.length!==expected.roles.length||!expected.roles.every((role,j)=>row.roles[j]===role))return null;}}
   if(v.quests!==undefined){const q=v.quests;if(!q||Object.keys(WORLD_QUEST_POLICY).some(k=>q[k as keyof WorldQuestPolicy]!==WORLD_QUEST_POLICY[k as keyof WorldQuestPolicy]))return null;}
   if(v.civic!==undefined){const c=v.civic;if(!c||Object.keys(WORLD_CIVIC_POLICY).some(k=>c[k as keyof WorldCivicPolicy]!==WORLD_CIVIC_POLICY[k as keyof WorldCivicPolicy]))return null;}
   if(v.society!==undefined&&(!v.society||Object.keys(SOCIETY_POLICY).some(k=>v.society![k as keyof typeof SOCIETY_POLICY]!==SOCIETY_POLICY[k as keyof typeof SOCIETY_POLICY])))return null;
@@ -657,7 +710,7 @@ export function readWorldDevelopment(value: unknown): WorldDevelopmentProfile | 
   const rows:WorldDevelopmentProfile['embodiments']=[];
   for(let i=0;i<5;i++){const row=v.embodiments[i];if(!row||row.id!==String.fromCharCode(65+i)||row.classification!==expected[i]||!Number.isSafeInteger(row.count)||row.count<0)return null;rows.push({id:row.id,classification:row.classification,count:row.count});}
   if(rows.reduce((n,row)=>n+row.count,0)!==v.population_target)return null;
-  return {schema:v.schema,population_target:v.population_target!,autonomy:readWorldAutonomy(v.autonomy),construction:readWorldConstruction(v.construction),environment:readWorldEnvironment(v.environment),quests:WORLD_QUEST_POLICY,civic:WORLD_CIVIC_POLICY,society:SOCIETY_POLICY,embodiments:rows,population_status:v.population_status,agentx_population_assignment:v.agentx_population_assignment,portal_policy:v.portal_policy,execution_authority:false,physical_action_authority:false};
+  return {schema:v.schema,population_target:v.population_target!,geography:v.geography,autonomy:readWorldAutonomy(v.autonomy),construction:readWorldConstruction(v.construction),environment:readWorldEnvironment(v.environment),quests:WORLD_QUEST_POLICY,civic:WORLD_CIVIC_POLICY,society:SOCIETY_POLICY,embodiments:rows,population_status:v.population_status,agentx_population_assignment:v.agentx_population_assignment,portal_policy:v.portal_policy,execution_authority:false,physical_action_authority:false};
 }
 
 /** Choose a unique nearby unblocked visual spawn; never create or move an actual agent. */
@@ -709,7 +762,7 @@ export function wildlifeGait(a:WildlifeMotion,leg:number){
 export const WORLD_GOAL_KINDS=['work','social','market','travel','rest','research'] as const;
 export type WorldGoalKind=typeof WORLD_GOAL_KINDS[number];
 export type WorldNeed='livelihood'|'social'|'supplies'|'curiosity'|'fatigue';
-export type WorldAutonomyProfile={schema:'SMWORLD_AUTONOMY_POLICY_V1';active_population_ceiling:number;exploration_probability:number;outcome_learning_rate:number;max_goal_history:number;max_site_memory:number;minimum_think_seconds:number;maximum_replan_attempts:number;evidence_minimum_trials:number;default_autonomous:true;goal_catalog:{id:WorldGoalKind;description:string;need:WorldNeed;weight:number}[];theme_transfer:{theme:string;domain:string;status:string;limitation:string}[];execution_authority:false;physical_action_authority:false};
+export type WorldAutonomyProfile={schema:'SMWORLD_AUTONOMY_POLICY_V1';active_population_ceiling:number|null;exploration_probability:number;outcome_learning_rate:number;max_goal_history:number;max_site_memory:number;minimum_think_seconds:number;maximum_replan_attempts:number;evidence_minimum_trials:number;default_autonomous:true;goal_catalog:{id:WorldGoalKind;description:string;need:WorldNeed;weight:number}[];theme_transfer:{theme:string;domain:string;status:string;limitation:string}[];execution_authority:false;physical_action_authority:false};
 const localGoals:WorldAutonomyProfile['goal_catalog']=[
  {id:'work',description:'Livelihood and practice',need:'livelihood',weight:1.1},
  {id:'social',description:'Social contact',need:'social',weight:1},
@@ -718,15 +771,15 @@ const localGoals:WorldAutonomyProfile['goal_catalog']=[
  {id:'rest',description:'Recover from fatigue',need:'fatigue',weight:1.15},
  {id:'research',description:'Investigate a research site',need:'curiosity',weight:.85},
 ];
-export const localWorldPolicy:WorldAutonomyProfile={schema:'SMWORLD_AUTONOMY_POLICY_V1',active_population_ceiling:48,exploration_probability:.18,outcome_learning_rate:.22,max_goal_history:12,max_site_memory:64,minimum_think_seconds:.75,maximum_replan_attempts:5,evidence_minimum_trials:3,default_autonomous:true,goal_catalog:localGoals,theme_transfer:[],execution_authority:false,physical_action_authority:false};
+export const localWorldPolicy:WorldAutonomyProfile={schema:'SMWORLD_AUTONOMY_POLICY_V1',active_population_ceiling:null,exploration_probability:.18,outcome_learning_rate:.22,max_goal_history:12,max_site_memory:64,minimum_think_seconds:.75,maximum_replan_attempts:5,evidence_minimum_trials:3,default_autonomous:true,goal_catalog:localGoals,theme_transfer:[],execution_authority:false,physical_action_authority:false};
 export function readWorldAutonomy(value:unknown):WorldAutonomyProfile|null {
  if(!value||typeof value!=='object')return null;
  const p=value as Partial<WorldAutonomyProfile>,range=(n:unknown,min:number,max:number,integer=false)=>typeof n==='number'&&Number.isFinite(n)&&n>=min&&n<=max&&(!integer||Number.isInteger(n));
- if(p.schema!=='SMWORLD_AUTONOMY_POLICY_V1'||p.execution_authority!==false||p.physical_action_authority!==false||p.default_autonomous!==true||!range(p.active_population_ceiling,1,48,true)||!range(p.exploration_probability,.001,.5)||!range(p.outcome_learning_rate,.001,.5)||!range(p.max_goal_history,1,12,true)||!range(p.max_site_memory,6,64,true)||!range(p.minimum_think_seconds,.25,10)||!range(p.maximum_replan_attempts,1,5,true)||!range(p.evidence_minimum_trials,3,64,true)||!Array.isArray(p.goal_catalog)||p.goal_catalog.length!==6)return null;
+ if(p.schema!=='SMWORLD_AUTONOMY_POLICY_V1'||p.execution_authority!==false||p.physical_action_authority!==false||p.default_autonomous!==true||!(p.active_population_ceiling===null||range(p.active_population_ceiling,1,1e9,true))||!range(p.exploration_probability,.001,.5)||!range(p.outcome_learning_rate,.001,.5)||!range(p.max_goal_history,1,12,true)||!range(p.max_site_memory,6,64,true)||!range(p.minimum_think_seconds,.25,10)||!range(p.maximum_replan_attempts,1,5,true)||!range(p.evidence_minimum_trials,3,64,true)||!Array.isArray(p.goal_catalog)||p.goal_catalog.length!==6)return null;
  const goals:WorldAutonomyProfile['goal_catalog']=[];
  for(const expected of localGoals){const g=p.goal_catalog.find(v=>v?.id===expected.id);if(!g||g.need!==expected.need||!range(g.weight,.1,3)||typeof g.description!=='string'||g.description.length>160)return null;goals.push({id:g.id,description:g.description,need:g.need,weight:g.weight});}
  const themes=Array.isArray(p.theme_transfer)?p.theme_transfer.slice(0,9).filter(v=>v&&[v.theme,v.domain,v.status,v.limitation].every(t=>typeof t==='string'&&t.length<=300)).map(v=>({...v})):[];
- return {schema:'SMWORLD_AUTONOMY_POLICY_V1',active_population_ceiling:p.active_population_ceiling!,exploration_probability:p.exploration_probability!,outcome_learning_rate:p.outcome_learning_rate!,max_goal_history:p.max_goal_history!,max_site_memory:p.max_site_memory!,minimum_think_seconds:p.minimum_think_seconds!,maximum_replan_attempts:p.maximum_replan_attempts!,evidence_minimum_trials:p.evidence_minimum_trials!,default_autonomous:true,goal_catalog:goals,theme_transfer:themes,execution_authority:false,physical_action_authority:false};
+ return {schema:'SMWORLD_AUTONOMY_POLICY_V1',active_population_ceiling:p.active_population_ceiling??null,exploration_probability:p.exploration_probability!,outcome_learning_rate:p.outcome_learning_rate!,max_goal_history:p.max_goal_history!,max_site_memory:p.max_site_memory!,minimum_think_seconds:p.minimum_think_seconds!,maximum_replan_attempts:p.maximum_replan_attempts!,evidence_minimum_trials:p.evidence_minimum_trials!,default_autonomous:true,goal_catalog:goals,theme_transfer:themes,execution_authority:false,physical_action_authority:false};
 }
 export type WorldIntentCandidate={key:string;kind:WorldGoalKind;cell:GridCell;label:string;dwell:number;context:number;citizen?:number;generation?:number};
 export type WorldIntentDecision=WorldIntentCandidate&{reason:string;utility:number};
@@ -782,12 +835,12 @@ export class WorldIntentMind {
  snapshot(){return {decisions:this.decisions,completed:this.completed,failed:this.failed,explored:this.explored,active:this.pending?.kind??null,reason:this.lastReason,needs:{...this.needs},memoryEntries:this.sites.size};}
 }
 export type WorldLocalEconomy={food:number;goods:number;wealth:number;knowledge:number;health:number;tools?:number;wood?:number;security?:number};
-function exploreCells(mind:WorldIntentMind,at:GridCell,blocked:ReadonlySet<number>,radius:number):WorldIntentCandidate[]{const out:WorldIntentCandidate[]=[];for(let i=0;i<6;i++){const c={x:at.x+Math.floor(mind.random()*(radius*2+1))-radius,z:at.z+Math.floor(mind.random()*(radius*2+1))-radius};if(!regionValid(c)||blocked.has(regionKey(c))||Math.hypot(c.x-at.x,c.z-at.z)<2)continue;out.push({key:`explore:${regionKey(c)}`,kind:'travel',cell:c,label:'Explore '+regionSiteNear(c).name+' surroundings',dwell:3+mind.random()*5,context:.1});}return out;}
+function exploreCells(mind:WorldIntentMind,at:GridCell,blocked:ReadonlySet<number>,radius:number):WorldIntentCandidate[]{const out:WorldIntentCandidate[]=[];for(let i=0;i<6;i++){const c={x:at.x+Math.floor(mind.random()*(radius*2+1))-radius,z:at.z+Math.floor(mind.random()*(radius*2+1))-radius};if(!regionValid(c)||blocked.has(regionKey(c))||Math.hypot(c.x-at.x,c.z-at.z)<2)continue;out.push({key:`explore:${inLegacyRegion(c.x,c.z)?(c.z+30)*84+c.x+30:6720+regionKey(c)}`,kind:'travel',cell:c,label:'Explore '+regionSiteNear(c).name+' surroundings',dwell:3+mind.random()*5,context:.1});}return out;}
 export function decideCitizenActivity(a:CivilizationSnapshot['citizens'][number],mind:WorldIntentMind,at:GridCell,home:GridCell,blocked:ReadonlySet<number>,neighbors:ReadonlyMap<number,GridCell>,economy?:WorldLocalEconomy,peerContext?:(id:number)=>{generation:number;affinity:number}|undefined,personalQuest?:{phase:number;lastSite:number}):WorldIntentDecision|undefined{
- const work=citizenDestination(a),market=REGION_SITES.find(s=>s.id==='market')!,research=REGION_SITES.find(s=>s.id==='research')!;
+ const local=a.homeZone&&a.homeZone!==5?WORLD_ZONES[a.homeZone-1]:undefined;const work=local?.cell??citizenDestination(a),market=REGION_SITES.find(s=>s.id==='market')!,research=REGION_SITES.find(s=>s.id==='research')!;
  const choices:WorldIntentCandidate[]=[
   {key:`work:${a.work}`,kind:'work',cell:work,label:WORLD_WORK_LABELS[a.work]||'Work',dwell:4+mind.random()*6,context:(a.skill??0)/180+(economy&&economy.food<32&&[0,7,8,9].includes(a.work)?.65:0)},
-  {key:'market',kind:'market',cell:market.cell,label:'Inspect local market',dwell:3+mind.random()*4,context:(a.wallet??0)>0?.25:-.1},
+  {key:'market',kind:'market',cell:local?.cell??market.cell,label:'Inspect local market',dwell:3+mind.random()*4,context:(a.wallet??0)>0?.25:-.1},
   {key:'rest',kind:'rest',cell:home,label:'Rest near home',dwell:5+mind.random()*7,context:0},
   {key:'research',kind:'research',cell:research.cell,label:'Investigate research station',dwell:4+mind.random()*5,context:a.work===3?.98:(a.courseRounds?.reduce((n,r)=>n+r,0)??0)>0?.45:.22},
  ];
@@ -796,7 +849,7 @@ export function decideCitizenActivity(a:CivilizationSnapshot['citizens'][number]
  // Regional excursions have real destinations and still require the existing collision-safe planner.
  const outside=REGION_SITES.filter(s=>!regionTown(s.cell)&&!blocked.has(regionKey(s.cell))&&Math.hypot(s.cell.x-at.x,s.cell.z-at.z)>=5);
  const matching:Record<number,string>={0:'farm',1:'forest',7:'forest',8:'forest',9:'lake',11:'east'};
- for(const s of outside){const preferred=matching[a.work]===s.id,facility=REGIONAL_FACILITIES.find(f=>f.id===s.id),qualified=!!facility&&(facility.roles as readonly number[]).includes(a.work);choices.push({key:`regional:${s.id}`,kind:qualified?'work':'travel',cell:s.cell,label:qualified?facility!.activity+' · '+s.name:`${preferred?'Explore occupational resources at':'Visit'} ${s.name}`,dwell:qualified?6+mind.random()*6:5+mind.random()*7,context:qualified?1.12:preferred?.94:.48});}
+ for(const s of outside){const regional= WORLD_ZONES.find(z=>`zone-${z.key}`===s.id),preferred=matching[a.work]===s.id||!!regional&&(regional.roles as readonly number[]).includes(a.work),facility=REGIONAL_FACILITIES.find(f=>f.id===s.id),qualified=!!facility&&(facility.roles as readonly number[]).includes(a.work);choices.push({key:`regional:${s.id}`,kind:qualified?'work':'travel',cell:s.cell,label:qualified?facility!.activity+' · '+s.name:`${preferred?'Explore occupational resources at':'Visit'} ${s.name}`,dwell:qualified?6+mind.random()*6:5+mind.random()*7,context:qualified?1.12:preferred?.94:.48});}
  // Nearby qualified work is also possible; no minimum travel distance for a returning worker.
  for(const facility of REGIONAL_FACILITIES){const site=REGION_SITES.find(s=>s.id===facility.id)!;if((facility.roles as readonly number[]).includes(a.work)&&Math.hypot(site.cell.x-at.x,site.cell.z-at.z)<5)choices.push({key:`regional:${site.id}`,kind:'work',cell:site.cell,label:facility.activity+' · '+site.name,dwell:6+mind.random()*6,context:.65});}
  choices.push(...exploreCells(mind,at,blocked,16));
@@ -852,7 +905,7 @@ export function designWorldBuilding(cell:GridCell,faction:number,era:number,kind
 }
 
 /** S23 local quest progression. An observation journal, never an execution or economic authority. */
-export const WORLD_QUEST_POLICY = Object.freeze({schema:'SMWORLD_QUESTS_V1',active_limit:5,history_limit:64,actor_limit:49,renew_seconds:5,scope:'session_local_simulation',economic_mutation:false,execution_authority:false,physical_action_authority:false} as const);
+export const WORLD_QUEST_POLICY = Object.freeze({schema:'SMWORLD_QUESTS_V1',active_limit:5,history_limit:64,actor_limit:null,renew_seconds:5,scope:'session_local_simulation',economic_mutation:false,execution_authority:false,physical_action_authority:false} as const);
 export type WorldQuestPolicy=typeof WORLD_QUEST_POLICY;
 export type QuestLane='expedition'|'survey'|'occupation'|'research'|'community';
 export type QuestWeather='clear'|'cloudy'|'rain'|'storm';
@@ -887,8 +940,8 @@ export class WorldQuestJournal {
   const xp=target*10;return {id:`${lane}-${chapter}`,lane,chapter,title,description,sites,progress:0,target,done:false,xp,started:c.second,finished:null,contributors:0,nextSite:lane==='expedition'?sites[0]??null:null,seen:new Set(),actors:new Set(),lastSite:sites[0]??null};
  }
  observe(c:QuestContext):boolean{
-  if(!questInteger(c.tick)||!questInteger(c.second)||c.second<this.latestSecond||this.context!==undefined&&c.tick<this.context.tick||!['clear','cloudy','rain','storm'].includes(c.weather)||!['none','food','water','power'].includes(c.pressure)||!Array.isArray(c.roster)||c.roster.length>48)return false;
-  const next=new Map<number,{generation:number;work:number}>();for(const a of c.roster){if(!questInteger(a.id,47)||!questInteger(a.generation??0)||!questInteger(a.work,11)||next.has(a.id))return false;const old=this.roster.get(a.id);if(old&&(a.generation??0)<old.generation)return false;next.set(a.id,{generation:a.generation??0,work:a.work});}
+  if(!questInteger(c.tick)||!questInteger(c.second)||c.second<this.latestSecond||this.context!==undefined&&c.tick<this.context.tick||!['clear','cloudy','rain','storm'].includes(c.weather)||!['none','food','water','power'].includes(c.pressure)||!Array.isArray(c.roster))return false;
+  const next=new Map<number,{generation:number;work:number}>();for(const a of c.roster){if(!isCitizenId(a.id)||!questInteger(a.generation??0)||!questInteger(a.work,11)||next.has(a.id))return false;const old=this.roster.get(a.id);if(old&&(a.generation??0)<old.generation)return false;next.set(a.id,{generation:a.generation??0,work:a.work});}
   for(const [id,prior] of this.roster)if(next.get(id)?.generation!==prior.generation){this.contribution.delete(id);for(const k of this.lastEvidence.keys())if(k.startsWith(`${id}:`))this.lastEvidence.delete(k);}
   this.roster=next;this.latestSecond=c.second;this.context={...c,roster:[]};
   if(this.lastWeather!==c.weather){this.lastWeather=c.weather;this.log('weather',`Observed synthetic weather: ${c.weather}`,c.tick,c.second);}
@@ -898,12 +951,12 @@ export class WorldQuestJournal {
   return true;
  }
  record(e:QuestEvidence):boolean {
-  const c=this.context;if(!c||!questInteger(e.tick)||!questInteger(e.second)||e.second<c.second||e.second>c.second+2||e.tick<c.tick||!questInteger(e.generation)||!questInteger(e.actor,48)||!['arrival','visit','work','research','meeting'].includes(e.kind))return false;
+  const c=this.context;if(!c||!questInteger(e.tick)||!questInteger(e.second)||e.second<c.second||e.second>c.second+2||e.tick<c.tick||!questInteger(e.generation)||!(e.actor===48||isCitizenId(e.actor))||!['arrival','visit','work','research','meeting'].includes(e.kind))return false;
   const primary=e.actor===48;const actor=this.roster.get(e.actor);if(primary?(e.kind!=='arrival'||e.generation!==0):(!actor||actor.generation!==e.generation||e.kind==='arrival'))return false;
   const site=questSite(e.site);if(e.kind!=='meeting'&&!site)return false;
   if(e.kind==='research'&&(e.site!=='research'||!['food','water','power'].includes(e.metric??'')))return false;
   if(e.kind==='work'&&!REGIONAL_FACILITIES.some(f=>f.id===e.site&&(f.roles as readonly number[]).includes(actor!.work)))return false;
-  if(e.kind==='meeting'&&(!questInteger(e.peer??-1,47)||e.peer===e.actor||this.roster.get(e.peer!)?.generation!==e.peerGeneration||!this.roster.has(e.peer!)))return false;
+  if(e.kind==='meeting'&&(!isCitizenId(e.peer)||e.peer===e.actor||this.roster.get(e.peer!)?.generation!==e.peerGeneration||!this.roster.has(e.peer!)))return false;
   const lane:QuestLane=e.kind==='arrival'?'expedition':e.kind==='work'?'occupation':e.kind==='research'?'research':e.kind==='meeting'?'community':'survey';
   const pair=e.kind==='meeting'?[questActorKey(e.actor,e.generation),questActorKey(e.peer!,e.peerGeneration!)].sort().join('|'):'';
   const key=`${e.actor}:${e.generation}:${e.kind}:${e.site??pair}`;const old=this.lastEvidence.get(key);if(old!==undefined&&e.second-old<5)return false;
@@ -935,8 +988,8 @@ export class WorldCivicCouncil{
  checkpoint():CivicCheckpoint{return {second:Math.max(0,this.last),terms:[...this.service].map(([key,count])=>{const [id,generation]=key.split(':').map(Number);return {id,generation,count};}),offices:[...this.offices.values()].map(o=>({...o})),history:this.history.slice(-12).map(h=>({...h}))};}
  restore(c:CivicCheckpoint):boolean{if(!validCivicCheckpoint(c))return false;this.last=c.second;this.service=new Map(c.terms.map(t=>[questActorKey(t.id,t.generation),t.count]));this.generations=new Map(c.terms.map(t=>[t.id,t.generation]));this.offices=new Map(c.offices.map(o=>[o.faction,{...o}]));this.history=c.history.map(h=>({...h}));return true;}
  observe(second:number,roster:readonly CivicCitizen[],pressure:QuestContext['pressure']):boolean{
-  if(!questInteger(second,1e9-60)||second<this.last||!Array.isArray(roster)||roster.length>48||!['none','food','water','power'].includes(pressure))return false;
-  const ids=new Set<number>();for(const a of roster){if(!questInteger(a.id,47)||ids.has(a.id)||!questInteger(a.generation??0)||!questInteger(a.faction,2)||!questInteger(a.work,11)||!Number.isFinite(a.skill??0)||(a.generation??0)<(this.generations.get(a.id)??0))return false;ids.add(a.id);}
+  if(!questInteger(second,1e9-60)||second<this.last||!Array.isArray(roster)||!['none','food','water','power'].includes(pressure))return false;
+  const ids=new Set<number>();for(const a of roster){if(!isCitizenId(a.id)||ids.has(a.id)||!questInteger(a.generation??0)||!questInteger(a.faction,2)||!questInteger(a.work,11)||!Number.isFinite(a.skill??0)||(a.generation??0)<(this.generations.get(a.id)??0))return false;ids.add(a.id);}
   for(const a of roster){const generation=a.generation??0,prior=this.generations.get(a.id);if(prior!==undefined&&generation>prior)this.service.delete(questActorKey(a.id,prior));this.generations.set(a.id,generation);}
   this.last=second;const priority:CivicPriority=pressure==='none'?'community':pressure;
   for(let f=0;f<3;f++){const people=roster.filter(a=>a.faction===f).sort((a,b)=>a.id-b.id),old=this.offices.get(f);
@@ -990,47 +1043,77 @@ export function avatarPortraitFrame(height:number,width:number,depth:number,bott
 /** World road experiment. Dedicated synthetic driver identities are not existing
  * pedestrian citizens, and have no CORE/physical execution authority. One cell
  * per vehicle plus its reserved destination; pedestrian observations stop motion. */
-export type WorldTrafficDriver={id:number;route:GridCell[];index:number;progress:number;moving:boolean;wait:number;reason:string};
+export type WorldTrafficDriver={id:number;route:GridCell[];index:number;progress:number;moving:boolean;wait:number;reason:string;retry:number};
 export type WorldTrafficSignal={cell:GridCell;green:number;clock:number};
 const roadSteps=[{x:0,z:-1},{x:1,z:0},{x:0,z:1},{x:-1,z:0}];
+const roadSafe=(c:GridCell,blocked:ReadonlySet<number>)=>regionValid(c)&&regionRoad(c)&&!regionalOcean(c)&&!regionLake(c)&&!blocked.has(regionKey(c))&&(!regionRiver(c)||regionBridge(c));
+const roadEdge=(a:GridCell,b:GridCell,blocked:ReadonlySet<number>)=>roadSafe(b,blocked)&&Math.abs(regionHeight(a.x,a.z)-regionHeight(b.x,b.z))<=.9;
 export function worldTrafficRoutes(blocked:ReadonlySet<number>):GridCell[][]{
- const out:GridCell[][]=[]; // Existing town street rings; adjacent rings meet at a controlled junction.
- for(const [x0,x1,z0,z1] of [[1,6,1,4],[6,10,4,7],[12,17,7,10],[17,22,10,13]]){
+ const out:GridCell[][]=[];
+ const rectangle=(x0:number,x1:number,z0:number,z1:number)=>{
   const ring:GridCell[]=[];for(let x=x0;x<x1;x++)ring.push({x,z:z0});for(let z=z0;z<z1;z++)ring.push({x:x1,z});for(let x=x1;x>x0;x--)ring.push({x,z:z1});for(let z=z1;z>z0;z--)ring.push({x:x0,z});
-  if(ring.every(c=>regionRoad(c)&&!blocked.has(regionKey(c))&&(!regionRiver(c)||regionBridge(c))))out.push(ring);
- }
+  if(ring.every((c,i)=>roadEdge(ring[(i+ring.length-1)%ring.length],c,blocked)))out.push(ring);
+ };
+ for(const [x0,x1,z0,z1] of [[1,6,1,4],[6,10,4,7],[12,17,7,10],[17,22,10,13]])rectangle(x0,x1,z0,z1);
+ const xs=[-162,-78,6,90,174],zs=[-150,-70,10,90,170];
+ // A real closed road loop or no route. Ocean and missing bridges are never fictional connectors.
+ for(const [i,j] of [[0,0],[3,3],[3,0],[0,3],[1,0],[0,1],[2,0],[3,1],[0,2],[3,2],[1,1],[2,1],[1,2],[2,2],[1,3],[2,3]])rectangle(xs[i],xs[i+1],zs[j],zs[j+1]);
+ // The south coast is an actual dry corridor; use a reversible service
+ // instead of inventing a bridge across the maritime exclusion band.
+ const coast=Array.from({length:253},(_,i)=>({x:-78+i,z:170}));
+ if(coast.every((c,i)=>i===0?roadSafe(c,blocked):roadEdge(coast[i-1],c,blocked)))out.push([...coast,...coast.slice(1,-1).reverse()]);
  return out;
 }
 export class WorldTraffic {
  readonly drivers:WorldTrafficDriver[]=[];readonly signals=new Map<number,WorldTrafficSignal>();
- private intersections=new Set<number>();private occupied=new Set<number>();
- private passed=0;private stopped=0;private steps=0;private seconds=0;
- constructor(blocked:ReadonlySet<number>,limit=8){
-  const routes=worldTrafficRoutes(blocked),used=new Set<number>();
-  for(const route of routes){for(const c of route){const n=roadSteps.filter(d=>{const p={x:c.x+d.x,z:c.z+d.z};return regionValid(p)&&regionRoad(p)&&!blocked.has(regionKey(p));}).length;if(n>=3){const key=regionKey(c);this.intersections.add(key);if(!this.signals.has(key))this.signals.set(key,{cell:c,green:0,clock:2});}}
-   for(const index of [2,Math.floor(route.length/2)+2]){if(this.drivers.length>=Math.min(8,Math.max(0,limit)))break;const k=regionKey(route[index%route.length]);if(used.has(k))continue;used.add(k);this.drivers.push({id:this.drivers.length+1,route,index:index%route.length,progress:0,moving:false,wait:0,reason:'ready'});}
-  }
+ private occupied=new Set<number>();private passed=0;private stopped=0;private steps=0;private seconds=0;private reroutes=0;private observedZones=new Set<number>();private blocked:ReadonlySet<number>;
+ constructor(blocked:ReadonlySet<number>,limit=20){
+  this.blocked=blocked;const routes=worldTrafficRoutes(blocked),used=new Set<number>();
+  for(const route of routes){this.observeSignals(route);
+   const index=2;if(this.drivers.length>=Math.min(32,Math.max(0,limit)))break;
+   const k=regionKey(route[index]);if(used.has(k))continue;used.add(k);
+   this.drivers.push({id:this.drivers.length+1,route:route.slice(),index,progress:0,moving:false,wait:0,reason:'ready',retry:0});}
  }
+ updateObstacles(blocked:ReadonlySet<number>){this.blocked=blocked;}
+ private observeSignals(route:GridCell[]){for(const c of route){const n=roadSteps.filter(d=>roadEdge(c,{x:c.x+d.x,z:c.z+d.z},this.blocked)).length,key=regionKey(c);if(n>=3&&!this.signals.has(key))this.signals.set(key,{cell:c,green:0,clock:2});}}
  private approach(a:GridCell,b:GridCell){return roadSteps.findIndex(d=>d.x===a.x-b.x&&d.z===a.z-b.z);}
  position(d:WorldTrafficDriver){const a=regionPosition(d.route[d.index]),b=regionPosition(d.route[(d.index+1)%d.route.length]);return {x:a[0]+(b[0]-a[0])*d.progress,y:a[1]+(b[1]-a[1])*d.progress,z:a[2]+(b[2]-a[2])*d.progress,yaw:Math.atan2(b[0]-a[0],b[2]-a[2])};}
+ private pedestrian(a:{x:number;z:number},b:GridCell,pedestrians:readonly ActorGroundPoint[]){const t=regionPosition(b),vx=t[0]-a.x,vz=t[2]-a.z,len=vx*vx+vz*vz;return pedestrians.some(q=>{const u=len?Math.max(0,Math.min(1,((q.x-a.x)*vx+(q.z-a.z)*vz)/len)):0;return Math.hypot(q.x-a.x-u*vx,q.z-a.z-u*vz)<.53;});}
+ private detour(d:WorldTrafficDriver,pedestrians:readonly ActorGroundPoint[]){
+  if(d.progress!==0||d.route.length>1600)return false;
+  const start=d.route[d.index],a=regionKey(start),route=d.route.slice(d.index).concat(d.route.slice(0,d.index)),goal=route[Math.min(12,route.length-2)],b=regionKey(goal);
+  const parents=new Map<number,number>([[a,-1]]),q=[a];let found=false;
+  for(let i=0;i<q.length&&q.length<4000;i++){const k=q[i];if(k===b){found=true;break;}const c=regionCell(k),p=regionPosition(c);for(const dv of roadSteps){const next={x:c.x+dv.x,z:c.z+dv.z},v=regionKey(next);if(!roadEdge(c,next,this.blocked)||parents.has(v)||this.occupied.has(v)||this.pedestrian({x:p[0],z:p[2]},next,pedestrians))continue;parents.set(v,k);q.push(v);}}
+  if(!found)return false;const path:GridCell[]=[];for(let k=b;k!==a;k=parents.get(k)!)path.push(regionCell(k));path.reverse();
+  const newRoute=[start,...path,...route.slice(Math.min(12,route.length-2)+1)];
+  if(newRoute.length>1600||newRoute.length<4)return false;
+  // Reject any route which returns to the same immediate blockage.
+  if(regionKey(newRoute[1])===regionKey(route[1]))return false;
+  d.route=newRoute;d.index=0;this.observeSignals(d.route);this.reroutes++;return true;
+ }
  step(delta:number,pedestrians:readonly ActorGroundPoint[],policy=1){
   if(!Number.isFinite(delta)||delta<=0)return;const dt=Math.min(.1,delta);this.seconds+=dt;this.steps++;
-  const queues=new Map<number,number[]>();this.occupied.clear();
-  for(const d of this.drivers){const a=d.route[d.index],b=d.route[(d.index+1)%d.route.length],key=regionKey(b);this.occupied.add(regionKey(a));if(d.progress>0)this.occupied.add(key);else if(this.intersections.has(key)){const q=queues.get(key)??[0,0,0,0];q[this.approach(a,b)]+=1+Math.min(20,d.wait);queues.set(key,q);}}
-  for(const [key,signal] of this.signals){signal.clock+=dt;if(signal.clock>=2.5){const q=queues.get(key)??[0,0,0,0];signal.green=chooseTrafficApproach(q,signal.green,policy);signal.clock=0;}}
-  for(const d of this.drivers){const a=d.route[d.index],next=(d.index+1)%d.route.length,b=d.route[next],key=regionKey(b),signal=this.signals.get(key),p=this.position(d),target=regionPosition(b);
-   // Observe swept remaining segment, not merely the center of the next cell. No extrapolation of hidden pedestrians.
-   const vx=target[0]-p.x,vz=target[2]-p.z,len=vx*vx+vz*vz;
-   const blockedByPedestrian=pedestrians.some(q=>{const u=len?Math.max(0,Math.min(1,((q.x-p.x)*vx+(q.z-p.z)*vz)/len)):0;return Math.hypot(q.x-p.x-u*vx,q.z-p.z-u*vz)<.53;});
-   const reason=blockedByPedestrian?'pedestrian':d.progress===0&&this.occupied.has(key)?'vehicle':d.progress===0&&signal&&signal.green!==this.approach(a,b)?'red signal':'';
-   if(reason){if(d.reason!==reason&&reason==='pedestrian')this.stopped++;d.reason=reason;d.moving=false;d.wait=Math.min(600,d.wait+dt);continue;}
-   d.reason='driving';d.moving=true;d.wait=0;this.occupied.add(key);d.progress+=dt*.72;
-   if(d.progress>=1){d.progress=0;d.index=next;this.occupied.delete(regionKey(a));this.passed++;}
+  this.occupied.clear();const queues=new Map<number,number[]>();
+  for(const d of this.drivers){const a=d.route[d.index],b=d.route[(d.index+1)%d.route.length];this.occupied.add(regionKey(a));if(d.progress>0)this.occupied.add(regionKey(b));d.retry=Math.max(0,d.retry-dt);}
+  for(const d of this.drivers){const a=d.route[d.index],b=d.route[(d.index+1)%d.route.length],key=regionKey(b),approach=this.approach(a,b);if(!d.progress&&approach>=0&&this.signals.has(key)&&!this.occupied.has(key)&&roadEdge(a,b,this.blocked)&&!this.pedestrian(this.position(d),b,pedestrians)){const q=queues.get(key)??[0,0,0,0];q[approach]+=1+Math.min(20,d.wait);queues.set(key,q);}}
+  for(const [key,signal] of this.signals){signal.clock+=dt;if(signal.clock>=2.5){signal.green=chooseTrafficApproach(queues.get(key)??[0,0,0,0],signal.green,policy);signal.clock=0;}}
+  for(const d of [...this.drivers].sort((a,b)=>b.wait-a.wait||a.id-b.id)){
+   const a=d.route[d.index],next=(d.index+1)%d.route.length,b=d.route[next],key=regionKey(b),signal=this.signals.get(key);
+   const reason=!roadEdge(a,b,this.blocked)?'road closure':this.pedestrian(this.position(d),b,pedestrians)?'pedestrian':d.progress===0&&this.occupied.has(key)?'vehicle':d.progress===0&&signal&&signal.green!==this.approach(a,b)?'red signal':'';
+   if(reason){if(d.reason!==reason&&reason==='pedestrian')this.stopped++;d.reason=reason;d.moving=false;d.wait=Math.min(600,d.wait+dt);if(reason!=='red signal'&&d.wait>=5&&d.retry===0){d.retry=8;this.detour(d,pedestrians);}continue;}
+   d.reason='driving';d.moving=true;d.wait=0;this.occupied.add(key);d.progress+=dt*1.35;
+   if(d.progress>=1){d.progress=0;d.index=next;this.occupied.delete(regionKey(a));this.passed++;this.observedZones.add(worldZoneId(b.x,b.z));}
   }
  }
- snapshot(){return {drivers:this.drivers.length,moving:this.drivers.filter(d=>d.moving).length,waiting:this.drivers.filter(d=>!d.moving).length,pedestrianStops:this.stopped,cellTransitions:this.passed,signals:this.signals.size,seconds:Math.floor(this.seconds),steps:this.steps,scope:'local simulation only' as const};}
+ snapshot(){return {drivers:this.drivers.length,moving:this.drivers.filter(d=>d.moving).length,waiting:this.drivers.filter(d=>!d.moving).length,pedestrianStops:this.stopped,cellTransitions:this.passed,signals:this.signals.size,seconds:Math.floor(this.seconds),steps:this.steps,longWait:this.drivers.filter(d=>d.wait>=5).length,reroutes:this.reroutes,observedZones:[...this.observedZones].sort((a,b)=>a-b),routeZones:[...new Set(this.drivers.flatMap(d=>d.route.map(c=>worldZoneId(c.x,c.z))))].sort((a,b)=>a-b),scope:'local simulation only' as const};}
 }
-
+export const worldMaintenancePatrolTargets=()=>[10,11,12,13,14,16,3,2,1,15,17,4,5,6,18,20,9,8,7,19,21,22,23,24,25];
+export function planWorldMaintenanceLeg(from:GridCell,zone:number,blocked:ReadonlySet<number>){
+ const target=WORLD_ZONES[zone-1];if(!target)return null;
+ const safe=allocateWorldSpawns([{...target.cell}],blocked,[])[0];
+ if(!safe||worldZoneId(safe.x,safe.z)!==zone||regionalOcean(safe))return null;
+ const route=planRegionRoute(from,safe,blocked);return route===null?null:{goal:safe,route};
+}
 
 /** Pathfinder training model. World units, not certified aerodynamics or real flight control. */
 export type PathfinderFlightSnapshot={x:number;y:number;z:number;yaw:number;pitch:number;roll:number;speed:number;airspeed:number;lift:number;drag:number;thrust:number;gravity:number;wind:number;mission:string;destination:string;phase:string;completed:number;distance:number;seconds:number;clearance:number;reroutes:number;policy:number;trials:number[];meanCost:number[];goalX:number;goalZ:number};

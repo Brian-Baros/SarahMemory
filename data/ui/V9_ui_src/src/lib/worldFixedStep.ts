@@ -1,3 +1,4 @@
+import {isCitizenId,societyIdentityName} from './worldSociety';
 /** Local presentation clock. No authority or wall-clock catch-up. */
 export class WorldFixedStep {
   private remainder = 0;
@@ -39,6 +40,86 @@ export function resolveWorldPause(userPaused: boolean, avatarAction: string | un
 /** Bounded read-only observation from the mounted local simulation, not CORE authority.
  * No storage, network, private citizen records, or chat prompt injection.
  */
+// Local directory. Only one question-scoped record (or a bounded ambiguity
+// notice) crosses the chat wire; the full living roster stays in the viewport.
+export type WorldPatrolReport={zone:number;target:number;visited:number[];failed:number;rounds:number;phase:'waiting'|'walking'|'transfer'};
+export type WorldFieldReport={kind:'interview'|'investigation';status:'traveling'|'completed'|'failed'|'cancelled';zone:number;tick:number;id?:number;generation?:number;health?:number;hunger?:number;motivation?:number;profession?:string;purpose?:string;foodBefore?:number;shortagesBefore?:number;food?:number;shortages?:number};
+export type WorldTrafficTrial={status:'running'|'completed'|'cancelled';policy:number;startSecond:number;startTransitions:number;startWaiting:number;baselineRate:number;endSecond?:number;endTransitions?:number;endWaiting?:number};
+export type WorldEnvironmentEvidence={zone:number;scope:'selected'|'avatar';food:number;goods:number;residents:number;shortages:number;crimes:number;cases:number;service:number;tax:number;traffic:{drivers:number;moving:number;waiting:number;longWait:number;cellTransitions:number;pedestrianStops:number;reroutes:number;observedZones:number[];routeZones:number[]};patrol:WorldPatrolReport;field?:WorldFieldReport;trial?:WorldTrafficTrial};
+const environmentQuestions=['describe the selected environment','what problems are in the world','what is the traffic situation','where is the dinosaur','what did the field inquiry find','what did the traffic trial find','what did the sobje scan find'] as const;
+export function parseWorldEnvironmentRequest(text:string){return typeof text==='string'&&text.length<=120&&environmentQuestions.includes(text.trim().toLowerCase().replace(/[?!.]+$/,'') as typeof environmentQuestions[number]);}
+/** Strip every non-contract value; the backend independently verifies the bounded DTO. */
+function cleanEnvironment(e:WorldEnvironmentEvidence|undefined):WorldEnvironmentEvidence|undefined{
+ if(!e||!['selected','avatar'].includes(e.scope)||![e.zone,e.food,e.goods,e.residents,e.shortages,e.crimes,e.cases,e.service,e.tax].every(n=>boundedInt(n))||e.zone<1||e.zone>25||e.service>100||e.tax>100)return;
+ const t=e.traffic,p=e.patrol,f=e.field,r=e.trial,zoneList=(v:number[])=>Array.isArray(v)&&v.length<=25&&new Set(v).size===v.length&&v.every(n=>boundedInt(n,25)&&n>0);
+ if(!t||!p||![t.drivers,t.moving,t.waiting,t.longWait,t.cellTransitions,t.pedestrianStops,t.reroutes,p.failed,p.rounds,p.zone,p.target].every(n=>boundedInt(n))||t.drivers>32||t.moving+t.waiting!==t.drivers||t.longWait>t.waiting||!zoneList(t.observedZones)||!zoneList(t.routeZones)||!zoneList(p.visited)||p.zone<1||p.zone>25||p.target>25||!['waiting','walking','transfer'].includes(p.phase))return;
+ const field=f&&['interview','investigation'].includes(f.kind)&&['traveling','completed','failed','cancelled'].includes(f.status)&&boundedInt(f.zone,25)&&f.zone>0&&boundedInt(f.tick)&&[f.id,f.generation,f.health,f.hunger,f.motivation,f.foodBefore,f.shortagesBefore,f.food,f.shortages].every(n=>n===undefined||boundedInt(n))?{kind:f.kind,status:f.status,zone:f.zone,tick:f.tick,id:f.id,generation:f.generation,health:f.health,hunger:f.hunger,motivation:f.motivation,profession:profileText(f.profession)?f.profession:undefined,purpose:profileText(f.purpose)?f.purpose:undefined,foodBefore:f.foodBefore,shortagesBefore:f.shortagesBefore,food:f.food,shortages:f.shortages}:undefined;
+ const trial=r&&['running','completed','cancelled'].includes(r.status)&&boundedInt(r.policy,2)&&[r.startSecond,r.startTransitions,r.startWaiting,r.endSecond,r.endTransitions,r.endWaiting].every(n=>n===undefined||boundedInt(n))&&Number.isFinite(r.baselineRate)&&r.baselineRate>=0?{status:r.status,policy:r.policy,startSecond:r.startSecond,startTransitions:r.startTransitions,startWaiting:r.startWaiting,baselineRate:r.baselineRate,endSecond:r.endSecond,endTransitions:r.endTransitions,endWaiting:r.endWaiting}:undefined;
+ return {zone:e.zone,scope:e.scope,food:e.food,goods:e.goods,residents:e.residents,shortages:e.shortages,crimes:e.crimes,cases:e.cases,service:e.service,tax:e.tax,traffic:{drivers:t.drivers,moving:t.moving,waiting:t.waiting,longWait:t.longWait,cellTransitions:t.cellTransitions,pedestrianStops:t.pedestrianStops,reroutes:t.reroutes,observedZones:t.observedZones.slice(),routeZones:t.routeZones.slice()},patrol:{zone:p.zone,target:p.target,visited:p.visited.slice(),failed:p.failed,rounds:p.rounds,phase:p.phase},field,trial};
+}
+export type WorldCitizenRef=Readonly<{id:number;generation:number;name:string}>;
+export type WorldCitizenProfile=Readonly<WorldCitizenRef & {
+ faction:number;role:number;profession:string;phase:string;residence:number;age:number;skill:number;xp:number;rank:number;wallet:number;
+ health:number;hunger:number;illness:number;injury:number;education:number;motivation:number;experience:number;purpose:string;
+ council:boolean;quests:number;visits:number;contacts:number;
+ scene?:Readonly<{zone:number;kind:'work'|'social'|'market'|'travel'|'rest'|'research';motion:'moving'|'traveling'|'waiting'|'stationary'|'paused';cellX:number;cellZ:number;destinationZone?:number;destinationSite?:string}>;
+}>;
+export type WorldCitizenRequest=Readonly<{intent:'activity'|'profile'|'location'|'rank'|'health'|'occupation';selector:string;explicit:boolean}>;
+export type WorldCitizenLookup=Readonly<{status:'found'|'ambiguous'|'not_found'|'unavailable';profile?:WorldCitizenProfile;matches?:number;candidates?:readonly WorldCitizenRef[]}>;
+const boundedInt=(v:unknown,max=1e9):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
+const citizenRefValid=(v:WorldCitizenRef)=>!!v&&isCitizenId(v.id)&&boundedInt(v.generation)&&v.name===societyIdentityName(v.id,v.generation);
+const profileText=(v:unknown,max=48):v is string=>typeof v==='string'&&v.length>=1&&v.length<=max&&/^[A-Za-z][A-Za-z0-9 /-]*$/.test(v);
+export function validWorldCitizenProfile(p:WorldCitizenProfile):boolean{
+ if(!citizenRefValid(p)||!boundedInt(p.faction,2)||!boundedInt(p.role,11)||!profileText(p.profession)||!profileText(p.purpose)||!['Childhood','Education','Retired','Recovering','Seeking work','Working'].includes(p.phase)||!boundedInt(p.residence,25)||p.residence<1||!boundedInt(p.age)||![p.skill,p.health,p.hunger,p.illness,p.injury,p.education,p.motivation].every(v=>boundedInt(v,100))||![p.xp,p.experience,p.quests,p.visits,p.contacts].every(v=>boundedInt(v))||!boundedInt(p.wallet,10000)||p.rank!==1+Math.min(99,Math.floor(Math.sqrt(p.xp/10)))||typeof p.council!=='boolean')return false;
+ const s=p.scene;
+ return s===undefined||(!!s&&boundedInt(s.zone,25)&&s.zone>0&&['work','social','market','travel','rest','research'].includes(s.kind)&&['moving','traveling','waiting','stationary','paused'].includes(s.motion)&&Number.isInteger(s.cellX)&&Math.abs(s.cellX)<=10000&&Number.isInteger(s.cellZ)&&Math.abs(s.cellZ)<=10000&&(s.destinationZone===undefined||boundedInt(s.destinationZone,25)&&s.destinationZone>0)&&(s.destinationSite===undefined||typeof s.destinationSite==="string"&&/^[a-z0-9_-]{1,40}$/.test(s.destinationSite)));
+}
+const citizenSelector=(s:string)=>s.trim().replace(/[“”"]/g,'').replace(/\s*·\s*/g,' ').replace(/\s+/g,' ').toLowerCase();
+// Whole-question selectors only. Explicit civilian/citizen requests may use
+// the local World lane even from the normal chat surface. Bare names require
+// an explicitly selected World Avatar target.
+export function parseWorldCitizenRequest(text:string):WorldCitizenRequest|undefined{
+ if(typeof text!=='string'||text.length>220||/[\r\n;\x00]/.test(text))return;
+ const q=text.trim().replace(/[?!\.]+$/,'').replace(/’/g,"'").replace(/^(?:sarah|agentx)[, ]+ /i,'').replace(/^(?:sarah|agentx)[:, ]+/i,'').trim();
+ const patterns:[WorldCitizenRequest['intent'],RegExp][]=[
+  ['activity',/^(?:what is|what's) (.+?) (?:doing(?: right now| currently)?|currently doing)$/i],
+  ['location',/^where is (.+?)(?: right now| currently)?$/i],
+  ['rank',/^(?:what is|what's) (.+?)(?:'s|s') (?:rank|level|xp)$/i],
+  ['health',/^(?:how is|how's) (.+?)(?: doing| feeling)?$/i],
+  ['health',/^(?:what is|what's) (.+?)(?:'s|s') (?:health|condition)$/i],
+  ['occupation',/^(?:what is|what's) (.+?)(?:'s|s') (?:job|occupation|profession|career)$/i],
+  ['profile',/^(?:tell me about|who is|show(?: me)?|inspect|profile of) (.+)$/i],
+  ['profile',/^(?:what are|what is|what's) (.+?)(?:'s|s') (?:stats|profile)$/i]
+ ];
+ for(const [intent,pattern] of patterns){const m=q.match(pattern);if(!m)continue;
+  let value=m[1].trim();const explicit=/^(?:the )?(?:selected |this )?(?:world )?(?:civilian|citizen)\b/i.test(value)||/^(?:the )?selected (?:civilian|citizen)$/i.test(value);
+  if(/^(?:the )?(?:selected|this) (?:civilian|citizen)$/i.test(value))return {intent,selector:'selected',explicit:true};
+  value=value.replace(/^(?:the )?(?:world )?(?:civilian|citizen)\s+/i,'');
+  const selector=citizenSelector(value);
+  if(/^(?:c?\d{1,10}(?:[ /]g\d{1,10})?|[a-z]{2,16} [a-z]{2,16}(?: \d{1,10}\/g\d{1,10})?)$/.test(selector))return {intent,selector,explicit};
+ }
+ return;
+}
+export function matchesWorldCitizenSelector(ref:WorldCitizenRef,selector:string):boolean{
+ const s=citizenSelector(selector),name=citizenSelector(ref.name);
+ if(s===name||s===name.split(/ \d+\/g\d+$/)[0])return true;
+ const id=s.match(/^c?(\d{1,10})(?:[ /]g(\d{1,10}))?$/);
+ return !!id&&Number(id[1])===ref.id+1&&(id[2]===undefined||Number(id[2])===ref.generation);
+}
+function cleanCitizenProfile(p:WorldCitizenProfile):WorldCitizenProfile{
+ const {id,generation,name,faction,role,profession,phase,residence,age,skill,xp,rank,wallet,health,hunger,illness,injury,education,motivation,experience,purpose,council,quests,visits,contacts,scene}=p;
+ return Object.freeze({id,generation,name,faction,role,profession,phase,residence,age,skill,xp,rank,wallet,health,hunger,illness,injury,education,motivation,experience,purpose,council,quests,visits,contacts,scene:scene?Object.freeze({zone:scene.zone,kind:scene.kind,motion:scene.motion,cellX:scene.cellX,cellZ:scene.cellZ,destinationZone:scene.destinationZone,destinationSite:scene.destinationSite}):undefined});
+}
+export const WORLD_EYE_HEIGHT_RATIO=.92;
+// View-space walking stays on the existing bounded grid. No independent avatar
+// movement or headset/device permission is introduced by camera orientation.
+export function worldViewDirection(yaw:number,key:string):{x:number;z:number}|undefined{
+ if(!Number.isFinite(yaw))return;
+ const direction:Record<string,number>={w:0,arrowup:0,d:-Math.PI/2,arrowright:-Math.PI/2,s:Math.PI,arrowdown:Math.PI,a:Math.PI/2,arrowleft:Math.PI/2};
+ const angle=direction[key];if(angle===undefined)return;
+ return {x:Math.round(Math.sin(yaw+angle)),z:Math.round(Math.cos(yaw+angle))};
+}
+
 export type WorldObservation = Readonly<{
   tick: number; activeSeconds: number; citizens: number; observed: number;
   moving: number; traveling: number; waiting: number; meetings: number;
@@ -46,45 +127,82 @@ export type WorldObservation = Readonly<{
   avatarPosition?: Readonly<{x:number;y:number;z:number}>;
   avatarActivity?: "paused"|"walking"|"flying"|"mounted"|"observing";
   destinationSite?: string;
-  remoteCitizens?:number; regionalVisits?:number; occupationalTasks?:number; researchJobs?:number; questsCompleted?:number; electedOffices?:number; weather?:"clear"|"cloudy"|"rain"|"storm";
+  environmentEvidence?:WorldEnvironmentEvidence;
+  visionReceipt?:string;
+  avatarZone?:number; cameraMode?:"orbit"|"first_person"; nearbySite?:string; citizenLookup?:WorldCitizenLookup;
+  ecosystem?:Readonly<{zones:number;food:number;wood:number;ore:number;births:number;construction:number;pressure:number;experiments:number}>;
+  civilization?:Readonly<{deaths:number;crimes:number;residentialZones:number;regionalHomes:number;businesses:number;transportRoutes:number;shortages:number}>;
+  remoteCitizens?:number; regionalVisits?:number; occupationalTasks?:number; researchJobs?:number; questsCompleted?:number; electedOffices?:number; weather?:"clear"|"cloudy"|"rain"|"storm"|"snow";
 }>;
 export class WorldObservationChannel {
   private owner: symbol | undefined;
   private latest: WorldObservation | undefined;
   private receivedAt = -Infinity;
+  private scan:{id:string;at:number}|undefined;
+  private roster:readonly WorldCitizenProfile[]|undefined;
+  private selected:Readonly<{id:number;generation:number}>|undefined;
   constructor(private readonly now: () => number = () => performance.now()) {}
   open(): symbol {
     this.owner = Symbol('world observation session');
-    this.latest = undefined; this.receivedAt = -Infinity;
+    this.latest = undefined; this.receivedAt = -Infinity; this.roster=undefined;this.selected=undefined;this.scan=undefined;
     return this.owner;
   }
   close(owner: symbol): void {
     if (owner !== this.owner) return;
-    this.owner = undefined; this.latest = undefined; this.receivedAt = -Infinity;
+    this.owner = undefined; this.latest = undefined; this.receivedAt = -Infinity; this.roster=undefined;this.selected=undefined;this.scan=undefined;
   }
-  publish(owner: symbol, value: WorldObservation): boolean {
+  publish(owner: symbol, value: WorldObservation, roster?:readonly WorldCitizenProfile[]): boolean {
     if (owner !== this.owner) return false;
     const {tick, activeSeconds, citizens, observed, moving, traveling, waiting, meetings, worldPaused, avatarPaused} = value;
     const numbers = [tick,activeSeconds,citizens,observed,moving,traveling,waiting,meetings];
     const {remoteCitizens,regionalVisits,occupationalTasks,researchJobs,weather,questsCompleted,electedOffices}=value;
     const extras=[remoteCitizens,regionalVisits,occupationalTasks,researchJobs,questsCompleted,electedOffices];
-    if(extras.some(n=>n!==undefined&&(!Number.isSafeInteger(n)||n<0||n>1e9))||electedOffices!==undefined&&electedOffices>3||remoteCitizens!==undefined&&remoteCitizens>observed||occupationalTasks!==undefined&&regionalVisits!==undefined&&occupationalTasks>regionalVisits||weather!==undefined&&!(["clear","cloudy","rain","storm"] as const).includes(weather))return false;
+    if(extras.some(n=>n!==undefined&&(!Number.isSafeInteger(n)||n<0||n>1e9))||electedOffices!==undefined&&electedOffices>3||remoteCitizens!==undefined&&remoteCitizens>observed||occupationalTasks!==undefined&&regionalVisits!==undefined&&occupationalTasks>regionalVisits||weather!==undefined&&!(["clear","cloudy","rain","storm","snow"] as const).includes(weather))return false;
+    const eco=value.ecosystem;
+    if(eco!==undefined&&(!eco||eco.zones!==25||![eco.food,eco.wood,eco.ore,eco.births,eco.construction,eco.experiments,eco.pressure].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1e9)||eco.pressure>7||eco.experiments>128))return false;
+    const life=value.civilization;if(life!==undefined&&(!life||![life.deaths,life.crimes,life.residentialZones,life.regionalHomes,life.businesses,life.transportRoutes,life.shortages].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=1e9)||life.residentialZones>25||life.residentialZones>citizens))return false;
     const now = this.now();
-    if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0) || !Number.isFinite(now) ||
-        moving > observed || traveling > observed || waiting > observed ||
+    if (!numbers.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1e9) || !Number.isFinite(now) ||
+        observed > citizens || moving > observed || traveling > observed || waiting > observed ||
         typeof worldPaused !== 'boolean' || typeof avatarPaused !== 'boolean') return false;
     const {avatarActivity,destinationSite}=value;
     if(avatarActivity!==undefined&&!( ["paused","walking","flying","mounted","observing"] as const).includes(avatarActivity))return false;
-    if(destinationSite!==undefined&&(typeof destinationSite!=="string"||! /^(home|west|east|market|clinic|forest|lake|mountain|farm|research|timberworks|fishery|depot|industry|civic|observatory|cryptology|volcano)$/.test(destinationSite)))return false;
+    if(destinationSite!==undefined&&(typeof destinationSite!=="string"||! /^(home|west|east|market|clinic|forest|lake|mountain|farm|research|timberworks|fishery|depot|industry|civic|observatory|cryptology|volcano|zone-hotzone|zone-desert|zone-winter|zone-wilderness|zone-highlands|zone-agriculture|zone-maritime|zone-space_industry|zone-volcanic_frontier|zone-ancient_civilizations|zone-savanna|zone-arctic_glaciers|zone-frozen_frontier|zone-geothermal_industries|zone-alpine_wilderness|zone-rainforest_preserve|zone-mining_refineries|zone-freshwater_lakes|zone-advanced_research|zone-rural_frontier|zone-coastal_communities|zone-deep_ocean|zone-island_archipelago|zone-aerospace_range|regional-airport|maritime-port)$/.test(destinationSite)))return false;
     const position=value.avatarPosition;
+    if(value.avatarZone!==undefined&&(!boundedInt(value.avatarZone,25)||value.avatarZone<1)||value.cameraMode!==undefined&&!['orbit','first_person'].includes(value.cameraMode)||value.nearbySite!==undefined&&(typeof value.nearbySite!=='string'||! /^[a-z0-9_-]{1,40}$/.test(value.nearbySite)))return false;
+    if(roster!==undefined&&(!Array.isArray(roster)||roster.length!==citizens||!roster.every(validWorldCitizenProfile)||new Set(roster.map(p=>p.id)).size!==roster.length))return false;
     if(position&&![position.x,position.y,position.z].every(n=>Number.isFinite(n)&&Math.abs(n)<=100000))return false;
-    this.latest = Object.freeze({tick,activeSeconds,citizens,observed,moving,traveling,waiting,meetings,worldPaused,avatarPaused,remoteCitizens,regionalVisits,occupationalTasks,researchJobs,weather,questsCompleted,electedOffices,avatarActivity,destinationSite,avatarPosition:position?Object.freeze({x:position.x,y:position.y,z:position.z}):undefined});
+    this.roster=roster?.map(cleanCitizenProfile);
+    this.latest = Object.freeze({environmentEvidence:cleanEnvironment(value.environmentEvidence),tick,activeSeconds,citizens,observed,moving,traveling,waiting,meetings,worldPaused,avatarPaused,remoteCitizens,regionalVisits,occupationalTasks,researchJobs,weather,questsCompleted,electedOffices,ecosystem:eco?Object.freeze({zones:eco.zones,food:eco.food,wood:eco.wood,ore:eco.ore,births:eco.births,construction:eco.construction,pressure:eco.pressure,experiments:eco.experiments}):undefined,civilization:life?Object.freeze({deaths:life.deaths,crimes:life.crimes,residentialZones:life.residentialZones,regionalHomes:life.regionalHomes,businesses:life.businesses,transportRoutes:life.transportRoutes,shortages:life.shortages}):undefined,avatarActivity,destinationSite,avatarZone:value.avatarZone,cameraMode:value.cameraMode,nearbySite:value.nearbySite,avatarPosition:position?Object.freeze({x:position.x,y:position.y,z:position.z}):undefined});
     this.receivedAt = now;
     return true;
   }
-  readForChat(): (WorldObservation & {capturedAtMs:number}) | undefined {
-    const value=this.read();
-    return value ? {...value,capturedAtMs:Date.now()-(this.now()-this.receivedAt)} : undefined;
+  offerVisionReceipt(receipt:string,capture:WorldVisionCapture):void{
+    const current=this.read();if(current&&current.cameraMode==='first_person'&&/^rcpt_[a-f0-9]{32}$/.test(receipt)&&capture.tick<=current.tick+10&&Date.now()-capture.capturedAtMs<=30000&&Date.now()>=capture.capturedAtMs)this.scan={id:receipt,at:this.now()};
+  }
+  clearVisionReceipt(){this.scan=undefined;}
+  select(owner:symbol, identity:Readonly<{id:number;generation:number}>|undefined):void{
+    if(owner!==this.owner)return;
+    this.selected=identity&&isCitizenId(identity.id)&&boundedInt(identity.generation)?{id:identity.id,generation:identity.generation}:undefined;
+  }
+  readCitizen(id:number,generation:number):WorldCitizenProfile|undefined{
+    return this.read()?this.roster?.find(p=>p.id===id&&p.generation===generation):undefined;
+  }
+  selectedCitizen():WorldCitizenProfile|undefined{
+    return this.selected?this.readCitizen(this.selected.id,this.selected.generation):undefined;
+  }
+  readForChat(question=""): (WorldObservation & {capturedAtMs:number}) | undefined {
+    const value=this.read();if(!value)return;
+    const q=parseWorldEnvironmentRequest(question)?undefined:parseWorldCitizenRequest(question);
+    let citizenLookup:WorldCitizenLookup|undefined;
+    if(q){
+      if(!this.roster||q.selector==='selected'&&!this.selected)citizenLookup={status:'unavailable'};
+      else{
+        const matched=this.roster.filter(p=>q.selector==='selected'?p.id===this.selected?.id&&p.generation===this.selected.generation:matchesWorldCitizenSelector(p,q.selector));
+        citizenLookup=matched.length===1?{status:'found',profile:matched[0]}:matched.length?{status:'ambiguous',matches:matched.length,candidates:matched.slice(0,4).map(({id,generation,name})=>({id,generation,name}))}:{status:'not_found'};
+      }
+    }
+    return {...value,environmentEvidence:parseWorldEnvironmentRequest(question)?value.environmentEvidence:undefined,visionReceipt:parseWorldEnvironmentRequest(question)&&question.trim().toLowerCase().replace(/[?!.]+$/,"")==="what did the sobje scan find"&&this.scan&&this.now()-this.scan.at<=30000?this.scan.id:undefined,citizenLookup,capturedAtMs:Date.now()-(this.now()-this.receivedAt)};
   }
   read(): WorldObservation | undefined {
     const age = this.now() - this.receivedAt;
@@ -92,3 +210,32 @@ export class WorldObservationChannel {
   }
 }
 export const worldObservationChannel = new WorldObservationChannel();
+
+/** Synthetic viewport pixels remain separate from generation-bound model metadata. */
+export type WorldVisionCapture={request:number;dataUrl:string;width:number;height:number;capturedAtMs:number;tick:number};
+export type WorldVisionTarget={id:number;label:string;bbox:[number,number,number,number];color:string;confidence:number|null};
+export type WorldVisionScan={audit_id:string;captured_at_ms:number;method:"pixel_regions"|"model";width:number;height:number;targets:WorldVisionTarget[]};
+export function worldVisionHeading(yaw:number):string{
+ const degrees=((180-yaw*180/Math.PI)%360+360)%360;
+ return `${["N","NE","E","SE","S","SW","W","NW"][Math.round(degrees/45)%8]} ${Math.round(degrees)%360}°`;
+}
+export function readWorldVisionScan(value:unknown,capture:WorldVisionCapture):WorldVisionScan|null{
+ if(!value||typeof value!=="object")return null;
+ const v=value as Record<string,unknown>;
+ if(v.ok!==true||v.schema!=="SMWORLD_SOBJE_V1"||v.source!=="SarahMemorySOBJE.virtual_world_frame"
+ ||v.simulation_only!==true||["physical_action_authority","execution_authority","learning_allowed","identity_verified"].some(k=>v[k]!==false)
+ ||v.captured_at_ms!==capture.capturedAtMs||typeof v.audit_id!=="string"||!/^rcpt_[a-f0-9]{32}$/.test(v.audit_id)
+ ||(v.method!=="pixel_regions"&&v.method!=="model")||typeof v.width!=="number"||typeof v.height!=="number"
+ ||!Number.isInteger(v.width)||!Number.isInteger(v.height)||v.width<1||v.height<1||v.width>capture.width||v.height>capture.height
+ ||!Array.isArray(v.targets)||v.targets.length>8)return null;
+ const targets:WorldVisionTarget[]=[];
+ for(const [i,t] of v.targets.entries()){
+  if(!t||typeof t!=="object"||t.id!==i+1||typeof t.label!=="string"||!/^[A-Za-z0-9 /-]{1,64}$/.test(t.label)
+  ||typeof t.color!=="string"||!/^[a-z]{1,20}$/.test(t.color)||!Array.isArray(t.bbox)||t.bbox.length!==4
+  ||!t.bbox.every((n:unknown)=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=1)
+  ||t.bbox[0]>=t.bbox[2]||t.bbox[1]>=t.bbox[3]
+  ||(v.method==="pixel_regions"?(t.confidence!==null||t.label!=="Unclassified color region"):(typeof t.confidence!=="number"||!Number.isFinite(t.confidence)||t.confidence<0||t.confidence>1)))return null;
+  targets.push({id:t.id,label:t.label,bbox:[...t.bbox] as WorldVisionTarget["bbox"],color:t.color,confidence:t.confidence});
+ }
+ return {audit_id:v.audit_id,captured_at_ms:capture.capturedAtMs,method:v.method,width:v.width,height:v.height,targets};
+}

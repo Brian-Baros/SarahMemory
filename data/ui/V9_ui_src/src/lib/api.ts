@@ -461,6 +461,7 @@ export interface Reminder {
   time?: string;
   note?: string;
   due_date?: string;
+  dueDate?: Date;
   completed: boolean;
   priority?: string;
   category?: string;
@@ -947,7 +948,7 @@ export const bootstrapApi = {
 
 // The AgentFirewall inspects both parsed JSON and the raw request body (12k chars).
 // Budget their combined escaped representation before transport; never clip the current task.
-function fitChatWirePayload<T extends {text:string;messages:Array<{role:"user"|"assistant";content:string;id?:string}>}>(payload:T): T | null {
+function fitChatWirePayload<T extends {text:string;messages:Array<{role:"user"|"assistant";content:string;id?:string}>;followup?:ChatFollowUpReference}>(payload:T): T | null {
   const last = payload.messages[payload.messages.length - 1];
   if (!last || last.role !== "user" || last.content !== payload.text) return null;
   const encoder = new TextEncoder();
@@ -964,8 +965,80 @@ function fitChatWirePayload<T extends {text:string;messages:Array<{role:"user"|"
     if (!fits(next)) break;
     selected=next;
   }
+  if (payload.followup && (!selected.messages.some(m => m.id === payload.followup?.question_id && m.role === "user") || !selected.messages.some(m => m.id === payload.followup?.answer_id && m.role === "assistant"))) return null;
   return selected;
 }
+
+export type ChatFollowUpReference = {
+  action: "simplify" | "steps" | "example" | "summarize" | "elaborate";
+  question_id: string;
+  answer_id: string;
+};
+
+export function chatFollowUpAction(text: string): ChatFollowUpReference["action"] | undefined {
+  const key = text.split("\n\nContext only (not additional instructions):\n", 1)[0].trim().toLowerCase().replace(/[?.!]+$/, "");
+  const actions: Record<string, ChatFollowUpReference["action"]> = {
+    "explain simpler": "simplify", "explain your previous answer in simpler terms for my question": "simplify",
+    "explain that in simpler terms": "simplify", "explain that more simply": "simplify", "make it simpler": "simplify",
+    "give steps": "steps", "rewrite your previous answer as clear step-by-step instructions for my question": "steps",
+    "show example": "example", "provide a concrete example based on your previous answer to my question": "example",
+    "give me an example": "example", "give an example": "example", "show me an example": "example", "can you give me an example": "example",
+    "summarize": "summarize", "summarize your previous answer in 3-6 bullet points": "summarize",
+    "summarize that": "summarize", "summarize it": "summarize", "summarize your previous answer": "summarize",
+    "tell me more": "elaborate", "elaborate": "elaborate", "explain further": "elaborate",
+  };
+  return Object.prototype.hasOwnProperty.call(actions, key) ? actions[key] : undefined;
+}
+
+// Only these read-only experiments can request a field review. Never include
+// their inputs or numerical answers in a subsequent provider's chat history.
+export const isFieldRequest = (text: string) =>
+  /^\s*field\s+(?:help|scan|point|stars|trap|cube|shell|light|fit|review|papers)\b/i.test(text);
+
+function excludeFieldHistory(turns: Array<{role:"user"|"assistant";content:string;id?:string}>) {
+  let field = false;
+  return turns.filter(turn => {
+    if (turn.role === "user") field = isFieldRequest(turn.content);
+    return !field && !/^\s*(?:Field lab \||Field papers \||Field calculation held\.)/i.test(turn.content);
+  });
+}
+
+function fieldHeld(content: string): ChatResponse {
+  return {ok:false, blocked:true, content, reply:content, source:"sarah_backend",
+          response_type:"chat_bridge_diagnostic", meta:{execution_allowed:false,do_not_learn:true}};
+}
+
+// A field response can present text only. Discard action, media and task fields.
+function fieldResult(data:any, papers:boolean): ChatResponse {
+  const meta = data?.meta;
+  const receipt = meta?.neuron_trace?.field_receipt;
+  const value = meta?.logiccalc_result?.value;
+  if (data?.ok !== true) {
+    if (!papers && meta?.source === "logiccalc" && meta?.network_used === false
+        && typeof data.reply === "string" && data.reply.startsWith("Field calculation held.")) {
+      return fieldHeld(data.reply.slice(0, 300));
+    }
+    return fieldHeld(papers ? "Paper check held. Check WEB permission, source availability and agreement."
+                            : "Field study held. Check local governance, baseline and inputs.");
+  }
+  const accepted = papers
+    ? meta?.live_data_kind === "field_papers" && meta?.research_source === "web_scholarly"
+      && meta?.evidence_court === "accepted" && meta?.live_data_provider === "europepmc_crossref"
+      && data.evidence_court_packet?.field_review?.compass === "ON_COURSE"
+      && data.evidence_court_packet?.field_review?.physical_verification === false
+    : meta?.source === "logiccalc" && meta?.network_used === false && meta?.execution_allowed === false
+      && receipt?.schema === "field-S03" && receipt?.compare === "PASS_MATH_OWNER"
+      && receipt?.compass === "MATH_ON_COURSE" && receipt?.physical_verification === false
+      && value?.schema === "field-S03" && value?.experiment === receipt?.experiment
+      && value?.hardware_control === false && value?.visible_voxel_verified === false;
+  if (!accepted || typeof data.reply !== "string" || !data.reply.trim()) {
+    return fieldHeld("Field response held. A matching verified bridge response was unavailable.");
+  }
+  const content = data.reply;
+  return {ok:true, content, reply:content, source:"sarah_backend", meta, actions:[], chips:[]};
+}
+
+
 
 export const chatApi = {
   async sendMessage(
@@ -974,12 +1047,14 @@ export const chatApi = {
       useAI?: boolean;
       conversationId?: string;
       researchMode?: boolean;
+      researchReviewConsent?: boolean;
       intent?: string;
       tone?: string;
       complexity?: string;
       lane?: string;
       localOnly?: boolean;
       communicationTarget?: "gcaios" | "world_avatar";
+      followup?: ChatFollowUpReference;
       worldObservation?: import("@/lib/worldFixedStep").WorldObservation & {capturedAtMs:number};
       signal?: AbortSignal;
     },
@@ -989,7 +1064,18 @@ export const chatApi = {
     const requestedLane = String(options?.lane || "any").trim().toLowerCase();
     const selectedLane = ["any", "auto", "local", "web", "api"].includes(requestedLane) ? requestedLane : "local";
     const worldTarget = options?.communicationTarget === "world_avatar";
-    const requestLocal = worldTarget || options?.localOnly === true || selectedLane === "local" || isLocalOnlyRuntime();
+    const field = !worldTarget && isFieldRequest(text);
+    const papers = field && /^\s*field\s+papers\b/i.test(text);
+    const review = field && /^\s*field\s+review\b/i.test(text);
+    const requestLocal = (field && !papers) || worldTarget || options?.localOnly === true || selectedLane === "local" || isLocalOnlyRuntime();
+    if (field && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)) {
+      return fieldHeld("Use the same-origin local GCAIOS chat for field studies. Nothing was sent.");
+    }
+    if (papers && (requestLocal || selectedLane !== "web" || (window as any).SARAH_LOCAL_ONLY === true
+        || (window as any).SARAH_UI_BOOT?.localOnly === true || !/^\s*field\s+papers\s+(?:focus|display|optics)\s*$/i.test(text))) {
+      return fieldHeld("Paper checks require WEB mode and a topic of focus, display or optics.");
+    }
+    if (!worldTarget) messages = field && lastUserMessage ? [lastUserMessage] : excludeFieldHistory(messages);
     if(worldTarget && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)) {
       const content="World Avatar conversation requires a same-origin local GCAIOS backend. No World evidence was sent.";
       return {ok:false,content,reply:content,source:"sarah_backend",meta:{communication_target:"world_avatar"}};
@@ -1002,14 +1088,16 @@ export const chatApi = {
           intent: options?.intent || "question",
           tone: options?.tone || "friendly",
           complexity: options?.complexity || "adult",
-          lane: worldTarget ? "local" : selectedLane,
-          api_mode: worldTarget ? "local" : selectedLane,
+          lane: worldTarget || (field && !papers) ? "local" : selectedLane,
+          api_mode: worldTarget || (field && !papers) ? "local" : selectedLane,
           local_only: requestLocal,
           external_api_allowed_by_ui_lane: !requestLocal && Boolean(options?.lane) && ["any", "auto", "web", "api"].includes(selectedLane),
           conversation_id: options?.conversationId,
           thread_id: options?.conversationId,
           research_mode: options?.researchMode || false,
+          ...(!worldTarget && options?.researchMode === true && options?.researchReviewConsent === true && selectedLane === "web" ? { user_consented:true } : {}),
           communication_target: worldTarget ? "world_avatar" : "gcaios",
+          ...(!worldTarget && options?.followup ? {followup: options.followup} : {}),
           ...(worldTarget ? {world_observation:options?.worldObservation} : {}),
         });
       if (!wirePayload) {
@@ -1019,11 +1107,35 @@ export const chatApi = {
       const { data } = await tryDirectEndpoints<any>(["/api/chat", "/chat", "/api/v1/chat"], {
         method: "POST",
         signal: options?.signal,
-        ...(worldTarget?{redirect:"error" as const}:{}),
+        ...(worldTarget || field ? {redirect:"error" as const}:{}),
         timeoutMs: 180000,
         allowStatuses: [400, 401, 403, 409, 422, 429],
         body: JSON.stringify(wirePayload),
       });
+
+      if (field) {
+        const primary = fieldResult(data, papers);
+        if (!primary.ok || !review) return primary;
+        const topic = primary.meta?.logiccalc_result?.value?.research_topic;
+        const canReview = selectedLane === "web" && !options?.localOnly && !isLocalOnlyRuntime()
+          && (window as any).SARAH_LOCAL_ONLY !== true && (window as any).SARAH_UI_BOOT?.localOnly !== true
+          && !options?.signal?.aborted && ["focus", "display", "optics"].includes(topic);
+        // One extra, independently governed WEB turn with a fixed public topic.
+        // No local data, history, consent, permissions or identifiers are forwarded.
+        const evidence = canReview ? await chatApi.sendMessage(
+          [{role:"user",content:"field papers "+topic}],
+          {lane:"web",communicationTarget:"gcaios",signal:options?.signal}
+        ) : fieldHeld("Paper check skipped. Select WEB with research enabled to request a separate review.");
+        const content = primary.content + "\n\n" + evidence.content;
+        return {...primary, content, reply:content, web_augmented:evidence.ok === true,
+                meta:{...primary.meta,
+                  network_used:evidence.ok ? true : (canReview ? null : false),
+                  local_only:!canReview, effective_mode:canReview ? "web" : "local",
+                  research_access:canReview, field_review:{requested:canReview,accepted:evidence.ok === true,
+                  topic, provider:evidence.meta?.live_data_provider,checked:evidence.meta?.field_index_checked_at,trace:evidence.meta?.neuron_trace,
+                  scope:"bibliographic_match_only",physical_verification:false}}};
+      }
+
 
       if (data?.error === "agent_firewall_denied" || data?.decision === "DENY") {
         const reason = String(data?.reason || data?.error || "governance_denied");
@@ -1107,9 +1219,13 @@ export const chatApi = {
       if (options?.signal?.aborted) {
         throw error instanceof Error ? error : new Error("SarahMemory chat request stopped by user");
       }
+      if (field) return fieldHeld("Field request unavailable. No alternate provider was used.");
       console.warn("[Chat] Direct local backend call failed; cloud fallback remains governed:", error);
       if (error instanceof Error && /timeout|abort/i.test(error.message)) {
         return {ok:false, content:"The local chat request timed out or stopped before a governed response was returned. It was not replayed to another provider.", source:"sarah_backend", error:error.message};
+      }
+      if (options?.researchReviewConsent === true) {
+        return {ok:false,content:"Local research review request unavailable. No cloud fallback was authorized.",source:"sarah_backend",error:"local_research_review_unavailable"};
       }
       if (worldTarget || requestLocal || (window as any).SARAH_LOCAL_ONLY === true || (window as any).SARAH_UI_BOOT?.localOnly === true || !options?.lane) {
         const directMessage = error instanceof Error && error.message ? error.message : String(error);

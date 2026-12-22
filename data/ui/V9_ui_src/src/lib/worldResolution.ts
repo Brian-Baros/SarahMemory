@@ -98,17 +98,17 @@ function isFreshComputeTimestamp(value:string|null|undefined,wall:number):boolea
  const generated=Date.parse(value);
  return Number.isFinite(generated)&&wall-generated<=COMPUTE_FRESH_MS&&generated-wall<=COMPUTE_FUTURE_SKEW_MS;
 }
-export type WorldCapacityAssessment={state:'measuring'|'hold'|'observed';population:number;stableWindows:number;observedPopulation:number|null;nextCandidate:number|null;configuredLimit:number;reason:string};
+export type WorldCapacityAssessment={state:'measuring'|'hold'|'observed';population:number;stableWindows:number;observedPopulation:number|null;nextCandidate:number|null;configuredLimit:number|null;reason:string};
 export class WorldCapacityMonitor {
  private consecutive=0; private signature=''; private previousAt=-1;
  reset(){this.consecutive=0;this.signature='';this.previousAt=-1;}
- observe(o:WorldCapacityObservation,limit:number):WorldCapacityAssessment {
-  const validLimit=Number.isSafeInteger(limit)&&limit>=1&&limit<=48?limit:0;
+ observe(o:WorldCapacityObservation,limit:number|null):WorldCapacityAssessment {
+  const validLimit=limit===null?null:typeof limit==="number"&&Number.isSafeInteger(limit)&&limit>=1?limit:0;
   const n=Number.isSafeInteger(o.population)&&o.population>=0?o.population:0;
-  const result=(state:WorldCapacityAssessment['state'],reason:string,observedPopulation:number|null=null):WorldCapacityAssessment=>({state,population:n,stableWindows:this.consecutive,observedPopulation,nextCandidate:observedPopulation!==null&&n<validLimit?Math.min(validLimit,n+1):null,configuredLimit:validLimit,reason});
+  const result=(state:WorldCapacityAssessment['state'],reason:string,observedPopulation:number|null=null):WorldCapacityAssessment=>({state,population:n,stableWindows:this.consecutive,observedPopulation,nextCandidate:observedPopulation!==null&&(validLimit===null||n<validLimit)?n+1:null,configuredLimit:validLimit,reason});
   const h=o.hardware,stamp=o.sampledAt,hw=o.hardwareAt;
   const fresh=Number.isFinite(stamp)&&Number.isFinite(hw)&&stamp>=hw&&stamp-hw<=45000;
-  if(!validLimit||!n||n>validLimit||!fresh||!h?.inventory_available||h.cpu.load_percent===null||h.ram.load_percent===null||h.ram.available_mb===null||![h.cpu.load_percent,h.ram.load_percent,h.ram.available_mb].every(v=>Number.isFinite(v)&&v>=0)){this.reset();return result('hold','Insufficient current local evidence; no growth recommendation.');}
+  if(validLimit===0||!n||(validLimit!==null&&n>validLimit)||!fresh||!h?.inventory_available||h.cpu.load_percent===null||h.ram.load_percent===null||h.ram.available_mb===null||![h.cpu.load_percent,h.ram.load_percent,h.ram.available_mb].every(v=>Number.isFinite(v)&&v>=0)){this.reset();return result('hold','Insufficient current local evidence; no growth recommendation.');}
   if(!Number.isSafeInteger(o.rosterPopulation)||o.rosterPopulation!==n){this.reset();return result('hold','Not all existing citizens have current-generation scene activity; no growth recommendation.');}
   if(!isFreshComputeTimestamp(h.compute_timestamp,o.sampledWallAt)){this.reset();return result('hold','CORE compute observation is stale or lacks a usable timestamp; no growth recommendation.');}
   if(h.resource_policy.level!=='normal'||h.cpu.load_percent>=60||h.ram.load_percent>=65||h.ram.available_mb<2048){this.reset();return result('hold','CPU/RAM headroom reserve or CORE resource policy requires a hold.');}
@@ -117,7 +117,7 @@ export class WorldCapacityMonitor {
   if(sig!==this.signature||stamp<=this.previousAt||stamp-this.previousAt>5000)this.consecutive=0;
   this.signature=sig;this.previousAt=stamp;this.consecutive=Math.min(5,this.consecutive+1);
   if(this.consecutive<5)return result('measuring','Collecting five consecutive stable frame windows.');
-  return result('observed',n===validLimit?'Observed at the existing identity ceiling; higher populations not tested.':'Current population observed within CPU/RAM and frame budgets; next increment requires admission testing.',n);
+  return result('observed',n===validLimit?'Observed at the configured legacy limit; higher populations not tested.':'Current population observed within CPU/RAM and frame budgets; next increment requires admission testing.',n);
  }
 }
 
@@ -151,4 +151,44 @@ export function probeWorldClient(doc: Document = document, nav: Navigator = navi
     try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch { /* optional extension */ }
     if (canvas) { canvas.width=1; canvas.height=1; }
   }
+}
+
+// REAL-3D client optics: bounded camera geometry, not a physical polarization claim.
+export type WorldStereoPattern = "rows" | "columns" | "checker";
+export type WorldStereoLensChoice = "" | "left" | "right" | "both" | "neither";
+export type WorldStereoLensVerdict = "pending" | "pass" | "reversed" | "fail";
+export function worldStereoLensVerdict(left:WorldStereoLensChoice,right:WorldStereoLensChoice):WorldStereoLensVerdict {
+ if(!left||!right)return "pending";
+ if(left==="left"&&right==="right")return "pass";
+ if(left==="right"&&right==="left")return "reversed";
+ return "fail";
+}
+export function worldStereoPatternIndex(pattern:WorldStereoPattern):number {
+ return pattern==="columns"?1:pattern==="checker"?2:0;
+}
+export function worldStereoTargetSize(width:number,height:number,maxTexture:number):{width:number;height:number} {
+ const w=Math.max(1,Math.floor(Number.isFinite(width)?width:1)),h=Math.max(1,Math.floor(Number.isFinite(height)?height:1));
+ const limit=Math.max(1,Math.floor(Number.isFinite(maxTexture)?maxTexture:1));
+ const scale=Math.min(1,1920/w,1080/h,limit/w,limit/h);
+ return {width:Math.max(1,Math.floor(w*scale)),height:Math.max(1,Math.floor(h*scale))};
+}
+export function worldStereoGeometry({near,projectionX,humanHeight,focusDistance,referenceNear,depthStrength,focusScale}:{
+ near:number;projectionX:number;humanHeight:number;focusDistance:number;referenceNear:number;depthStrength:number;focusScale:number;
+}):{focus:number;separation:number;referenceDepth:number} {
+ const safeNear=Number.isFinite(near)&&near>0?near:.1;
+ const p=Number.isFinite(projectionX)?Math.max(1e-6,Math.abs(projectionX)):1;
+ const height=Number.isFinite(humanHeight)&&humanHeight>0?humanHeight:.68;
+ const scale=Number.isFinite(focusScale)?Math.max(.5,Math.min(2,focusScale)):1;
+ const focus=Math.max(safeNear*4,Math.min(350,(Number.isFinite(focusDistance)&&focusDistance>0?focusDistance:2)*scale));
+ const referenceDepth=Math.max(safeNear*2,Math.min(focus*.5,Number.isFinite(referenceNear)&&referenceNear>0?referenceNear:.35));
+ const strength=Number.isFinite(depthStrength)?Math.max(0,Math.min(1.5,depthStrength)):1;
+ // Nominal 64 mm interocular separation scaled to the existing virtual avatar height.
+ const requested=height*(.064/1.70)*strength;
+ // For parallel off-axis cameras, screen-width disparity = |P00*b*(1/z-1/f)|/2.
+ // Cap disparity to 2.5% at the reference depth and infinity; closer geometry can exceed this.
+ const gain=.5*p*Math.max(Math.abs(1/referenceDepth-1/focus),1/focus);
+ return {focus,separation:Math.min(requested,focus*.04,.025/Math.max(gain,1e-9)),referenceDepth};
+}
+export function worldStereoProjectionShift(projectionX:number,eyeOffset:number,focus:number):number {
+ return Number.isFinite(projectionX)&&Number.isFinite(eyeOffset)&&Number.isFinite(focus)&&focus>0?-projectionX*eyeOffset/focus:0;
 }

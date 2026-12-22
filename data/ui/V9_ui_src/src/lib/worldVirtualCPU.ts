@@ -176,7 +176,7 @@ export class WorldResearchComputer {
  private second=-1;private completed=0;private deferred=0;
  private last:{citizen:number;generation:number;tick:number;metric:'food'|'water'|'power';bits:VMBits;result:string;instructions:number}|null=null;
  execute(activeSecond:number,tick:number,citizen:number,generation:number,metric:'food'|'water'|'power',values:readonly number[]):boolean{
-  if(!Number.isSafeInteger(activeSecond)||activeSecond<0||activeSecond>1e9||!Number.isSafeInteger(tick)||tick<0||tick>1e9||!Number.isSafeInteger(citizen)||citizen<0||citizen>=48||!Number.isSafeInteger(generation)||generation<0||generation>1e9||!['food','water','power'].includes(metric))return false;
+  if(!Number.isSafeInteger(activeSecond)||activeSecond<0||activeSecond>1e9||!Number.isSafeInteger(tick)||tick<0||tick>1e9||!Number.isSafeInteger(citizen)||citizen<0||citizen>=1e9||citizen===48||!Number.isSafeInteger(generation)||generation<0||generation>1e9||!['food','water','power'].includes(metric))return false;
   if(activeSecond<=this.second){this.deferred=Math.min(1e9,this.deferred+1);return false;}
   try{const sample=createWorldSumProgram(values),cpu=new WorldVirtualCPU(sample.bits,sample.program);this.second=activeSecond;
    if(cpu.run(16)!=='halted')return false;const state=cpu.snapshot(),result=BigInt('0x'+state.registers[0]).toString();if(result!==sample.sum)return false;
