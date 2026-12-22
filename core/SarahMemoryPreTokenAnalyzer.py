@@ -460,6 +460,11 @@ def analyze_text(raw_text: str, context_packet: Optional[Dict[str, Any]] = None)
     raw_text = _coerce_text(raw_text)
     normalized_text = _normalize_text(raw_text)
     lowered = normalized_text.lower()
+    math_candidate=None
+    try:
+        from SarahMemoryLogicCalc import math_expression
+        math_candidate=math_expression(raw_text)
+    except Exception:pass
     words = _word_tokens(normalized_text)
     non_stop_words = [w for w in words if w.lower() not in STOPWORDS]
 
@@ -585,6 +590,7 @@ def analyze_text(raw_text: str, context_packet: Optional[Dict[str, Any]] = None)
                 "likely_lane": likely_lane,
                 "likely_domain": likely_domain,
                 "normalized_text": normalized_text,
+        "math_candidate": math_candidate,
                 "symbolic_packet_partial": symbolic_packet_partial,
             }
         )
@@ -634,6 +640,43 @@ def analyze_text(raw_text: str, context_packet: Optional[Dict[str, Any]] = None)
     return result
 
 
+
+def analyze_educational_observation(text: str) -> Dict[str, Any]:
+    """Bounded untrusted educational language analysis, never action dispatch."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 500:
+        return {"ok": False, "execution_authority": False}
+    packet = analyze_text(text)
+    clauses = re.split(r"(?<=[.!?])\s+|;\s*", text.strip())[:8]
+    relations, procedure, conditions, temporal = [], [], [], []
+    ambiguous = bool(packet.get("needs_clarification"))
+    for clause in clauses:
+        raw = clause.strip().rstrip(".!?")
+        if not raw: continue
+        conditional = bool(re.search(r"\b(if|unless|provided that|when|assuming)\b",raw,re.I))
+        unresolved = bool(re.match(r"^(it|they|this|that|these|those|he|she)\b",raw,re.I))
+        uncertain = bool(re.search(r"\b(may|might|could|perhaps|probably|allegedly)\b",raw,re.I))
+        if conditional: conditions.append(raw[:240])
+        if re.search(r"\b(today|currently|as of|now|yesterday|tomorrow|latest|recently|20[0-9]{2})\b",raw,re.I):
+            temporal.append(raw[:240])
+        step = re.match(r"^(?:step\s+(\d{1,2})\s*[:.)-]\s*|(?:first|next|then|finally)[,:]\s*)(.+)$",raw,re.I)
+        if step: procedure.append({"sequence":len(procedure)+1,"text":step.group(2)[:200],"status":"unverified_procedural_description"})
+        match = re.fullmatch(r"([\w][\w ,'-]{1,79}?)\s+(is|are|causes|cause|uses|use|contains|contain|requires|require|has|have|increases|decreases|produces|prevents|depends on|consists of)\s+(?:(not|never)\s+)?([\w][\w ,'-]{0,119})",raw,re.I)
+        if match:
+            subject,verb,negative,obj = match.groups()
+            relations.append({"subject":subject,"predicate":verb.lower(),"object":obj,
+                              "negated":bool(negative),"conditional":conditional,
+                              "ambiguous":unresolved or uncertain,"status":"unverified_linguistic_relation"})
+        ambiguous = ambiguous or unresolved or uncertain
+    # Preserve the original single-clause relation contract. Expanded relationships
+    # explicitly carry polarity/uncertainty and do not imply truth or permissions.
+    first = relations[0] if len(clauses)==1 and len(relations)==1 else None
+    relation = {k:first[k] for k in ("subject","predicate","object")} if first and not (first["negated"] or first["conditional"] or first["ambiguous"] or packet.get("action_detected")) else None
+    return {"ok": True, "domain": str(packet.get("likely_domain", ""))[:24],
+            "subject": str(packet.get("subject", ""))[:80], "relation": relation,
+            "relations":relations[:4],"procedure":procedure[:8],"conditions":conditions[:8],"temporal_claims":temporal[:8],
+            "ambiguous": ambiguous, "instruction_like": bool(packet.get("action_detected")),
+            "status": "semantic_review_only", "execution_authority": False,
+            "verified": False, "promotion_authority": False}
 
 def build_clarification_question(analysis_result: Dict[str, Any]) -> str:
     """

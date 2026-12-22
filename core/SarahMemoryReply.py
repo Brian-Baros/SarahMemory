@@ -803,42 +803,21 @@ def _sm_creative_artifacts_from_meta(meta: Dict[str, Any]) -> List[Dict[str, Any
 _MATH_ALLOWED = set("0123456789+-*/(). %")
 
 def _looks_like_math(text: str) -> bool:
-    t = (text or "").strip()
-    t = re.sub(r"^\s*(?:what(?:'s| is)?|calculate|compute|evaluate|solve|find)\s+", "", t, flags=re.I).strip()
-    t = re.sub(r"^\s*(?:the\s+)?(?:answer\s+to|value\s+of)\s+", "", t, flags=re.I).strip()
-    t = t.replace("=", "").strip().rstrip("?")
-    if not t:
-        return False
-    return all(c in _MATH_ALLOWED for c in t)
+    try:
+        from SarahMemoryLogicCalc import is_mathematical_request
+        return is_mathematical_request(text)
+    except Exception:return False
 
 def _eval_safe_math(expr: str) -> Optional[str]:
-    """Delegate deterministic math to SarahMemoryLogicCalc.
-
-    Reply owns presentation only. It must not evaluate math with Python eval() or
-    duplicate the math engine.
-    """
+    """Presentation only: preserve original equation, precision and failure status."""
     try:
-        clean = (expr or "").strip()
-        clean = re.sub(r"^\s*(?:what(?:'s| is)?|calculate|compute|evaluate|solve|find)\s+", "", clean, flags=re.I).strip()
-        clean = re.sub(r"^\s*(?:the\s+)?(?:answer\s+to|value\s+of)\s+", "", clean, flags=re.I).strip()
-        clean = clean.replace("=", "").strip().rstrip("?")
-        if not clean or not _looks_like_math(clean):
-            return None
-        from SarahMemoryLogicCalc import LogicCalc  # type: ignore
-        routed = LogicCalc.route(clean) if hasattr(LogicCalc, "route") else None
-        if not isinstance(routed, dict) or not routed.get("ok"):
-            return None
-        hint = str(routed.get("presentation_hint") or "").strip()
-        if hint:
-            return hint
-        text = str(routed.get("text") or "").strip()
-        if text:
-            return text
-        value = routed.get("canonical_answer", routed.get("value"))
-        return f"{clean} = {value}"
-    except Exception as e:
-        logger.debug("LogicCalc math route error: %s", e)
+        from SarahMemoryLogicCalc import LogicCalc, is_mathematical_request
+        if not is_mathematical_request(expr):return None
+        result=LogicCalc.route(expr)
+        if result.get("ok") and result.get("truth_locked"):
+            return str(result.get("text") or result.get("presentation_hint") or result.get("canonical_answer"))
         return None
+    except Exception:return None
 
 _IMG_TRIGGERS = ("show me a photo of ", "show me an image of ", "image of ", "picture of ", "show me ", "display ")
 
@@ -868,7 +847,7 @@ def _try_websym_math(text: str) -> Optional[str]:
         if hasattr(WebSemanticSynthesizer, "sarah_calculator"):
             ans = WebSemanticSynthesizer.sarah_calculator(q, original_query=q)
             ans = str(ans or "").strip()
-            return ans or None
+            return ans if ans and not ans.startswith("Mathematical computation not established") else None
     except Exception:
         return None
     return None
@@ -877,8 +856,10 @@ def _try_websym_math(text: str) -> Optional[str]:
 def _sm_extract_vision_findings(meta: Optional[Dict[str, Any]], bundle: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     meta = meta if isinstance(meta, dict) else {}
     bundle = bundle if isinstance(bundle, dict) else {}
+    artifacts = bundle.get("artifacts") if isinstance(bundle.get("artifacts"), dict) else {}
     candidates = [
         bundle.get("vision_findings"),
+        artifacts.get("vision_findings"),
         meta.get("vision_findings"),
         (meta.get("neuron_trace") or {}).get("vision_findings") if isinstance(meta.get("neuron_trace"), dict) else None,
         (bundle.get("trace") or {}).get("vision_findings") if isinstance(bundle.get("trace"), dict) else None,
@@ -907,7 +888,13 @@ def _sm_render_vision_reply(meta: Optional[Dict[str, Any]], bundle: Optional[Dic
     safety = findings.get("safety") if isinstance(findings.get("safety"), dict) else {}
     distance = findings.get("distance") if isinstance(findings.get("distance"), dict) else {}
 
+    sensors = findings.get("sensor_status") if isinstance(findings.get("sensor_status"), dict) else {}
+    if sensors.get("camera") is False or "no_frame" in (findings.get("errors") or []):
+        return "No current camera frame is available for this observation."
     color = resolved_attributes.get("color") or findings.get("color")
+    if isinstance(color, dict):
+        color = color.get("name")
+    color = color if isinstance(color, str) else ""
     if query_type == "identify_color" and color:
         return f"It looks like your {subject} is {color}."
 
@@ -925,13 +912,24 @@ def _sm_render_vision_reply(meta: Optional[Dict[str, Any]], bundle: Optional[Dic
                 if label:
                     labels.append(str(label))
         labels.extend([str(x) for x in observations if x])
+        faces = findings.get("faces") if isinstance(findings.get("faces"), dict) else {}
+        count = faces.get("count")
+        if type(count) is int and count > 0 and not any(x.lower() in {"person", "face", "human"} for x in labels):
+            labels.insert(0, f"{count} visible face" + ("s" if count != 1 else ""))
         labels = list(dict.fromkeys(labels))
         if labels:
             return "I can see: " + ", ".join(labels[:8]) + "."
 
     if query_type == "detect_faces":
-        face_count = findings.get("face_count")
-        if isinstance(face_count, int):
+        faces = findings.get("faces") if isinstance(findings.get("faces"), dict) else {}
+        face_count = faces.get("count", findings.get("face_count"))
+        if faces.get("detector_available") is False:
+            return "I do not have an available face detection result for this frame."
+        if type(face_count) is int and face_count >= 0:
+            if face_count == 0:
+                return "I can't detect a face clearly in this frame."
+            if subject in {"face", "eyes", "eye", "glasses"} and faces.get("glasses") is True:
+                return "Eyeglasses appear to be visible in the camera frame."
             if face_count == 1:
                 return "I can see one face."
             return f"I can see {face_count} faces."
@@ -965,6 +963,14 @@ def _sm_render_vision_reply(meta: Optional[Dict[str, Any]], bundle: Optional[Dic
         summary = str(findings.get("summary") or "").strip()
         if summary:
             return summary
+        # The SOBJE contract supplies scene labels and nested face counts.
+        labels = [str(x)[:80] for x in observations[:8] if isinstance(x, str) and x]
+        faces = findings.get("faces") if isinstance(findings.get("faces"), dict) else {}
+        count = faces.get("count")
+        if type(count) is int and count > 0 and not any(x.lower() in {"person", "face", "human"} for x in labels):
+            labels.insert(0, f"{count} visible face" + ("s" if count != 1 else ""))
+        if labels:
+            return "In the camera frame, I detect " + ", ".join(dict.fromkeys(labels[:8])) + "."
 
     if color:
         return f"It looks like the {subject} is {color}."
@@ -1734,23 +1740,24 @@ def generate_reply(self, user_text: str) -> Dict[str, Any]:
 
         return _stamp_bundle(bundle)
 
-    # (2) Math
+    # (2) Math is owned by Neuron/LogicCalc. Fail explicitly, not through
+    # fuzzy DB, API fallback or semantic/personality rewriting.
     if _looks_like_math(text_in):
-        m = _eval_safe_math(text_in) or _try_websym_math(text_in)
-        if m:
-            meta["intent"] = "math"
-            meta["pipeline"].append("math")
-            out = _finalize_text(m, meta)
-            bundle = ReplyBundle(out, meta=meta).to_dict()
-            _store_history_safe(bundle)
-            _trigger_av_voice_safe(self, out)
-            # Store in QA cache (local + cloud) before returning
-            try:
-                if user_text and bundle.get("response"):
-                    store_answer(user_text, bundle["response"])
-            except Exception as e:
-                logger.warning(f"[QA STORE] Failed to store answer: {e}")
-            return _stamp_bundle(bundle)
+        try:
+            from SarahMemoryNeuron import neuron_math_answer
+            nr=neuron_math_answer(text_in)
+            data=nr.to_dict() if nr is not None else {}
+        except Exception:
+            data={}
+        text_out=str(data.get("reply") or "Local mathematics is unavailable. No external fallback was used.")
+        meta.update(intent="math",source="logiccalc",math_release=(data.get("trace") or {}).get("math_release"),
+                    do_not_learn=True,do_not_persist=True,execution_authority=False,
+                    verified=(data.get("trace") or {}).get("independent_arithmetic_verified") is True,
+                    neuron_trace=data.get("trace") or {})
+        meta["pipeline"].append("math")
+        bundle=ReplyBundle(text_out,meta=meta).to_dict()
+        bundle.update(ok=data.get("ok") is True,actions=[])
+        return _stamp_bundle(bundle)
 
     # (3) Explicit image
     subj = _maybe_image_subject(text_in)

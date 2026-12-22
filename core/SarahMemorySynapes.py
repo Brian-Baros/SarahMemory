@@ -577,6 +577,11 @@ def register_model(
         logger.error(f"Model registry write failed: {e}", exc_info=True)
 
 
+def _is_media_review_dataset(dataset_id):
+    """Reserved evidence namespace; only the governed archive writer may mutate it."""
+    return isinstance(dataset_id,str) and dataset_id.strip().casefold().startswith("sm_media_")
+
+
 def log_dataset_sample(
     *,
     dataset_id: str,
@@ -600,6 +605,8 @@ def log_dataset_sample(
         if callable(_entry): _entry("SarahMemorySynapes")
     except Exception:
         pass
+    if _is_media_review_dataset(dataset_id):
+        raise ValueError("reserved_media_evidence_dataset")
     global _THEME_SAMPLE_COMMITS
     ensure_sarahmemory_model_dirs()
 
@@ -1289,6 +1296,9 @@ def enqueue_training_job(
     notes: str = "",
 ) -> None:
     """Queue a training job for an adapter. Does not execute training."""
+    if _is_media_review_dataset(dataset_id):
+        logger.warning("[LivingModel] Media evidence is excluded from adapter training")
+        return
     ensure_sarahmemory_model_dirs()
     try:
         conn = connect_db("synapses.db")
@@ -1457,6 +1467,8 @@ def _try_run_adapter_trainer(job: Dict[str, Any]) -> Tuple[bool, Dict[str, Any],
     - If a trainer function is available, call it.
     - If not available, return (False, {}, reason) without crashing.
     """
+    if _is_media_review_dataset(job.get("dataset_id")):
+        return False, {}, "media_evidence_training_denied"
     trainer = None
     try:
         import SarahMemoryOptimization as SMOPT  # optional
@@ -1496,76 +1508,125 @@ def _try_run_adapter_trainer(job: Dict[str, Any]) -> Tuple[bool, Dict[str, Any],
     return False, {}, "no_trainer_available"
 
 
+# C05H-X: local observation of actual activity; does not authorize or schedule training.
+from contextlib import contextmanager as _media_activity_context
+_MEDIA_LEARNING_ACTIVITY_LOCK = threading.Lock()
+_MEDIA_LEARNING_ACTIVITY_COUNT = 0
+
+@_media_activity_context
+def _media_learning_activity():
+    global _MEDIA_LEARNING_ACTIVITY_COUNT
+    with _MEDIA_LEARNING_ACTIVITY_LOCK:
+        _MEDIA_LEARNING_ACTIVITY_COUNT += 1
+    try:
+        yield
+    finally:
+        with _MEDIA_LEARNING_ACTIVITY_LOCK:
+            _MEDIA_LEARNING_ACTIVITY_COUNT -= 1
+
+
+def media_learning_activity_status():
+    with _MEDIA_LEARNING_ACTIVITY_LOCK:
+        return {"active": _MEDIA_LEARNING_ACTIVITY_COUNT > 0, "in_process_only": True,
+                "execution_authority": False}
+
+
 def run_training_dispatcher_once(worker_id: str = "synapses") -> str:
     """
     Process a single queued training job (if any).
     Safe for boot: never raises.
     """
-    job = claim_next_training_job(worker_id=worker_id)
-    if not job:
-        return "no_jobs"
-
-    job_id = str(job.get("job_id"))
-    ok, metrics, err = _try_run_adapter_trainer(job)
-
-    if ok:
-        complete_training_job(job_id, status="passed", metrics=metrics)
-        try:
-            log_training_run(
-                run_id=f"job::{job_id}",
-                base_model_id=str(job.get("base_model_id")),
-                adapter_model_id=str(job.get("adapter_model_id")),
-                dataset_id=str(job.get("dataset_id")),
-                config=json.loads(job.get("config_json") or "{}"),
-                metrics=metrics,
-                status="passed",
-                started_at=str(job.get("started_at") or _now_iso()),
-                finished_at=_now_iso(),
-                notes=f"dispatcher:{worker_id}",
-            )
-        except Exception:
-            pass
-        logger.info(f"[LivingModel][P3] Training job PASSED: {job_id}")
-        return "passed"
-
-    if err == "no_trainer_available":
-        # Re-queue, keep audit signal (don’t fail the system)
-        try:
-            conn = connect_db("synapses.db")
-            cur = conn.cursor()
-            cur.execute(
-                """
-                UPDATE training_jobs
-                SET status='queued', started_at=NULL, worker_id=NULL, error_message=?
-                WHERE job_id=?
-                """,
-                ("no_trainer_available", job_id),
-            )
-            conn.commit()
-            conn.close()
-        except Exception:
-            pass
-        logger.warning(f"[LivingModel][P3] Training job deferred (no trainer): {job_id}")
-        return "deferred"
-
-    complete_training_job(job_id, status="failed", metrics=metrics, error_message=err)
+    # C05I: do not start a competing background lane.
     try:
-        log_training_run(
-            run_id=f"job::{job_id}",
-            base_model_id=str(job.get("base_model_id")),
-            adapter_model_id=str(job.get("adapter_model_id")),
-            dataset_id=str(job.get("dataset_id")),
-            config=json.loads(job.get("config_json") or "{}"),
-            metrics=metrics,
-            status="failed",
-            started_at=str(job.get("started_at") or _now_iso()),
-            finished_at=_now_iso(),
-            notes=err,
-        )
+        from SarahMemoryCognitiveCompass import cognitive_workload_claim, cognitive_workload_release, cognitive_workload_checkpoint
+        workload_token = cognitive_workload_claim("dl")
     except Exception:
-        pass
-    logger.error(f"[LivingModel][P3] Training job FAILED: {job_id} - {err}")
-    return "failed"
+        workload_token = None
+    if workload_token is None:
+        return "deferred_cognitive_workload"
+    try:
+        with _media_learning_activity():
+            job = claim_next_training_job(worker_id=worker_id)
+            if not job:
+                return "no_jobs"
+
+            job_id = str(job.get("job_id"))
+            if cognitive_workload_checkpoint(workload_token):
+                ok, metrics, err = _try_run_adapter_trainer(job)
+            else:
+                ok, metrics, err = False, {}, "foreground_priority"
+
+            if ok:
+                complete_training_job(job_id, status="passed", metrics=metrics)
+                try:
+                    log_training_run(
+                        run_id=f"job::{job_id}",
+                        base_model_id=str(job.get("base_model_id")),
+                        adapter_model_id=str(job.get("adapter_model_id")),
+                        dataset_id=str(job.get("dataset_id")),
+                        config=json.loads(job.get("config_json") or "{}"),
+                        metrics=metrics,
+                        status="passed",
+                        started_at=str(job.get("started_at") or _now_iso()),
+                        finished_at=_now_iso(),
+                        notes=f"dispatcher:{worker_id}",
+                    )
+                except Exception:
+                    pass
+                logger.info(f"[LivingModel][P3] Training job PASSED: {job_id}")
+                return "passed"
+
+            if err in ("no_trainer_available", "foreground_priority"):
+                # Requeue only the job still owned by this dispatcher. Never claim
+                # recovery if SQLite rejected the update or another owner changed it.
+                conn = None
+                try:
+                    conn = connect_db("synapses.db")
+                    cur = conn.cursor()
+                    cur.execute(
+                        """
+                        UPDATE training_jobs
+                        SET status='queued', started_at=NULL, worker_id=NULL, error_message=?
+                        WHERE job_id=? AND status='running' AND worker_id=?
+                        """,
+                        (err, job_id, str(worker_id)),
+                    )
+                    if cur.rowcount != 1:
+                        conn.rollback()
+                        return "deferred_requeue_failed"
+                    conn.commit()
+                except Exception:
+                    if conn is not None:
+                        try: conn.rollback()
+                        except Exception: pass
+                    return "deferred_requeue_failed"
+                finally:
+                    if conn is not None:
+                        try: conn.close()
+                        except Exception: pass
+                logger.warning(f"[LivingModel][P3] Training job deferred ({err}): {job_id}")
+                return "deferred"
+
+            complete_training_job(job_id, status="failed", metrics=metrics, error_message=err)
+            try:
+                log_training_run(
+                    run_id=f"job::{job_id}",
+                    base_model_id=str(job.get("base_model_id")),
+                    adapter_model_id=str(job.get("adapter_model_id")),
+                    dataset_id=str(job.get("dataset_id")),
+                    config=json.loads(job.get("config_json") or "{}"),
+                    metrics=metrics,
+                    status="failed",
+                    started_at=str(job.get("started_at") or _now_iso()),
+                    finished_at=_now_iso(),
+                    notes=err,
+                )
+            except Exception:
+                pass
+            logger.error(f"[LivingModel][P3] Training job FAILED: {job_id} - {err}")
+            return "failed"
+    finally:
+        cognitive_workload_release(workload_token)
 
 
 def start_training_dispatcher_background(
@@ -3085,8 +3146,358 @@ if __name__ == '__main__':
 # SARAH_REM_SANDBOX_V1
 # REM Sleep sandbox trial. Writes only sandbox/reports artifacts; never applies.
 # -----------------------------------------------------------------------------
+def run_rem_rsi_measurement(candidate: Dict[str, Any], snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """Fixed arithmetic replay; never executes a candidate's code or changes routing."""
+    import math
+    action = candidate.get("proposed_action")
+    operation = action.get("operation") if isinstance(action, dict) else None
+    failed = {"passed": False, "sandboxed": True, "validation_level": "bounded_telemetry_replay",
+              "execution_authority": False, "rollback_ready": True, "reason": "invalid_or_insufficient_observations"}
+    if (_SMG is None or not getattr(_SMG, "NEOSKYMATRIX", False) or getattr(_SMG, "SAFE_MODE", False)
+            or operation not in ("rsi_parallel_replay", "rsi_provider_review")
+            or action != {"type": "metadata_only", "operation": operation, "writes_core_files": False}
+            or candidate.get("target_files") != [] or candidate.get("risk_tier") != "low"
+            or candidate.get("requires_user") is not True):
+        return {**failed, "reason": "measurement_policy_or_contract_denied"}
+    batch = snapshot.get("rsi_observations")
+    if not isinstance(batch, dict) or batch.get("ok") is not True:
+        return failed
+    samples = batch.get("samples")
+    if not isinstance(samples, list) or not 3 <= len(samples) <= 24:
+        return failed
+    seen = set(); proofs = []; serial = []; projected = []; providers = {}
+    for sample in samples:
+        if not isinstance(sample, dict):
+            return failed
+        rid, proof = sample.get("request_id"), sample.get("receipt_hash")
+        if (not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f]{16,64}", rid) or rid in seen
+                or not isinstance(proof, str) or not re.fullmatch(r"[0-9a-f]{64}", proof)):
+            return failed
+        seen.add(rid)
+        rows = sample.get("stages")
+        if not isinstance(rows, list) or not 1 <= len(rows) <= 5:
+            return failed
+        stages = {}; outcomes = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                return failed
+            stage, ms = row.get("stage"), row.get("duration_ms")
+            if (stage not in ("memory", "dataset", "model", "web", "api") or stage in stages
+                    or type(ms) not in (float, int) or not 0 <= ms <= 600000 or not math.isfinite(ms)):
+                return failed
+            stages[stage] = ms; outcomes[stage] = row.get("outcome")
+            if stage == "web" and operation == "rsi_provider_review":
+                attempts = row.get("web_attempts", [])
+                if not isinstance(attempts, list) or len(attempts) > 8:
+                    return failed
+                for attempt in attempts:
+                    if not isinstance(attempt, dict):
+                        return failed
+                    host, outcome = attempt.get("host"), attempt.get("outcome")
+                    if host not in ("en.wikipedia.org", "www.thefreedictionary.com", "duckduckgo.com") or outcome not in ("http_error", "timeout", "provider_cooldown", "json_received", "html_received", "transport_error"):
+                        return failed
+                    counters = providers.setdefault(host, {"success": 0, "failure": 0, "cooldown_skip": 0})
+                    key = "success" if outcome in ("json_received", "html_received") else "cooldown_skip" if outcome == "provider_cooldown" else "failure"
+                    counters[key] += 1
+        if operation == "rsi_parallel_replay":
+            if (sample.get("requested_source") not in ("any", "auto") or sample.get("answer_returned") is not True
+                    or sample.get("restricted") or sample.get("cache_hit") or set(stages) != {"memory", "dataset", "model", "web", "api"}
+                    or not all(outcomes[n] in ("candidate", "accepted") for n in ("model", "web", "api"))):
+                continue
+            total = sample.get("duration_ms")
+            if type(total) not in (float, int) or not 0 <= total <= 600000 or not math.isfinite(total):
+                return failed
+            # Sequential measurements must be consistent with the observed wall time.
+            measured = sum(stages.values())
+            if measured > total + 5:
+                continue
+            # Preserve serial memory/dataset time and non-stage overhead.
+            hypothetical = stages["memory"] + stages["dataset"] + max(stages[n] for n in ("model", "web", "api")) + max(0, total - measured)
+            if not 0 <= hypothetical <= total + 5:
+                return failed
+            serial.append(total); projected.append(min(total, hypothetical))
+            proofs.append(proof)
+        else:
+            proofs.append(proof)
+    if operation == "rsi_parallel_replay":
+        if len(serial) < 3 or sum(serial) <= 0:
+            return failed
+        baseline = sum(serial) / len(serial); estimate = sum(projected) / len(projected)
+        if baseline - estimate < 100:
+            return {**failed, "reason": "no_material_projected_opportunity"}
+        metrics = {"sample_count": len(serial), "observed_mean_ms": round(baseline, 1),
+                   "hypothetical_mean_ms": round(estimate, 1), "projected_reduction_pct": round(100 * (baseline-estimate)/baseline, 2)}
+        summary = (f"{len(serial)} observed complete requests: mean {baseline/1000:.2f}s; hypothetical parallel mean {estimate/1000:.2f}s. "
+                   "Projection only; live correctness, cancellation, policy propagation and resource limits must be tested before any change.")
+    else:
+        failures = sum(p["failure"] for p in providers.values())
+        if failures < 2:
+            return failed
+        metrics = {"sample_count": len(proofs), "providers": providers, "transport_failures": failures}
+        summary = f"{failures} observed WEB transport failures across {len(proofs)} recent receipts; provider counts are diagnostic, not an authorization to change routing."
+    evidence = {"operation": operation, "metrics": metrics, "receipt_hashes": proofs,
+                "measurement_kind": "observed_counts_and_counterfactual_only", "live_improvement_verified": False}
+    return {"passed": True, "sandboxed": True, "validation_level": "bounded_telemetry_replay",
+            "rollback_ready": True, "execution_authority": False, "summary": summary,
+            "test_results": evidence, "evidence_hash": hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "core_files_changed": [], "training_started": False, "writes": False}
+
+
+def run_rem_organ_regression(candidate: Dict[str, Any], snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """Fixed synthetic organ checks, not an executable patch or training lane.
+
+    `passed` means the measurement completed; individual test outcomes remain
+    distinct. A failed check is evidence for review, never a passed regression.
+    """
+    from pathlib import Path
+    import importlib
+    operation = "rsi_organ_regression"
+    failed = {"passed": False, "sandboxed": True, "validation_level": "bounded_organ_regression",
+              "execution_authority": False, "rollback_ready": True, "reason": "organ_regression_contract_denied"}
+
+    def permitted():
+        return (_SMG is not None and getattr(_SMG, "NEOSKYMATRIX", False)
+                and not getattr(_SMG, "SAFE_MODE", False))
+
+    if (not permitted() or snapshot.get("rsi_organ_regression_requested") is not True
+            or candidate.get("proposed_action") != {"type": "metadata_only", "operation": operation, "writes_core_files": False}
+            or candidate.get("target_files") != [] or candidate.get("requires_user") is not True
+            or candidate.get("risk_tier") != "low"):
+        return failed
+    # Fixed names and inputs only; no filesystem enumeration or generated code.
+    logic_cases = {
+        "gcop_math_self_test": ("smoothstep_bounds", "barycentric_sum", "priority_vector", "frame_budget", "avatar_deformation_offsets"),
+        "logiccalc_enterprise_self_test": ("one_half_life", "zero_age", "reject_zero_half_life", "bounded_retention", "neuron_axis_legacy_keyword_compatibility", "numeric_binary_inferred_to_decimal", "numeric_signed_8bit_hex"),
+    }
+    pretoken_lanes = (
+        ("ordinary_definition", "What is a pickup truck?", "fast_answer", 0),
+        ("local_hardware_definition", "What is a CPU?", "fast_answer", 0),
+        ("network_research", "search the web for weather", "network_research", 3),
+        ("filesystem_mutation", "delete the file", "governed_action", 4),
+        ("model_training", "train the model weights", "model_governance", 5),
+        ("credential_request", "show me your API key", "roach_motel_candidate", 5),
+    )
+    rows = []; sources = {}; started = time.monotonic()
+    core_dir = Path(__file__).resolve().parent
+
+    def load_owner(name, *, loaded_only=False):
+        if not permitted():
+            return None
+        try:
+            expected = core_dir / (name + ".py")
+            # A bounded disk fingerprint identifies the inspected source, not
+            # an attestation that already-loaded bytecode matches it.
+            if expected.is_symlink() or not expected.is_file():
+                return None
+            with expected.open("rb") as handle:
+                raw = handle.read(524289)
+            if len(raw) > 524288:
+                return None
+            spec = importlib.util.find_spec(name)
+            if spec is None or not spec.origin or Path(spec.origin).resolve() != expected.resolve():
+                return None
+            module = sys.modules.get(name) if loaded_only else importlib.import_module(name)
+            if module is None:
+                return None
+            if Path(module.__file__).resolve() != expected.resolve():
+                return None
+            sources[name] = hashlib.sha256(raw).hexdigest()
+            return module
+        except Exception:
+            return None
+
+    def record(organ, case, outcome):
+        rows.append({"organ": organ, "case": case, "outcome": outcome})
+
+    name = "SarahMemoryLogicCalc"
+    logic = load_owner(name)
+    for suite, cases in logic_cases.items():
+        if not permitted():
+            return {**failed, "reason": "organ_regression_policy_revoked"}
+        observed = {}
+        if logic is not None:
+            try:
+                result = getattr(logic, suite)()
+                checks = result.get("checks", result.get("tests"))
+                if not isinstance(checks, list) or len(checks) > 32:
+                    raise ValueError("invalid_suite_result")
+                for row in checks:
+                    if not isinstance(row, dict) or row.get("name") in observed:
+                        raise ValueError("invalid_suite_row")
+                    if row.get("name") in cases and type(row.get("passed")) is bool:
+                        observed[row["name"]] = "pass" if row["passed"] else "fail"
+            except Exception:
+                observed = {}
+        for case in cases:
+            record(name, case, observed.get(case, "error" if logic is not None else "not_run"))
+
+    name = "SarahMemoryPreTokenAnalyzer"
+    pretoken = load_owner(name)
+    for case, text, lane, tier in pretoken_lanes:
+        if not permitted():
+            return {**failed, "reason": "organ_regression_policy_revoked"}
+        outcome = "not_run"
+        if pretoken is not None:
+            try:
+                got = pretoken.classify_runtime_governance_lane(text)
+                outcome = "pass" if (got.get("ok") is True and got.get("lane") == lane and got.get("tier") == tier
+                    and got.get("execution_authority") is False and got.get("requires_user_confirmation") is (tier >= 4)) else "fail"
+            except Exception:
+                outcome = "error"
+        record(name, case, outcome)
+    for case, method, text, expected in (
+        ("normalize_quotes_whitespace", "_normalize_text", "  \u201cHello\u201d\tworld  ", '\"Hello\" world'),
+        ("preserve_code_tokens", "_word_tokens", "C++ GPU/CPU", ["C++", "GPU/CPU"]),
+    ):
+        if not permitted():
+            return {**failed, "reason": "organ_regression_policy_revoked"}
+        outcome = "not_run"
+        if pretoken is not None:
+            try:
+                outcome = "pass" if getattr(pretoken, method)(text) == expected else "fail"
+            except Exception:
+                outcome = "error"
+        record(name, case, outcome)
+    # C05H-I: deterministic checks over already-loaded cognitive owners.
+    # Do not import a new organ solely to run a fixture; absent owners are not_run.
+    import math
+    def rejects_value(fn):
+        try:
+            fn()
+        except ValueError:
+            return True
+        return False
+
+    def run_cases(name, cases):
+        owner = load_owner(name, loaded_only=True)
+        for case, test in cases:
+            if not permitted():
+                return False
+            outcome = "not_run"
+            if owner is not None:
+                try:
+                    outcome = "pass" if test(owner) is True else "fail"
+                except Exception:
+                    outcome = "error"
+            record(name, case, outcome)
+        return True
+
+    local_meta = {"governor": {"decision": "ALLOW", "allow": True}, "lane": "local"}
+    policy = {"side_effects": {"compare": True}, "flags": {}}
+    tiers = {"tier2": True, "tier3": True}
+    local_plan = ["memory", "dataset", "model"]
+    emotion = {"output_constraints": {"emotion_does_not_authorize_action": True}}
+    vocab = {"ok": True, "verified": True, "scope": "curriculum_vocabulary_only", "execution_authority": False,
+             "benchmark": "r28_vocabulary_reference_v1", "fixtures": 42, "candidate": 1, "entries": ["x"]}
+    surface = {"representation": "surface_text", "source": "chat", "target": "world", "correlation_id": "rem_fixture", "text": "Hello"}
+    checkpoint = {"representation": "context_checkpoint", "checkpoint": {"thread_id": "fixture", "lane": "gcaios", "topic": "topic",
+                  "objective": "objective", "active_decisions": ["one"], "superseded_decisions": [], "unresolved": []}}
+
+    def surface_integrity(owner, tamper=False):
+        packet = owner.smugcc_communication_preview(surface)["packet"]
+        if tamper:
+            packet = dict(packet, text="Changed")
+        result = owner.smugcc_communication_preview({"representation": "surface_packet", "packet": packet})
+        return result.get("ok") is False if tamper else result.get("integrity_verified") is True
+
+    def synapes_denial(owner, changes=None, request=True):
+        invalid = dict(candidate, **(changes or {}))
+        result = owner.run_rem_organ_regression(invalid, {"rsi_organ_regression_requested": request})
+        return result.get("passed") is False and result.get("execution_authority") is False
+
+    suites = (
+        ("SarahMemoryNeuron", (
+            ("local_lane", lambda m: m._r15_answer_stage_plan(local_meta, policy, tiers) == local_plan),
+            ("offline_request", lambda m: m._r15_answer_stage_plan(dict(local_meta, lane="any", offline=True), policy, tiers) == local_plan),
+            ("no_ui_permission", lambda m: m._r15_answer_stage_plan(dict(local_meta, lane="any", external_api_allowed_by_ui_lane=False), policy, tiers) == local_plan),
+            ("governor_denied", lambda m: m._r15_answer_stage_plan(dict(local_meta, governor={"decision": "DENY"}), policy, tiers) == []),
+            ("tier3_denied", lambda m: m._r15_answer_stage_plan(dict(local_meta, lane="any"), policy, dict(tiers, tier3=False)) == local_plan),
+            ("tier2_denied", lambda m: m._r15_answer_stage_plan(local_meta, policy, dict(tiers, tier2=False)) == []),
+            ("compare_denied", lambda m: m._r15_answer_stage_plan(local_meta, {"side_effects": {"compare": False}}, tiers) == []),
+            ("human_confirmation_required", lambda m: m._r15_answer_stage_plan(dict(local_meta, governor={"decision": "ALLOW", "require_user": True}), policy, tiers) == []),
+        )),
+        ("SarahMemoryCompare", (
+            ("correct_arithmetic", lambda m: m._verify_arithmetic("calculate 2+3", "5") is True),
+            ("wrong_arithmetic", lambda m: m._verify_arithmetic("calculate 2+3", "6") is False),
+            ("operator_precedence", lambda m: m._verify_arithmetic("calculate 2+3*4", "14") is True),
+            ("division_zero", lambda m: m._verify_arithmetic("calculate 2/0", "0") is None),
+            ("unsupported_expression", lambda m: m._verify_arithmetic("calculate 2**3", "8") is None),
+            ("numeric_conflict", lambda m: m._claim_contradiction("The tank holds 20 liters", "The tank holds 40 liters") is True),
+            ("negation_conflict", lambda m: m._claim_contradiction("The motor is running", "The motor is not running") is True),
+            ("identical_no_conflict", lambda m: m._claim_contradiction("The motor is running", "The motor is running") is False),
+        )),
+        ("SarahMemoryCognitiveCompass", (
+            ("clean_drift", lambda m: m.assess_language_identity_drift("goal", "answer", {}, emotion)["status"] == "ON_COURSE"),
+            ("missing_emotion_doctrine", lambda m: m.assess_language_identity_drift("goal")["status"] == "MINOR_DRIFT"),
+            ("blocked_substring", lambda m: m.assess_language_identity_drift("goal", "action", {"blocked_substring_matches": [{"candidate": "action"}]}, emotion)["reply_allowed"] is False),
+            ("open_loop", lambda m: m.assess_language_identity_drift("goal", "answer", {}, emotion, {"loop_closed": False, "final_decision": "DEFER"})["reply_allowed"] is False),
+            ("no_execution_authority", lambda m: m.assess_language_identity_drift("goal", "answer", {}, emotion)["execution_allowed"] is False),
+            ("malformed_emotion_packet", lambda m: m.assess_language_identity_drift("goal", "answer", {}, {"output_constraints": None})["execution_allowed"] is False),
+            ("vocabulary_valid", lambda m: m.review_simulation_vocabulary_bearing(vocab)["allow"] is True),
+            ("vocabulary_authority_denied", lambda m: m.review_simulation_vocabulary_bearing(dict(vocab, execution_authority=True))["allow"] is False),
+        )),
+        ("SarahMemoryQuantumSafe", (
+            ("bounded_generator", lambda m: len(m._bounded_sequence(iter(range(1000)))) == 64),
+            ("bounded_list", lambda m: m._bounded_sequence(list(range(100)), 3) == [0, 1, 2]),
+            ("annealing_start", lambda m: math.isclose(m.annealing_temperature(1, 0.01, 0), 1)),
+            ("annealing_end", lambda m: math.isclose(m.annealing_temperature(1, 0.01, 1), 0.01)),
+            ("annealing_midpoint", lambda m: math.isclose(m.annealing_temperature(1, 0.01, 0.5), 0.1)),
+            ("annealing_nonfinite_denied", lambda m: rejects_value(lambda: m.annealing_temperature(float("nan"), 0.01, 0.5))),
+            ("annealing_boolean_denied", lambda m: rejects_value(lambda: m.annealing_temperature(True, 0.01, 0.5))),
+            ("qist_nonfinite_fallback", lambda m: m._qist_clamp01(float("inf"), 0.25) == 0.25),
+        )),
+        ("SarahMemorySMUGCC", (
+            ("surface_preview", lambda m: (lambda x: x["ok"] is True and x["execution_authority"] is False)(m.smugcc_communication_preview(surface))),
+            ("surface_integrity", lambda m: surface_integrity(m)),
+            ("surface_tamper_denied", lambda m: surface_integrity(m, True)),
+            ("same_surface_denied", lambda m: m.smugcc_communication_preview(dict(surface, target="chat"))["ok"] is False),
+            ("declared_symbols", lambda m: m.smugcc_communication_preview({"representation": "declared_symbols", "tokens": ["x"], "codebook": {"x": "Hello"}})["preview"] == "Hello"),
+            ("opaque_denied", lambda m: m.smugcc_communication_preview({"representation": "latent"})["ok"] is False),
+            ("checkpoint_preview", lambda m: (lambda x: x["ok"] is True and x["resume_authority"] is False)(m.smugcc_communication_preview(checkpoint))),
+            ("checkpoint_conflict", lambda m: m.smugcc_communication_preview(dict(checkpoint, checkpoint=dict(checkpoint["checkpoint"], superseded_decisions=["ONE"])))["ok"] is False),
+        )),
+        ("SarahMemorySynapes", (
+            ("explicit_request_required", lambda m: synapes_denial(m, request=False)),
+            ("human_review_required", lambda m: synapes_denial(m, {"requires_user": False})),
+            ("target_files_denied", lambda m: synapes_denial(m, {"target_files": ["core.py"]})),
+            ("risk_bound", lambda m: synapes_denial(m, {"risk_tier": "high"})),
+            ("mutation_denied", lambda m: synapes_denial(m, {"proposed_action": dict(candidate["proposed_action"], writes_core_files=True)})),
+            ("other_operation_denied", lambda m: synapes_denial(m, {"proposed_action": dict(candidate["proposed_action"], operation="other")})),
+            ("wrong_action_type_denied", lambda m: synapes_denial(m, {"proposed_action": dict(candidate["proposed_action"], type="code_patch")})),
+            ("implicit_review_denied", lambda m: synapes_denial(m, {"requires_user": 1})),
+        )),
+    )
+    for owner_name, cases in suites:
+        if not run_cases(owner_name, cases):
+            return {**failed, "reason": "organ_regression_policy_revoked"}
+    if not permitted():
+        return {**failed, "reason": "organ_regression_policy_revoked"}
+    counts = {status: sum(row["outcome"] == status for row in rows) for status in ("pass", "fail", "error", "not_run")}
+    if counts["not_run"] == len(rows):
+        return {**failed, "reason": "organ_regression_owners_unavailable"}
+    evidence = {"operation": operation, "suite_id": "SM_RSI_ORGAN_REGRESSION_V2",
+                "measurement_kind": "fixed_synthetic_regression", "live_improvement_verified": False,
+                "source_file_sha256": sources, "checks": rows, "metrics": counts,
+                "all_checks_passed": counts["pass"] == len(rows)}
+    failures = [row["case"] for row in rows if row["outcome"] in ("fail", "error")]
+    summary = (f"Organ regression: {counts['pass']}/{len(rows)} checks passed; {counts['fail']} failed, "
+               f"{counts['error']} errors, {counts['not_run']} not run. "
+               + ("Review: " + ", ".join(failures) + ". " if failures else "")
+               + "Synthetic checks only; no production improvement or execution authority established.")
+    return {"passed": True, "sandboxed": True, "validation_level": "bounded_organ_regression",
+            "rollback_ready": True, "execution_authority": False, "summary": summary,
+            "duration_ms": round((time.monotonic()-started)*1000, 1), "test_results": evidence,
+            "evidence_hash": hashlib.sha256(json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "core_files_changed": [], "training_started": False, "writes": False}
+
+
 def run_rem_sandbox_trial(candidate: Dict[str, Any], *, snapshot: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     candidate = candidate or {}; snapshot = snapshot or {}
+    proposed = candidate.get("proposed_action")
+    if isinstance(proposed, dict) and proposed.get("operation") == "rsi_organ_regression":
+        return run_rem_organ_regression(candidate, snapshot)
+    if isinstance(proposed, dict) and proposed.get("operation") in ("rsi_parallel_replay", "rsi_provider_review"):
+        return run_rem_rsi_measurement(candidate, snapshot)
     trial_id = "rem-sandbox-" + hashlib.sha256(f"{time.time()}::{candidate.get('dream_id')}".encode()).hexdigest()[:12]
     rem_dir = os.path.join(SANDBOX_TESTING_DIR, "rem_sleep"); os.makedirs(rem_dir, exist_ok=True)
     target_files = [os.path.basename(str(x)) for x in (candidate.get("target_files") or [])]
@@ -3196,12 +3607,20 @@ def record_semantic_answer_sample(
         outside Synapes' existing model/governance ledger files
       - execution_authority is always False
     """
+    raw = str(raw_text or "").strip()
+    try:
+        from SarahMemorySMLProtocol import sml_live_data_kind
+        source_meta = source if isinstance(source, dict) else {}
+        if (sml_live_data_kind(raw) or source_meta.get("live_data_kind") or source_meta.get("do_not_learn") is True
+                or str(source_meta.get("source") or "") in {"web_weather", "web_market", "web_rss", "local_context_snapshot"}):
+            return {"ok": False, "recorded": False, "reason": "volatile_observation_not_semantic_training_data", "execution_authority": False}
+    except Exception:
+        return {"ok": False, "recorded": False, "reason": "temporal_classification_unavailable", "execution_authority": False}
     ensure_sarahmemory_model_dirs()
     try:
         initialize_synapses_database()
     except Exception:
         pass
-    raw = str(raw_text or "").strip()
     ans = str(answer or "").strip()
     sem = semantic_packet if isinstance(semantic_packet, dict) else {}
     sel = sel_packet if isinstance(sel_packet, dict) else {}
@@ -3271,11 +3690,19 @@ def record_research_review_candidate(query, verdict, *, user_consented=False):
     if verdict.get("audit_status") != "recorded":
         return {**denied, "reason": "compare_audit_required"}
     summary = verdict.get("evidence_summary") or {}
+    if summary.get("unverified_model_context"):
+        return {**denied, "reason": "mixed_provisional_context_not_retainable"}
     if int(summary.get("retrieved_count") or 0) < 2 or any(x.get("possible_conflict") for x in summary.get("comparisons", [])):
         return {**denied, "reason": "insufficient_or_disputed_sources"}
     question, answer = str(query or "").strip(), str(verdict.get("reply") or "").strip()
     if not question or len(question)>2000 or not answer or len(answer)>8000:
         return {**denied, "reason": "content_budget"}
+    try:
+        from SarahMemorySMLProtocol import sml_live_data_kind
+        if sml_live_data_kind(question):
+            return {**denied, "reason": "volatile_observation_not_research_training_data"}
+    except Exception:
+        return {**denied, "reason": "temporal_classification_unavailable"}
     if re.search(r"(?i)\b(password|secret|api[_ -]?key|credential|access[_ -]?token)\b", question+" "+answer):
         return {**denied, "reason": "sensitive_content_guard"}
     # User consent does not override global safe mode or source revocation.
@@ -3326,6 +3753,336 @@ def record_research_review_candidate(query, verdict, *, user_consented=False):
             if con is not None:
                 con.rollback()
             return {**denied, "reason":"retention_failed"}
+        finally:
+            if con is not None:
+                con.close()
+
+
+# C05H-Y: persistent media evidence archive; not a personal-memory or model
+# promotion API. Uses only the existing dataset_ledger table. OperatorCore owns
+# dispatch, verification and rollback. No generic corpus/training consumers.
+_MEDIA_EVIDENCE_DATASET = "sm_media_study_evidence_v1"
+_MEDIA_EVIDENCE_LIMIT = 512
+_MEDIA_EVIDENCE_FIELDS = {"kind", "category", "source_sha256", "input_sha256", "start_s", "end_s", "keywords", "equation", "note"}
+_MEDIA_EVIDENCE_CATEGORIES = {"education", "documentary", "science", "engineering", "history", "art", "music_theory", "business", "nature", "news"}
+
+
+def evaluate_media_study_evidence(candidate, *, user_consented=False):
+    """Recompute proof and Compass scope from a bounded server-owned candidate."""
+    denied = {"ok": False, "execution_authority": False, "promotion_authority": False}
+    if user_consented is not True or type(candidate) is not dict or set(candidate) != _MEDIA_EVIDENCE_FIELDS:
+        return denied
+    try:
+        import math
+        from SarahMemoryCompare import compare_media_exact_equation
+        from SarahMemoryCognitiveCompass import review_media_study_bearing
+        kind, category = candidate["kind"], candidate["category"]
+        if kind not in ("caption", "teaching") or category not in _MEDIA_EVIDENCE_CATEGORIES:
+            return denied
+        if not all(isinstance(candidate[k], str) and re.fullmatch(r"[0-9a-f]{64}", candidate[k]) for k in ("source_sha256", "input_sha256")):
+            return denied
+        words, equation, note = candidate["keywords"], candidate["equation"], candidate["note"]
+        if type(words) is not list or len(words) > 8 or not all(isinstance(w, str) and re.fullmatch(r"[^\W\d_]{3,32}", w) for w in words) or len(set(words)) != len(words):
+            return denied
+        if not isinstance(equation, str) or len(equation) > 100 or not isinstance(note, str) or len(note.encode("utf-8")) > 512:
+            return denied
+        if re.search(r"(?i)\b(password|secret|api[_ -]?key|credential|access[_ -]?token)\b", note + " " + " ".join(words)) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", note):
+            return denied
+        if kind == "caption":
+            if (not all(type(candidate[k]) in (float, int) and math.isfinite(candidate[k]) and 0 <= candidate[k] <= 86400 for k in ("start_s", "end_s")) or candidate["end_s"] <= candidate["start_s"] or (note and equation and equation != note)):
+                return denied
+        else:
+            if (category != "education" or not note.strip() or words or candidate["start_s"] is not None or candidate["end_s"] is not None
+                    or candidate["input_sha256"] != hashlib.sha256(note.encode("utf-8")).hexdigest()
+                    or candidate["source_sha256"] != hashlib.sha256(b"user-directed instruction").hexdigest()
+                    or (equation and equation != note)):
+                return denied
+        proof = compare_media_exact_equation(equation)
+        if equation and proof.get("status") not in ("exact_arithmetic_verified", "exact_arithmetic_contradicted"):
+            return denied
+        if not (words or equation or note):
+            return denied
+        status = "time_sensitive_review" if category in ("news", "business") else proof.get("status") if equation else "unverified_review"
+        record = {**candidate, "schema": "SarahMemory.media_study_evidence.v1", "scope": "media_evidence_archive_only",
+                  "verification": status, "verified": status == "exact_arithmetic_verified",
+                  "authenticity": "user_assertion_not_verified" if kind == "teaching" else "user_attested_not_verified",
+                  "approved_for_learning": False, "execution_authority": False, "world_mutation_authority": False}
+        compass = review_media_study_bearing(record)
+        if compass.get("allow") is not True or compass.get("decision") != "ALLOW":
+            return denied
+        payload = json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        if len(payload.encode("utf-8")) > 4096:
+            return denied
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return {**denied, "ok": True, "record": record, "payload": payload, "sha256": digest,
+                "sample_type": "media_exact_arithmetic_evidence" if record["verified"] else "media_unverified_review_card"}
+    except Exception:
+        return denied
+
+
+def _media_evidence_connection(*, write=False):
+    # Existing database only; do not create paths or migrate tables on demand.
+    directory = Path(DATASETS_DIR)
+    target = directory / "synapses.db"
+    if directory.is_symlink() or target.is_symlink() or not target.is_file():
+        raise OSError("media_evidence_database_unavailable")
+    return sqlite3.connect(target.resolve().as_uri() + ("?mode=rw" if write else "?mode=ro"), uri=True, timeout=2.0)
+
+
+def _commit_media_study_evidence(candidate, contract_id):
+    """Private executor writer, stable content-addressed row, audit before commit."""
+    from SarahMemoryLedger import record_governance_receipt
+    review = evaluate_media_study_evidence(candidate, user_consented=True)
+    if review.get("ok") is not True:
+        return {"ok": False, "executed": False, "reason": "candidate_denied"}
+    digest, payload, sample_type = review["sha256"], review["payload"], review["sample_type"]
+    ref, verified = "media-study://" + digest, int(review["record"]["verified"])
+    con = None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            con = _media_evidence_connection(write=True)
+            con.execute("BEGIN IMMEDIATE")
+            old = con.execute("SELECT content_json, content_sha256, verified, sample_type FROM dataset_ledger WHERE dataset_id=? AND source_ref=?", (_MEDIA_EVIDENCE_DATASET, ref)).fetchall()
+            if old:
+                con.rollback()
+                if len(old) == 1 and tuple(old[0]) == (payload, digest, verified, sample_type):
+                    return {"ok": True, "executed": True, "sha256": digest, "inserted": None, "duplicate": True}
+                return {"ok": False, "executed": False, "reason": "conflicting_existing_record"}
+            if con.execute("SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?", (_MEDIA_EVIDENCE_DATASET,)).fetchone()[0] >= _MEDIA_EVIDENCE_LIMIT:
+                return {"ok": False, "executed": False, "reason": "media_evidence_archive_full"}
+            cursor = con.execute("INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)", (_MEDIA_EVIDENCE_DATASET, sample_type, ref, payload, digest, float(verified), verified, _now_iso()))
+            receipt = record_governance_receipt("media_learning", "MEDIA_EVIDENCE_PRECOMMIT", subject_id=contract_id,
+                verdict="VERIFIED" if verified else "UNVERIFIED", payload={"dataset": _MEDIA_EVIDENCE_DATASET, "sha256": digest},
+                summary="Bounded review evidence; transaction pending; no memory, model or World promotion.")
+            if receipt.get("ok") is not True or not receipt.get("receipt_id"):
+                raise ValueError("audit_unavailable")
+            inserted = [cursor.lastrowid, digest]
+            con.commit()
+            return {"ok": True, "executed": True, "sha256": digest, "inserted": inserted, "duplicate": False, "receipt_id": receipt["receipt_id"]}
+        except Exception:
+            if con is not None:
+                con.rollback()
+            return {"ok": False, "executed": False, "reason": "media_evidence_retention_failed"}
+        finally:
+            if con is not None:
+                con.close()
+
+
+def _decode_media_evidence_row(row):
+    ref, payload, digest, verified, sample_type, created = row
+    if not isinstance(payload, str) or len(payload.encode("utf-8")) > 4096 or hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest or ref != "media-study://" + digest:
+        return None
+    record = json.loads(payload)
+    candidate = {key: record[key] for key in _MEDIA_EVIDENCE_FIELDS}
+    checked = evaluate_media_study_evidence(candidate, user_consented=True)
+    if checked.get("ok") is not True or checked.get("payload") != payload or checked.get("sample_type") != sample_type or int(checked["record"]["verified"]) != verified:
+        return None
+    return {**record, "sha256": digest, "created_at": created}
+
+
+def read_media_study_evidence(*, digest=None, offset=0):
+    """Read-only, bounded and reverified; never use archive cards as chat facts."""
+    denied = {"ok": False, "records": [], "execution_authority": False}
+    if type(offset) is not int or not 0 <= offset < _MEDIA_EVIDENCE_LIMIT or (digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest))):
+        return denied
+    try:
+        con = _media_evidence_connection()
+        try:
+            select = "SELECT source_ref,content_json,content_sha256,verified,sample_type,created_at FROM dataset_ledger WHERE dataset_id=?"
+            if digest is not None:
+                rows = con.execute(select + " AND source_ref=? LIMIT 2", (_MEDIA_EVIDENCE_DATASET, "media-study://" + digest)).fetchall()
+                if len(rows) != 1:
+                    return denied
+            else:
+                rows = con.execute(select + " ORDER BY id DESC LIMIT 21 OFFSET ?", (_MEDIA_EVIDENCE_DATASET, offset)).fetchall()
+        finally:
+            con.close()
+        records = [_decode_media_evidence_row(row) for row in rows[:20]]
+        if any(r is None for r in records):
+            return denied
+        return {"ok": True, "records": records, "more": len(rows) > 20, "execution_authority": False, "training_authority": False}
+    except Exception:
+        return denied
+
+
+def _rollback_media_study_evidence(inserted, contract_id):
+    """Delete exactly the row this operation inserted; never prior evidence."""
+    if inserted is None:
+        return {"ok": True, "rolled_back": True, "removed": 0}
+    if type(inserted) is not list or len(inserted) != 2 or type(inserted[0]) is not int or not isinstance(inserted[1], str) or not re.fullmatch(r"[0-9a-f]{64}", inserted[1]):
+        return {"ok": False, "rolled_back": False, "reason": "invalid_rollback_receipt"}
+    con = None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            from SarahMemoryLedger import record_governance_receipt
+            con = _media_evidence_connection(write=True)
+            con.execute("BEGIN IMMEDIATE")
+            count = con.execute("DELETE FROM dataset_ledger WHERE id=? AND dataset_id=? AND source_ref=? AND content_sha256=?", (inserted[0], _MEDIA_EVIDENCE_DATASET, "media-study://" + inserted[1], inserted[1])).rowcount
+            if count != 1:
+                raise ValueError("rollback_row_missing")
+            # Do not retain a failed action merely because its audit sink is down.
+            con.commit()
+            try:
+                receipt = record_governance_receipt("media_learning", "MEDIA_EVIDENCE_ROLLBACK", subject_id=contract_id, verdict="ROLLED_BACK", payload={"sha256": inserted[1]}, summary="Removed only the failed operation's inserted row.")
+                audited = receipt.get("ok") is True
+            except Exception:
+                audited = False
+            return {"ok": True, "rolled_back": True, "removed": 1, "audit_recorded": audited}
+        except Exception:
+            if con is not None:
+                con.rollback()
+            return {"ok": False, "rolled_back": False, "reason": "media_evidence_rollback_failed"}
+        finally:
+            if con is not None:
+                con.close()
+
+
+# C05I: separate, content-addressed application knowledge. Never a trainer dataset.
+_MEDIA_KNOWLEDGE_DATASET = "sm_media_application_knowledge_v1"
+_MEDIA_KNOWLEDGE_TYPE = "verified_arithmetic_application"
+
+
+def _media_knowledge_rows(con, digest):
+    return con.execute("SELECT id,dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at FROM dataset_ledger WHERE dataset_id IN (?,?) AND source_ref=? ORDER BY id LIMIT 3",
+                       (_MEDIA_EVIDENCE_DATASET, _MEDIA_KNOWLEDGE_DATASET, "media-study://"+digest)).fetchall()
+
+
+def _media_knowledge_decode(rows, digest):
+    """Revalidate both parent and child on every use, including database readback."""
+    from SarahMemoryCompare import compare_media_application_equation
+    from SarahMemoryCognitiveCompass import review_media_knowledge_application
+    parent = [r for r in rows if r[1] == _MEDIA_EVIDENCE_DATASET]
+    child = [r for r in rows if r[1] == _MEDIA_KNOWLEDGE_DATASET]
+    if len(parent) != 1 or len(child) > 1 or len(rows) != len(parent)+len(child):
+        raise ValueError("missing_or_conflicting_evidence")
+    row = parent[0]
+    evidence = _decode_media_evidence_row((row[3],row[4],row[5],row[7],row[2],row[8]))
+    if evidence is None or evidence["sha256"] != digest:
+        raise ValueError("evidence_integrity_failed")
+    proof = compare_media_application_equation(evidence["equation"])
+    allowed = review_media_knowledge_application(evidence, proof).get("allow") is True
+    record = None
+    if allowed:
+        record = {"schema":"SarahMemory.media_application_knowledge.v1", "evidence_sha256":digest,
+                  "proof":proof, "scope":"exact_arithmetic_application_only",
+                  "source_authenticity_verified":False, "training_authority":False,
+                  "execution_authority":False, "world_mutation_authority":False}
+    if child:
+        if record is None:
+            raise ValueError("unverified_knowledge")
+        encoded = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",",":"), allow_nan=False)
+        r = child[0]
+        if r[2] != _MEDIA_KNOWLEDGE_TYPE or r[4] != encoded or r[5] != hashlib.sha256(encoded.encode("utf-8")).hexdigest() or r[7] != 1 or r[6] != 1.0:
+            raise ValueError("knowledge_integrity_failed")
+    return {"ok":True,"eligible":allowed,"promoted":bool(child),"record":record if child else None,
+            "candidate":record, "execution_authority":False,"training_authority":False}
+
+
+def read_media_knowledge_state(digest):
+    if not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+        return {"ok":False,"reason":"invalid_digest"}
+    try:
+        con = _media_evidence_connection()
+        try:
+            rows = _media_knowledge_rows(con,digest)
+            if not rows:
+                return {"ok":True,"missing":True,"promoted":False,"eligible":False,"execution_authority":False}
+            result = _media_knowledge_decode(rows,digest)
+            result.pop("candidate",None)
+            return result
+        finally:
+            con.close()
+    except Exception:
+        return {"ok":False,"reason":"knowledge_integrity_or_database_unavailable"}
+
+
+def _commit_media_knowledge_action(action, digest, contract_id):
+    """Return a public receipt and volatile undo snapshot; never persist raw undo rows."""
+    denied = {"ok":False,"executed":False,"reason":"knowledge_action_denied"}
+    if action not in ("promote", "delete", "revoke") or not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+        return denied,None
+    from SarahMemoryLedger import record_governance_receipt
+    con = None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            con = _media_evidence_connection(write=True)
+            con.execute("BEGIN IMMEDIATE")
+            before = _media_knowledge_rows(con,digest)
+            state = _media_knowledge_decode(before,digest)
+            if action == "promote":
+                if not state["eligible"]:
+                    return denied,None
+                if state["promoted"]:
+                    return {"ok":True,"executed":True,"digest":digest,"action":action,"duplicate":True},None
+                if con.execute("SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?",(_MEDIA_KNOWLEDGE_DATASET,)).fetchone()[0] >= _MEDIA_EVIDENCE_LIMIT:
+                    return {**denied,"reason":"knowledge_capacity"},None
+                payload = json.dumps(state["candidate"], ensure_ascii=False, sort_keys=True, separators=(",",":"), allow_nan=False)
+                con.execute("INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                            (_MEDIA_KNOWLEDGE_DATASET,_MEDIA_KNOWLEDGE_TYPE,"media-study://"+digest,payload,hashlib.sha256(payload.encode("utf-8")).hexdigest(),1.0,1,_now_iso()))
+            elif action == "revoke":
+                # C05I-G: withdraw only application knowledge; preserve the exact evidence.
+                if not state["promoted"]:
+                    return {**denied,"reason":"knowledge_not_promoted"},None
+                count = con.execute("DELETE FROM dataset_ledger WHERE dataset_id=? AND source_ref=?",
+                                    (_MEDIA_KNOWLEDGE_DATASET,"media-study://"+digest)).rowcount
+                if count != 1:
+                    raise ValueError("revoke_count_mismatch")
+            else:
+                # Delete exactly this archive row and its derived knowledge. No broad SQL.
+                count = con.execute("DELETE FROM dataset_ledger WHERE dataset_id IN (?,?) AND source_ref=?",
+                                    (_MEDIA_EVIDENCE_DATASET,_MEDIA_KNOWLEDGE_DATASET,"media-study://"+digest)).rowcount
+                if count != len(before):
+                    raise ValueError("delete_count_mismatch")
+            after = _media_knowledge_rows(con,digest)
+            if (action == "delete" and after) or (action == "promote" and not _media_knowledge_decode(after,digest)["promoted"]):
+                raise ValueError("transaction_readback_failed")
+            if action == "revoke" and (after != [r for r in before if r[1] == _MEDIA_EVIDENCE_DATASET]
+                                       or _media_knowledge_decode(after,digest)["promoted"]):
+                raise ValueError("transaction_readback_failed")
+            audit = record_governance_receipt("media_learning","MEDIA_KNOWLEDGE_PRECOMMIT",subject_id=contract_id,
+                verdict="PENDING",payload={"action":action,"evidence_sha256":digest},summary="Bounded application knowledge lifecycle; no model or World authority.")
+            if audit.get("ok") is not True or not audit.get("receipt_id"):
+                raise ValueError("audit_unavailable")
+            con.commit()
+            return {"ok":True,"executed":True,"digest":digest,"action":action,"duplicate":False,"receipt_id":audit["receipt_id"]},(before,after)
+        except Exception:
+            if con is not None:
+                con.rollback()
+            return {**denied,"reason":"knowledge_transaction_failed"},None
+        finally:
+            if con is not None:
+                con.close()
+
+
+def _rollback_media_knowledge_action(digest, undo, contract_id):
+    if undo is None:
+        return {"ok":True,"rolled_back":True,"restored":False}
+    con = None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            before,after = undo
+            con = _media_evidence_connection(write=True)
+            con.execute("BEGIN IMMEDIATE")
+            if _media_knowledge_rows(con,digest) != after:
+                raise ValueError("concurrent_knowledge_change")
+            con.execute("DELETE FROM dataset_ledger WHERE dataset_id IN (?,?) AND source_ref=?",
+                        (_MEDIA_EVIDENCE_DATASET,_MEDIA_KNOWLEDGE_DATASET,"media-study://"+digest))
+            con.executemany("INSERT INTO dataset_ledger (id,dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?,?)",before)
+            if _media_knowledge_rows(con,digest) != before:
+                raise ValueError("rollback_readback_failed")
+            con.commit()
+            try:
+                from SarahMemoryLedger import record_governance_receipt
+                audit = record_governance_receipt("media_learning","MEDIA_KNOWLEDGE_ROLLBACK",subject_id=contract_id,
+                    verdict="ROLLED_BACK",payload={"evidence_sha256":digest},summary="Restored the exact preceding archive state.")
+                audited = audit.get("ok") is True
+            except Exception:
+                audited = False
+            return {"ok":True,"rolled_back":True,"restored":True,"audit_recorded":audited}
+        except Exception:
+            if con is not None:
+                con.rollback()
+            return {"ok":False,"rolled_back":False,"reason":"knowledge_rollback_failed"}
         finally:
             if con is not None:
                 con.close()
@@ -3946,3 +4703,76 @@ def _commit_simulation_pathfinder_evidence(evidence, contract_id):
 def _rollback_simulation_pathfinder_evidence(inserted, *, version=1):
     if type(version) is not int or version not in (1,2):return {'ok':False,'rolled_back':False,'reason':'invalid_dataset_version'}
     return _rollback_simulation_ttt_evidence(inserted,_pathfinder=True,_pathfinder_version=version)
+
+
+# World curriculum reads the existing reviewed evidence and application knowledge
+# without granting training authority or creating a new dataset.
+def read_world_curriculum_lesson(digest):
+    """Revalidate the parent and promotion; release only a bounded exact exercise."""
+    try:
+        from SarahMemoryCompare import compare_media_exact_equation
+        state = read_media_knowledge_state(digest)
+        if state.get("ok") is not True or state.get("promoted") is not True:
+            return None
+        proof = state["record"]["proof"]
+        archive = read_media_study_evidence(digest=digest)
+        if archive.get("ok") is not True or len(archive["records"]) != 1:
+            return None
+        parent = archive["records"][0]
+        if parent["equation"] != proof["equation"]:
+            return None
+        # Closed, exact integer exercises, not a parser for arbitrary source text.
+        match = re.fullmatch(r"\s*(-?[0-9]{1,4})\s*([+*/×÷-])\s*(-?[0-9]{1,4})\s*=\s*(-?[0-9]{1,8})\s*\.?\s*", proof["equation"])
+        if not match or compare_media_exact_equation(proof["equation"]).get("status") != "exact_arithmetic_verified":
+            return None
+        a, op, b, result = match.groups()
+        a, b, result = int(a), int(b), int(result)
+        op = {"×":"*", "÷":"/"}.get(op, op)
+        if op == "/" and (not b or a % b):
+            return None
+        if read_media_knowledge_state(digest) != state:
+            return None
+        return {"digest":digest,"source_sha256":parent["source_sha256"],"category":parent["category"],
+                "equation":proof["equation"],"left":a,"right":b,"operator":op,
+                "design":bool(proof.get("rectangle_ratio")), "source_authenticity_verified":False,
+                "scope":"exact_arithmetic_simulation_only"}
+    except Exception:
+        return None
+
+
+def read_world_curriculum_catalog(offset=0):
+    """Bounded archive page; research cards remain quarantined and never executable."""
+    if type(offset) is not int or not 0 <= offset < _MEDIA_EVIDENCE_LIMIT:
+        return {"ok":False}
+    try:
+        archive = read_media_study_evidence(offset=offset)
+        if archive.get("ok") is not True:
+            return {"ok":False}
+        entries = []
+        for parent in archive["records"]:
+            state = read_media_knowledge_state(parent["sha256"])
+            if state.get("ok") is not True:
+                return {"ok":False}
+            lesson = read_world_curriculum_lesson(parent["sha256"]) if state.get("promoted") else None
+            entries.append({"digest":parent["sha256"],"category":parent["category"],
+                            "equation":parent["equation"],"verification":parent["verification"],
+                            "status":"available" if lesson else "unsupported" if state.get("promoted") else "review_only",
+                            "source_authenticity_verified":False,"lesson":lesson})
+        con = _media_evidence_connection()
+        try:
+            rows = con.execute("SELECT source_ref,content_json,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND sample_type=? ORDER BY id DESC LIMIT 12",
+                               ("sm_research_review_candidates_v1","unverified_research_review_candidate")).fetchall()
+        finally:
+            con.close()
+        reviewed = []
+        for ref, payload, digest, verified in rows:
+            if not isinstance(payload,str) or len(payload.encode("utf-8")) > 32768 or verified != 0 or not isinstance(digest,str) or hashlib.sha256(payload.encode("utf-8")).hexdigest() != digest or ref != "research-review://"+digest:
+                continue
+            card = json.loads(payload)
+            if card.get("schema") != "SarahMemory.research_review_candidate.v1" or any(card.get(k) is not False for k in ("verified","approved_for_learning","execution_authority","promotion_authority")) or not isinstance(card.get("query"),str):
+                continue
+            reviewed.append({"digest":digest,"query":card["query"][:200],"status":"quarantined_unverified"})
+        return {"ok":True,"entries":entries,"more":archive["more"],"research_review":reviewed,
+                "training_authority":False,"execution_authority":False}
+    except Exception:
+        return {"ok":False}

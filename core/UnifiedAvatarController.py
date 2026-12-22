@@ -907,6 +907,141 @@ class UnifiedAvatarController:
             "owner": "UnifiedAvatarController",
         }
 
+    def build_visual_embodiment_packet(self, bridge_state: Dict[str, Any], *, now_monotonic: Optional[float] = None) -> Dict[str, Any]:
+        """One process-local scheduler for visual gestures and existing physical targets.
+
+        Bridge state supplies observed presentation flags only. No external action,
+        model training, filesystem or physical-device authority is granted.
+        """
+        import random
+        now = float(time.monotonic() if now_monotonic is None else now_monotonic)
+        if self.avatar is None or not hasattr(self.avatar, "get_live_avatar_state"):
+            return {"ok": False, "error": "avatar_state_unavailable", "execution_authority": False}
+        semantic = self.avatar.get_live_avatar_state()
+        # Ignore expired events without mutating the underlying state on a read.
+        events = semantic.get("active_events")
+        live_events = {}
+        if isinstance(events, dict):
+            for key, value in list(events.items())[:16]:
+                if not isinstance(value, dict):
+                    continue
+                try:
+                    elapsed = now - float(value.get("started_monotonic", now))
+                    duration = float(value.get("duration_seconds", 0.))
+                    if 0 <= elapsed <= min(30., duration):
+                        live_events[key] = value
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        semantic["active_events"] = live_events
+        for key in ("expression", "speaking", "listening", "thinking", "busy", "diagnostics", "current_action", "life_state", "life_enabled"):
+            if key in bridge_state:
+                semantic[key] = bridge_state[key]
+        observation = bridge_state.get("visual_attention")
+        attention = {"status": "inactive", "execution_authority": False}
+        if isinstance(observation, dict) and observation.get("source") == "webcam_overlay":
+            try:
+                import math
+                age = now - float(observation.get("observed_monotonic", -1000.0))
+                x, y = float(observation.get("x", 0.0)), float(observation.get("y", 0.0))
+                if 0 <= age <= 4.0 and math.isfinite(x) and math.isfinite(y):
+                    attention["status"] = str(observation.get("status") or "unavailable")
+                    context_now, _ = self.avatar.avatar_visual_gesture_options(semantic)
+                    if observation.get("ok") is True and attention["status"] == "face_detected" and context_now not in {"paused", "rest"}:
+                        semantic["gaze_x"] = max(-1.0, min(1.0, x))
+                        semantic["gaze_y"] = max(-1.0, min(1.0, y))
+                        attention.update(status="tracking", frame_id=observation.get("frame_id"))
+                    elif attention["status"] == "face_detected":
+                        attention["status"] = "resting"
+            except (TypeError, ValueError, OverflowError):
+                pass
+        try:
+            import SarahMemoryRhythmCognition as rhythm_module
+            rhythm = rhythm_module.build_avatar_rhythm_state({"source": "UnifiedAvatarController"}, avatar_state=semantic, now_monotonic=now, visual_render_only=True)
+        except Exception:
+            rhythm = {}
+        # Hardware warmth is a presentation cue, never a human emotion inference.
+        # Consume only already-observed data from the loaded governor; do not scan.
+        thermal = {"status": "unavailable", "execution_authority": False}
+        try:
+            import sys
+            read_thermal = getattr(sys.modules.get("SarahMemorySelfAware"), "get_avatar_thermal_observation", None)
+            if callable(read_thermal):
+                thermal = read_thermal()
+        except Exception:
+            pass
+        context, options = self.avatar.avatar_visual_gesture_options(semantic)
+        packet = self.build_live_avatar_parameter_packet(semantic, rhythm, now_monotonic=now)
+        if not packet.get("ok"):
+            return packet
+        thermal = dict(thermal) if isinstance(thermal, dict) else {"status": "unavailable"}
+        thermal["visual_cue"] = "none"
+        if thermal.get("status") in {"warm", "hot"} and context not in {"paused", "rest"}:
+            thermal["visual_cue"] = "thermal_concern"
+            params = packet.get("parameters", {})
+            cue = 0.35 if thermal["status"] == "hot" else 0.16
+            for key in ("brow_left", "brow_right"):
+                params[key] = max(float(params.get(key, 0.0)), cue)
+        packet["thermal"] = thermal
+        # Static pose response is explicitly opted in by the local camera path.
+        # Never override speaking, resting, paused, or active task gestures.
+        mimic = {"status": "inactive", "execution_authority": False}
+        mimic_name = None
+        if isinstance(observation, dict) and observation.get("source") == "webcam_overlay":
+            try:
+                age = now - float(observation.get("observed_monotonic", -1000.0))
+                observed = observation.get("mimic")
+                if 0 <= age <= 4.0 and isinstance(observed, dict):
+                    mimic["status"] = str(observed.get("status", "unavailable"))[:48]
+                    mapping = {"one_hand_raised":"wave", "both_hands_raised":"celebrate", "arms_open":"open_palms"}
+                    if observed.get("ok") is True and context in {"idle", "listening"}:
+                        mimic_name = mapping.get(observed.get("posture"))
+                        if mimic_name: mimic.update(status="responding", posture=observed["posture"])
+            except (TypeError, ValueError, OverflowError):
+                pass
+        with self._live_motion_lock:
+            previous = getattr(self, "_visual_gesture", {})
+            last_mimic = getattr(self, "_visual_mimic_seen", None)
+            if mimic_name != last_mimic:
+                self._visual_mimic_seen = mimic_name
+            else:
+                mimic_name = None  # do not repeat an unchanged observed posture
+            if mimic_name and now - getattr(self, "_visual_mimic_at", -1000.) >= 5.0:
+                self._visual_mimic_at = now
+                previous = {"context": context, "name": mimic_name, "start": now, "duration": 3.0,
+                            "next": now+4.0, "id": int(previous.get("id",0))+1, "strength": .65}
+                self._visual_gesture = previous
+            changed = previous.get("context") != context or now < previous.get("start", now)
+            due = now >= previous.get("next", 0.0)
+            if changed or due:
+                # One-shot state transitions never endlessly replay a greeting or success.
+                if not changed and context in {"greeting", "positive", "uncertain"}:
+                    name = "relaxed"
+                else:
+                    choices = [x for x in options if x != previous.get("name")] or list(options)
+                    name = random.choice(choices)
+                duration = random.uniform(2.8, 4.5) if context in {"speaking", "greeting"} else random.uniform(3.5, 5.5)
+                previous = {"context": context, "name": name, "start": now, "duration": duration,
+                            "next": now + duration + random.uniform(0.7, 2.0),
+                            "id": int(previous.get("id", 0)) + 1, "strength": random.uniform(0.55, 0.85)}
+                self._visual_gesture = previous
+            plan = dict(previous)
+            blink_at = getattr(self, "_visual_blink_at", 0.0)
+            if now > blink_at + 0.24 or blink_at - now > 10.0:
+                blink_at = now + random.uniform(2.5, 6.0)
+                self._visual_blink_at = blink_at
+        # Use an authored clip when the loaded rig offers the named motion;
+        # otherwise the renderer uses the same procedural gesture on its idle base.
+        clip_hint = {"wave": "Wave_One_Hand", "bow": "Formal_Bow", "shrug": "Shrug",
+                     "celebrate": "Cheer_with_Both_Hands", "inspect": "Checkout_Gesture"}.get(plan["name"], "")
+        packet["attention"] = attention
+        packet["mimic"] = mimic
+        packet["motion"] = {"schema": "SarahMemory.avatar.visual_motion.v1", "id": plan["id"],
+                            "clip_hint": clip_hint,
+                            "name": plan["name"], "context": context, "elapsed": max(0., now - plan["start"]),
+                            "duration": plan["duration"], "blink_in": blink_at - now, "strength": 0.0 if context == "paused" else plan["strength"],
+                            "joints": self.avatar.avatar_visual_gesture_targets(plan["name"]), "execution_authority": False}
+        return packet
+
     def build_live_avatar_state_packet(self, *, now_monotonic: Optional[float] = None) -> Dict[str, Any]:
         """Collect persistent AvatarState + RhythmCognition and return physical parameters."""
         if self.avatar is None or not hasattr(self.avatar, "get_live_avatar_state"):
@@ -1121,6 +1256,28 @@ class UnifiedAvatarController:
                 self._rem_state["updated_at"] = datetime.now().isoformat()
             return {"ok": False, "started": False, "checks": checks, "state": self.get_rem_status()}
 
+        try:
+            from SarahMemoryCognitiveCompass import cognitive_workload_claim, cognitive_workload_release
+            token = cognitive_workload_claim("rem")
+        except Exception:
+            token = None
+        if token is None:
+            return {"ok": False, "started": False, "checks": {**checks, "blocked_reason": "cognitive_workload_busy"}, "state": self.get_rem_status()}
+        self._cognitive_rem_token = token
+        try:
+            return self._start_rem_with_workload(reason_text, checks)
+        except Exception:
+            thread = getattr(self, "_rem_thread", None)
+            if thread is not None and thread.is_alive():
+                self._rem_stop_event.set()  # running worker retains lease until its finally
+            else:
+                cognitive_workload_release(token)
+                self._cognitive_rem_token = None
+                with self._rem_lock:
+                    self._rem_state.update(running=False, phase="rem_error", reason="start_failed")
+            return {"ok": False, "started": False, "checks": checks, "state": self.get_rem_status()}
+
+    def _start_rem_with_workload(self, reason_text, checks):
         with self._rem_lock:
             self._rem_stop_event.clear()
             cycle_id = "rem-" + hashlib.sha256(f"{time.time()}::{random.random()}".encode()).hexdigest()[:12]
@@ -1228,8 +1385,12 @@ class UnifiedAvatarController:
     def _run_rem_loop(self) -> None:
         report: Dict[str, Any] = {"cycle_id": self._rem_state.get("cycle_id"), "started_at": datetime.now().isoformat(), "cycles": []}
         try:
+            from SarahMemoryCognitiveCompass import cognitive_workload_checkpoint
             for idx in range(self._rem_cycle_limit()):
                 if self._rem_stop_event.is_set():
+                    break
+                if not cognitive_workload_checkpoint(getattr(self,"_cognitive_rem_token",None)):
+                    report["deferred_reason"] = "foreground_priority"
                     break
                 self._set_rem_avatar_state("rem_dreaming", "sleepy", "dream_cycle")
                 with self._rem_lock:
@@ -1237,6 +1398,9 @@ class UnifiedAvatarController:
                     self._rem_state["updated_at"] = datetime.now().isoformat()
                 cycle_report = self._run_single_rem_cycle(idx + 1)
                 report["cycles"].append(cycle_report)
+                if cycle_report.get("deferred_reason"):
+                    report["deferred_reason"] = cycle_report["deferred_reason"]
+                    break
                 with self._rem_lock:
                     self._rem_state["cycles_completed"] = int(self._rem_state.get("cycles_completed") or 0) + 1
                     self._rem_state["last_report"] = cycle_report
@@ -1251,13 +1415,22 @@ class UnifiedAvatarController:
             report["finished_at"] = datetime.now().isoformat()
             with self._rem_lock:
                 self._rem_state["running"] = False
-                self._rem_state["phase"] = "rem_complete" if not report.get("error") else "rem_error"
+                self._rem_state["phase"] = "rem_error" if report.get("error") else "blocked" if report.get("deferred_reason") else "rem_complete"
+                if report.get("deferred_reason"):
+                    self._rem_state["reason"] = report["deferred_reason"]
                 self._rem_state["updated_at"] = datetime.now().isoformat()
                 reports = list(self._rem_state.get("reports") or [])
                 reports.append(report)
                 self._rem_state["reports"] = reports[-50:]
                 self._rem_state["last_report"] = report
-            self._set_rem_avatar_state("rem_complete", "ready", "cycle_complete")
+            try:
+                self._set_rem_avatar_state("rem_complete", "ready", report.get("deferred_reason", "cycle_complete"))
+            finally:
+                token = getattr(self, "_cognitive_rem_token", None)
+                self._cognitive_rem_token = None
+                if token:
+                    from SarahMemoryCognitiveCompass import cognitive_workload_release
+                    cognitive_workload_release(token)
 
     def _run_lane_with_timeout(self, lane_name: str, fn, kwargs: Dict[str, Any]) -> Dict[str, Any]:
         """Fail closed: Python threads are not cancellable at a hard deadline."""
@@ -1294,6 +1467,32 @@ class UnifiedAvatarController:
         snapshot = self._build_rem_snapshot()
         out: Dict[str, Any] = {"cycle_number": cycle_number, "snapshot": snapshot, "subprocesses": {}, "dreams": [], "results": []}
         out["subprocesses"] = self._run_rem_subprocess_lanes(snapshot)
+        # One bounded read-only observation batch per REM session. Never enable
+        # the general worker lane or reuse an old batch as fresh measurements.
+        if (cycle_number == 1 and not self._rem_stop_event.is_set()
+                and self._neoskymatrix_enabled() and not bool(getattr(globals_module, "SAFE_MODE", False))):
+            snapshot["rsi_organ_regression_requested"] = True
+            started = time.monotonic()
+            try:
+                from SarahMemoryLedger import read_rem_chat_observations
+                batch = read_rem_chat_observations(limit=24)
+                samples = batch.get("samples") or []
+                digest = hashlib.sha256(json.dumps(samples, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                if batch.get("ok") is True and len(samples) >= 3 and digest != self._rem_state.get("rsi_last_batch"):
+                    snapshot["rsi_observations"] = batch
+                    snapshot["rsi_batch_digest"] = digest
+                    reason = f"Read {len(samples)} recent proof-checked receipt observations; no raw chat content or external calls."
+                else:
+                    reason = "No new eligible observation batch." if batch.get("ok") else str(batch.get("reason") or "ledger_unavailable")
+                out["subprocesses"]["rsi_measurement"] = {"ok": batch.get("ok") is True, "summary": reason,
+                    "reason": reason, "duration_ms": round((time.monotonic()-started)*1000, 1),
+                    "sample_count": len(samples), "invalid_proofs": batch.get("invalid_proofs", 0), "execution_authority": False}
+            except Exception:
+                out["subprocesses"]["rsi_measurement"] = {"ok": False, "reason": "bounded_ledger_reader_unavailable", "execution_authority": False}
+        from SarahMemoryCognitiveCompass import cognitive_workload_checkpoint
+        if not cognitive_workload_checkpoint(getattr(self,"_cognitive_rem_token",None)):
+            out["deferred_reason"] = "foreground_priority"
+            return out
         dreams: List[Dict[str, Any]] = []
         try:
             if cognitive_thinker_module and hasattr(cognitive_thinker_module, "generate_rem_dreams"):
@@ -1314,6 +1513,9 @@ class UnifiedAvatarController:
         for dream in dreams:
             if self._rem_stop_event.is_set():
                 break
+            if not cognitive_workload_checkpoint(getattr(self,"_cognitive_rem_token",None)):
+                out["deferred_reason"] = "foreground_priority"
+                break
             result = self._evaluate_rem_dream(dream, snapshot)
             out["results"].append(result)
             with self._rem_lock:
@@ -1324,6 +1526,29 @@ class UnifiedAvatarController:
                     self._rem_state["staged"] = int(self._rem_state.get("staged") or 0) + 1
                 elif "reject" in decision or "deny" in decision or "fail" in decision:
                     self._rem_state["rejected"] = int(self._rem_state.get("rejected") or 0) + 1
+        for result in out["results"]:
+            if (result.get("dream", {}).get("proposed_action") or {}).get("operation") != "rsi_organ_regression":
+                continue
+            trial = result.get("sandbox") or {}
+            measured = trial.get("test_results") or {}
+            counts = measured.get("metrics") or {}
+            out["subprocesses"]["rsi_organ_regression"] = {
+                "ok": measured.get("all_checks_passed") is True,
+                "summary": trial.get("summary") or result.get("reason") or trial.get("reason") or "Organ regression not completed.",
+                "reason": trial.get("reason") or result.get("reason") or "synthetic_organ_regression",
+                "measurement_completed": trial.get("passed") is True,
+                "review_staged": (result.get("promotion") or {}).get("artifact_persisted") is True,
+                "metrics": counts, "duration_ms": trial.get("duration_ms"), "execution_authority": False,
+            }
+            break
+        # Deduplicate only completed review batches in this process; a denied or
+        # interrupted review can be retried after its prerequisites are repaired.
+        rsi_results = [r for r in out["results"] if (r.get("dream", {}).get("proposed_action") or {}).get("operation") in ("rsi_parallel_replay", "rsi_provider_review")]
+        if (snapshot.get("rsi_batch_digest") and rsi_results and not self._rem_stop_event.is_set()
+                and not out.get("deferred_reason")
+                and all(r.get("decision") == "STAGE_FOR_REVIEW" for r in rsi_results)):
+            with self._rem_lock:
+                self._rem_state["rsi_last_batch"] = snapshot["rsi_batch_digest"]
         return out
 
     def _evaluate_rem_dream(self, dream: Dict[str, Any], snapshot: Dict[str, Any]) -> Dict[str, Any]:
@@ -1366,6 +1591,11 @@ class UnifiedAvatarController:
                 or result["sandbox"].get("sandboxed") is not True
                 or not isinstance(result["assurance"], dict) or result["assurance"].get("allow") is not True):
             result["decision"] = "DENY"
+            return result
+        if (dream.get("proposed_action") or {}).get("operation") in ("rsi_parallel_replay", "rsi_provider_review", "rsi_organ_regression") and (
+                self._rem_stop_event.is_set() or not self._neoskymatrix_enabled() or bool(getattr(globals_module, "SAFE_MODE", False))):
+            result["decision"] = "DENY"
+            result["reason"] = "rsi_policy_revoked_or_rem_stopped"
             return result
         if not self._neoskymatrix_enabled():
             result["promotion"] = {
@@ -1520,17 +1750,23 @@ class UnifiedAvatarController:
         try:
             base = Path(AVATAR_3D_DIR).expanduser().resolve()
             candidates = [
+                base / "high" / "SarahMemory_AvatarBootstrap.glb",
                 base / "SarahMemoryAvatar_RigBootstrap.glb",
                 base / "default" / "SarahMemoryAvatar_RigBootstrap.glb",
                 base / "sarahmemory_3d_avatar.glb",
                 base / "sarahmemory_happy_face_ball.glb",
+                base / "low" / "SarahMemoryAvatar_RigBootstrap.glb",
+                base / "high" / "SarahMemoryAvatar_RigBootstrap.glb",
+                base / "SarahMemory_RigBootstrapLOW.glb",
+                base / "SarahMemory_RigBootstrapHI.glb",
             ]
-            model_path = next((p for p in candidates if p.is_file()), candidates[0])
-            exists = model_path.is_file()
+            model_path = next((p for p in candidates if p.is_file() and p.resolve().is_relative_to(base)), candidates[0])
+            exists = model_path.is_file() and model_path.resolve().is_relative_to(base)
+            model_file = model_path.relative_to(base).as_posix()
             return {
                 "renderMode": "gltf_model" if exists else "gold_standard_avatar",
-                "modelUrl": f"/api/avatar/3d/{model_path.name}" if exists else "",
-                "modelFile": model_path.name if exists else "",
+                "modelUrl": f"/api/avatar/3d/{model_file}" if exists else "",
+                "modelFile": model_file if exists else "",
                 "assetContract": "BASE_DIR/resources/avatars/3D",
                 "loaderState": "3D_READY_GOLDSTANDARD_EMBODIED_ENTITY" if exists else "3D_FAILED_FALLBACK_GOLD_REFERENCE",
                 "pose": "stand",
@@ -1550,7 +1786,7 @@ class UnifiedAvatarController:
                 "useRuntimeStage": True,
                 "materialMode": "high_end",
                 "runtimeVisualPriority": "gltf_model",
-                "meshFallbackUrl": f"/api/avatar/3d/{model_path.name}" if exists else "",
+                "meshFallbackUrl": f"/api/avatar/3d/{model_file}" if exists else "",
                 "forceMeshRuntime": bool(exists),
                 "goldReferenceOnly": True,
                 "authoringPolyTarget": 12000000,

@@ -587,6 +587,138 @@ def _has_confirmation(action_contract: Dict[str, Any], governance: Dict[str, Any
     return False
 
 
+# C05I: a single local desktop confirmation scope for archive deletion.
+# The bridge sets this scope only after its existing local/auth/ARILE guard.
+# It is thread-local, never sent over the API, and consumed before the dialog.
+_MEDIA_DELETE_CONTEXT = threading.local()
+_MEDIA_DELETE_PROMPT_LOCK = threading.Lock()
+
+
+def _begin_local_media_delete_request(digest, action="delete"):
+    import re
+    if action not in ("delete","revoke") or not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest) or getattr(_MEDIA_DELETE_CONTEXT,"digest",None) is not None:
+        return False
+    _MEDIA_DELETE_CONTEXT.digest = digest
+    _MEDIA_DELETE_CONTEXT.action = action
+    _MEDIA_DELETE_CONTEXT.grant = None
+    return True
+
+
+def _end_local_media_delete_request():
+    _MEDIA_DELETE_CONTEXT.digest = None
+    _MEDIA_DELETE_CONTEXT.action = None
+    _MEDIA_DELETE_CONTEXT.grant = None
+
+
+def _media_delete_scope_matches(contract):
+    import re
+    try:
+        metadata = contract.get("metadata") or {}
+        packet = metadata.get("media_knowledge") or {}
+        digest = packet.get("digest")
+        return (type(packet) is dict and set(packet) == {"action","digest","consent"} and packet.get("action") in ("delete","revoke")
+                and packet.get("action") == getattr(_MEDIA_DELETE_CONTEXT,"action",None)
+                and packet.get("consent") is True and isinstance(digest,str) and re.fullmatch(r"[0-9a-f]{64}",digest) is not None
+                and digest == getattr(_MEDIA_DELETE_CONTEXT,"digest",None)
+                and contract.get("action_type") == packet["action"]+"_media_knowledge"
+                and contract.get("origin") == "api.server.appmedia.study"
+                and contract.get("executor_name") == "media_knowledge_lifecycle_executor"
+                and contract.get("capability_name") == "media_knowledge_lifecycle"
+                and contract.get("target_ref") == "sm_media_application_knowledge_v1"
+                and contract.get("target") == "synapses.db"
+                and contract.get("execution_mode") == MODE_APPLY and contract.get("risk_level") == RISK_TIER_2
+                and contract.get("required_permissions") == ["FilesystemWrite"]
+                and isinstance(contract.get("contract_id"),str) and bool(contract["contract_id"])
+                and type(contract.get("state_deadline_ts")) in (float,int)
+                and 0 < contract["state_deadline_ts"]-time.time() <= 30
+                and not _flag("SAFE_MODE",True))
+    except Exception:
+        return False
+
+
+def _native_media_delete_confirmation(digest, timeout_ms, action="delete"):
+    """Trusted local Windows dialog; no browser or contract can self-confirm."""
+    if action not in ("delete","revoke") or os.name != "nt" or not 1 <= timeout_ms <= 30000:
+        return False
+    root = None
+    accepted = False
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        verb = "REVOKE" if action == "revoke" else "DELETE"
+        root.title("SarahMemory SecurityGovernor — confirm " + action)
+        root.attributes("-topmost", True)
+        root.resizable(False,False)
+        question = "Withdraw application knowledge but preserve its evidence?" if action == "revoke" else "Remove this evidence and its derived application knowledge?"
+        tk.Label(root,text=question+"\n\nEvidence SHA-256:\n"+digest+"\n\nThis changes the local Synapes archive.\nPrior audit records and backups remain.\nType "+verb+" and choose Confirm to authorize this one operation.",justify="left",padx=18,pady=12).pack()
+        entry = tk.Entry(root,width=24)
+        entry.pack(padx=12,pady=6)
+        def accept():
+            nonlocal accepted
+            if entry.get() == verb:
+                accepted = True
+                root.quit()
+        buttons = tk.Frame(root); buttons.pack(pady=12)
+        tk.Button(buttons,text="Cancel",command=root.quit).pack(side="left",padx=8)
+        tk.Button(buttons,text="Confirm " + action,command=accept).pack(side="left",padx=8)
+        root.protocol("WM_DELETE_WINDOW",root.quit)
+        root.after(timeout_ms,root.quit)
+        entry.focus_set()
+        root.mainloop()
+        return accepted
+    except Exception:
+        return False
+    finally:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+
+def _verify_local_media_delete_confirmation(contract):
+    if not _media_delete_scope_matches(contract):
+        return False
+    digest = _MEDIA_DELETE_CONTEXT.digest
+    action = _MEDIA_DELETE_CONTEXT.action
+    _end_local_media_delete_request()  # exactly one attempt, no replay
+    if not _MEDIA_DELETE_PROMPT_LOCK.acquire(blocking=False):
+        return False
+    try:
+        remaining = min(30000,int((contract["state_deadline_ts"]-time.time())*1000))
+        if remaining <= 0 or not (_native_media_delete_confirmation(digest,remaining) if action == "delete" else _native_media_delete_confirmation(digest,remaining,action)):
+            return False
+        if time.time() >= contract["state_deadline_ts"] or _flag("SAFE_MODE",True):
+            return False
+        from SarahMemoryLedger import record_governance_receipt
+        receipt = record_governance_receipt("media_learning","MEDIA_KNOWLEDGE_LOCAL_DELETE_CONFIRMED" if action == "delete" else "MEDIA_KNOWLEDGE_LOCAL_REVOKE_CONFIRMED",
+            subject_id=contract["contract_id"],verdict="OPERATOR_CONFIRMED",risk="medium",
+            payload={"action":action,"evidence_sha256":digest},summary="Explicit native local desktop confirmation; one selected archive record only.")
+        if receipt.get("ok") is True and receipt.get("receipt_id"):
+            _MEDIA_DELETE_CONTEXT.grant = (contract["contract_id"],digest,contract["state_deadline_ts"],action)
+            return True
+        return False
+    except Exception:
+        return False
+    finally:
+        _MEDIA_DELETE_PROMPT_LOCK.release()
+
+
+def _consume_local_media_delete_confirmation(contract):
+    grant = getattr(_MEDIA_DELETE_CONTEXT,"grant",None)
+    _MEDIA_DELETE_CONTEXT.grant = None
+    try:
+        if grant is None or grant != (contract["contract_id"],contract["metadata"]["media_knowledge"]["digest"],contract["state_deadline_ts"],contract["metadata"]["media_knowledge"]["action"]):
+            return False
+        _MEDIA_DELETE_CONTEXT.digest = grant[1]
+        _MEDIA_DELETE_CONTEXT.action = grant[3]
+        return _media_delete_scope_matches(contract)
+    except Exception:
+        return False
+    finally:
+        _end_local_media_delete_request()
+
+
 def _rollback_present(action_contract: Dict[str, Any]) -> bool:
     rollback_plan = action_contract.get("rollback_plan") or []
     return bool(isinstance(rollback_plan, list) and len(rollback_plan) > 0)
@@ -833,8 +965,23 @@ def evaluate_action(action_contract: Dict[str, Any], governance: Optional[Dict[s
         review.risk_factors.append("neosky_not_armed")
         review.reasons.append("Self-evolution or privileged self-modification requires NEOSKYMATRIX + DEVELOPERSMODE.")
 
-    # Privileged/destructive apply requires confirmation.
-    if _indicates_destructive_or_privileged(contract) and policy.get("require_confirmation_for_privileged", True) and review.execution_mode == MODE_APPLY and not _has_confirmation(contract, governance):
+    # C05I: a narrowly scoped deletion must receive independently observed local
+    # desktop consent, even if a general confirmation preference were disabled.
+    media_delete_confirmed = False
+    if contract.get("action_type") in ("delete_media_knowledge","revoke_media_knowledge") and review.execution_mode == MODE_APPLY:
+        if review.allow and _rollback_present(contract):
+            media_delete_confirmed = _verify_local_media_delete_confirmation(contract)
+        if not media_delete_confirmed and review.allow:
+            review.decision = DECISION_REQUIRE_USER
+            review.allow = False
+            review.require_user = True
+            review.risk_factors.append("local_media_delete_confirmation_missing")
+            review.reasons.append("Selected archive deletion or knowledge revocation requires native local desktop confirmation.")
+        if media_delete_confirmed:
+            review.meta["user_confirmation_verified"] = True
+    # Privileged/destructive apply requires confirmation. Generic self-claims
+    # remain rejected. Only this security-owner observed exact action qualifies.
+    if _indicates_destructive_or_privileged(contract) and policy.get("require_confirmation_for_privileged", True) and review.execution_mode == MODE_APPLY and not (media_delete_confirmed or _has_confirmation(contract, governance)):
         review.decision = DECISION_REQUIRE_USER
         review.allow = False
         review.require_user = True
@@ -895,6 +1042,8 @@ def evaluate_action(action_contract: Dict[str, Any], governance: Optional[Dict[s
 
     out = review.to_dict()
     out["caller_identity"] = out.pop("caller")
+    if media_delete_confirmed and review.allow:
+        out["user_confirmation_verified"] = True
     return out
 
 

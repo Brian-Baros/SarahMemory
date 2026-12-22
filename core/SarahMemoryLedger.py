@@ -533,6 +533,113 @@ def get_governance_receipts(
     return out
 
 
+def read_rem_chat_observations(limit: int = 24) -> Dict[str, Any]:
+    """Bounded, local, read-only measurement feed for REM. No raw chat content.
+
+    Check each selected receipt using the existing proof mechanism; this is not
+    a full chain verification or production authentication attestation.
+    """
+    import math
+    cap = max(1, min(24, int(limit)))
+    result = {"ok": False, "samples": [], "scanned": 0, "invalid_proofs": 0,
+              "skipped": 0, "coverage": "recent_receipts_only", "execution_authority": False}
+    if config is None or not getattr(config, "SARAH_LEDGER_RECEIPTS_ENABLED", True):
+        result["reason"] = "ledger_disabled_or_config_unavailable"
+        return result
+    if getattr(config, "SAFE_MODE", False) or not getattr(config, "NEOSKYMATRIX", False):
+        result["reason"] = "rem_measurement_policy_denied"
+        return result
+    path = Path(MASTER_DB)
+    if not path.is_file():
+        result["reason"] = "ledger_not_present"
+        return result
+    conn = None
+    try:
+        deadline = time.monotonic() + 0.25
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.1)
+        conn.row_factory = sqlite3.Row
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        # Limit the selected rows and bytes. Do not initialize, migrate or scan other stores.
+        rows = conn.execute("""SELECT receipt_id,ts,timestamp,schema_name,domain,event_type,
+            subject_id,task_id,conversation_id,lane,verdict,risk,retention_class,payload_hash,
+            payload_ref,summary,previous_hash,receipt_hash,
+            CASE WHEN length(metadata_json)<=16000 THEN metadata_json ELSE NULL END AS metadata_json
+            FROM governance_receipts WHERE domain=? AND event_type=?
+            ORDER BY ts DESC,rowid DESC LIMIT ?""", ("chat_history", "CHAT_QUERY_RECEIPT", cap)).fetchall()
+        seen = set()
+        def duration(value):
+            return round(float(value), 3) if type(value) in (int, float) and math.isfinite(value) and 0 <= value <= 600000 else None
+        for row in rows:
+            result["scanned"] += 1
+            item = dict(row)
+            if not item.get("metadata_json"):
+                result["skipped"] += 1
+                continue
+            try:
+                metadata = json.loads(item.pop("metadata_json"))
+                proof = item.pop("receipt_hash")
+                body = {**item, "metadata": metadata}
+                if not isinstance(metadata, dict) or not isinstance(proof, str) or not hmac.compare_digest(_tx_proof(body), proof):
+                    result["invalid_proofs"] += 1
+                    continue
+                trace = metadata.get("source_execution_trace")
+                if not isinstance(trace, dict) or trace.get("schema") != "SM_CHAT_SOURCE_EXECUTION_V1":
+                    result["skipped"] += 1
+                    continue
+                rid = trace.get("request_id")
+                mode = trace.get("requested_source")
+                total = duration(trace.get("duration_ms"))
+                if (not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f]{16,64}", rid)
+                        or rid in seen or mode not in ("any", "auto", "local", "web", "api")
+                        or total is None or metadata.get("communication_target") != "gcaios"):
+                    result["skipped"] += 1
+                    continue
+                raw_stages = trace.get("stages")
+                if not isinstance(raw_stages, list) or not raw_stages:
+                    result["skipped"] += 1
+                    continue
+                stages = []
+                stage_names = set()
+                for stage in raw_stages[:5]:
+                    if not isinstance(stage, dict):
+                        continue
+                    name = stage.get("stage")
+                    ms = duration(stage.get("duration_ms"))
+                    if name not in ("memory", "dataset", "model", "web", "api") or name in stage_names or ms is None:
+                        continue
+                    stage_names.add(name)
+                    outcome = stage.get("outcome")
+                    safe_outcome = outcome if outcome in ("miss", "accepted", "candidate", "restricted", "evidence_budget_exhausted", "error") else "other"
+                    clean = {"stage": name, "duration_ms": ms, "outcome": safe_outcome}
+                    if name == "web":
+                        attempts = stage.get("web_attempts")
+                        clean["web_attempts"] = [{"host": a["host"], "outcome": a["outcome"],
+                            "http_status": a.get("http_status") if type(a.get("http_status")) is int and 100 <= a["http_status"] <= 599 else None}
+                            for a in (attempts[:8] if isinstance(attempts, list) else []) if isinstance(a, dict)
+                            and a.get("host") in ("en.wikipedia.org", "www.thefreedictionary.com", "duckduckgo.com")
+                            and a.get("outcome") in ("http_error", "timeout", "provider_cooldown", "json_received", "html_received", "transport_error")]
+                    stages.append(clean)
+                if not stages:
+                    result["skipped"] += 1
+                    continue
+                seen.add(rid)
+                result["samples"].append({"request_id": rid, "receipt_hash": proof,
+                    "requested_source": mode, "duration_ms": total, "stages": stages,
+                    "answer_returned": trace.get("status") == "answer_returned" and bool(trace.get("returned_sources")),
+                    "restricted": bool(trace.get("network_restrictions")),
+                    "cache_hit": trace.get("research_cache_hit") is True})
+            except (TypeError, ValueError, KeyError, OverflowError):
+                result["skipped"] += 1
+        result["ok"] = True
+        result["reason"] = "bounded_receipt_observations"
+    except (OSError, sqlite3.Error, ValueError):
+        result.update(ok=False, samples=[], reason="ledger_read_unavailable_or_budget_exceeded")
+    finally:
+        if conn is not None:
+            conn.close()
+    return result
+
+
 def get_governance_receipt_ids_for_task(task_id: str, *, domain: str = "terminal_agent", limit: int = 50) -> List[str]:
     """Return compact receipt IDs for UI/API response packets.
 

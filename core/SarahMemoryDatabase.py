@@ -454,6 +454,8 @@ def _sm_is_low_quality_cached_answer(text: str) -> bool:
         "i don't know how to respond",
         "i do not know how to respond",
         "no engine produced an answer",
+        "i could not establish an answer",
+        "the knowledge gap remains unresolved",
         "provide more constraints",
         "enable an applicable tier",
         "still researching",
@@ -1016,6 +1018,57 @@ def init_database():
         return None
 
 # --- QA Cache Helpers ---
+def get_verified_exact_answer(query):
+    """Recall a previously verified exact local QA record, not new factual proof.
+
+    Strictly read-only. Ambiguous, uncertain, volatile and legacy rows are held.
+    The exact-key lookup uses the existing query index, when present.
+    """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryDatabase")
+    except Exception:
+        pass
+    q = str(query or "").strip()
+    if not q or len(q) > 700 or _sm_is_volatile_body_fact_query(q):
+        return None
+    try:
+        if not bool(getattr(config, "LOCAL_DATA_ENABLED", True)):
+            return None
+        from pathlib import Path
+        path = Path(DB_PATH).resolve()
+        if not path.is_file():
+            return None
+        from contextlib import closing
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as conn:
+            deadline = time.monotonic() + 0.2
+            conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+            # Do not scan a legacy cache with no exact-key index.
+            indexes = conn.execute("PRAGMA index_list('qa_cache')").fetchall()
+            if not any(row[1] == "idx_qa_cache_query" for row in indexes):
+                return None
+            rows = conn.execute("""SELECT ai_answer, source, source_type, verification_state, verifier
+                FROM qa_cache INDEXED BY idx_qa_cache_query WHERE query = ?
+                AND verified = 1 AND UPPER(verification_state) IN ('VERIFIED','PASS')
+                AND COALESCE(volatile,0)=0 AND COALESCE(do_not_learn,0)=0 LIMIT 9""", (q,)).fetchall()
+        if not rows or len(rows) > 8:
+            return None
+        answers = set()
+        for answer, source, source_type, state, verifier in rows:
+            if (not verifier or not str(verifier).strip() or not str(source or "").strip()
+                    or "demo" in (str(source) + " " + str(source_type)).lower()
+                    or _sm_is_low_quality_cached_answer(answer) or _sm_is_volatile_body_fact_query(answer)):
+                return None
+            answers.add(re.sub(r"\s+", " ", str(answer).strip()))
+        if len(answers) != 1:
+            return None
+        _theme_memory_mark("QA reads")
+        return {"query": q, "answer": next(iter(answers)), "source": "verified_local_qa_cache",
+                "verification_state": "RETAINED_VERIFIED", "execution_authority": False}
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+
+
 def search_answers(query, *, include_unverified: bool = False, return_records: bool = False):
     """Unified verified-first search over local QA cache and optional cloud cache."""
     if _sm_is_volatile_body_fact_query(query):
@@ -1027,7 +1080,7 @@ def search_answers(query, *, include_unverified: bool = False, return_records: b
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         ranked = []
-        verified_filter = "" if include_unverified else " AND COALESCE(verified,0)=1 AND UPPER(COALESCE(verification_state,'')) IN ('VERIFIED','PASS','PASS_WITH_UNCERTAINTY')"
+        verified_filter = "" if include_unverified else " AND COALESCE(verified,0)=1 AND UPPER(COALESCE(verification_state,'')) IN ('VERIFIED','PASS') AND COALESCE(do_not_learn,0)=0 AND COALESCE(volatile,0)=0"
         cursor.execute(
             "SELECT query, ai_answer, COALESCE(hit_score, 0), COALESCE(source,''), COALESCE(source_type,''), COALESCE(verification_state,'UNVERIFIED'), COALESCE(verified,0) FROM qa_cache WHERE (query LIKE ? OR ai_answer LIKE ?)" + verified_filter + " ORDER BY hit_score DESC LIMIT 25",
             ('%' + str(query or '') + '%', '%' + str(query or '') + '%')
@@ -1102,10 +1155,11 @@ def store_answer(
         logger.info("[V9.0][CACHE_GUARD] QA cache store blocked for low-quality fallback answer.")
         return False
     timestamp = dt.now().isoformat()
-    verified_i = 1 if bool(verified) or str(verification_state or '').upper() in {"VERIFIED", "PASS", "PASS_WITH_UNCERTAINTY"} else 0
-    state = str(verification_state or ("VERIFIED" if verified_i else "UNVERIFIED")).upper()
-    if bool(do_not_learn) and not verified_i:
+    state = str(verification_state or "UNVERIFIED").upper()
+    verified_i = int(bool(verified) and state in {"VERIFIED", "PASS"} and not do_not_learn)
+    if not verified_i:
         state = "UNVERIFIED"
+        do_not_learn = True
     try:
         ensure_qa_cache_schema(DB_PATH)
         conn = sqlite3.connect(DB_PATH)
@@ -1182,19 +1236,18 @@ def record_qa_feedback(query, score, feedback, timestamp=None):
         if not timestamp:
             timestamp = dt.now().isoformat()
         ensure_qa_cache_schema(DB_PATH)
-        numeric_score = float(score or 0)
-        promote = numeric_score >= 1.0 or numeric_score >= 80.0 or str(feedback or "").upper().startswith(("VERIFIED", "PASS"))
-        state = "VERIFIED" if promote else "UNVERIFIED"
+        # A score or label is not an independent verifier. Keep the existing
+        # verification state intact; record feedback only on the exact query.
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         cursor.execute(
             """UPDATE qa_cache
-               SET hit_score = ?, feedback = ?, timestamp = ?, verification_state = ?, verified = ?, verifier = COALESCE(NULLIF(verifier,''),'record_qa_feedback'), verified_ts = CASE WHEN ?=1 THEN ? ELSE verified_ts END
-               WHERE query LIKE ?""",
-            (score, feedback, timestamp, state, 1 if promote else 0, 1 if promote else 0, timestamp, '%' + str(query or '') + '%')
+               SET hit_score = ?, feedback = ?, timestamp = ?
+               WHERE query = ?""",
+            (score, feedback, timestamp, str(query or '').strip())
         )
         conn.commit(); conn.close()
-        logger.info(f"Recorded feedback on QA entry: {query} | Score: {score} | State: {state} | Time: {timestamp}")
+        logger.info(f"Recorded feedback on QA entry: {query} | Score: {score} | Time: {timestamp}")
         return True
     except Exception as e:
         logger.error(f"Error recording QA feedback: {e}")
@@ -1821,6 +1874,11 @@ import numpy as np
 
 def vector_search_qa_cache(query_text, top_n=1):
     """Vector-based semantic search on QA cache memory (query + answer)."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryDatabase")
+    except Exception:
+        pass
     conn = None
     try:
         model = get_active_sentence_model()
@@ -1830,7 +1888,7 @@ def vector_search_qa_cache(query_text, top_n=1):
 
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
-        cursor.execute("SELECT query, ai_answer FROM qa_cache")
+        cursor.execute("SELECT query, ai_answer FROM qa_cache WHERE COALESCE(verified,0)=1 AND UPPER(COALESCE(verification_state,'')) IN ('VERIFIED','PASS') AND COALESCE(do_not_learn,0)=0 AND COALESCE(volatile,0)=0")
         entries = cursor.fetchall()
 
         results = []
@@ -2155,7 +2213,14 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
     Returns:
       dict with ok, hits, db_count, tables_checked, errors.
     """
-    started = time.time()
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryDatabase")
+    except Exception:
+        pass
+    import re
+    started = time.monotonic()
+    deadline = started + max(0.01, float(time_budget_sec))
     q = str(query or "").strip()
     out = {
         "ok": False,
@@ -2178,14 +2243,18 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
 
     root = getattr(config, "DATASETS_DIR", DATASETS_DIR)
     try:
-        db_files = [f for f in sorted(os.listdir(root)) if f.lower().endswith(".db")]
+        db_files = [f for f in sorted(os.listdir(root)) if f.lower().endswith(".db")
+                    and not _sm_dataset_db_skip_name(f)
+                    and f.lower() not in {"meta.db", "user_profile.db", "user_auth.db", "user_preferences.db"}]
+        # Prioritize the existing general knowledge owner before unrelated domain pools.
+        db_files.sort(key=lambda f: (f.lower() != "ai_learning.db", f.lower()))
     except Exception as exc:
         out["errors"].append(f"datasets_dir_unavailable:{exc}")
         return out
 
     hits = []
     for db_file in db_files[:max(1, int(max_db_files))]:
-        if time.time() - started > float(time_budget_sec):
+        if time.monotonic() >= deadline:
             break
         if _sm_dataset_db_skip_name(db_file):
             continue
@@ -2200,16 +2269,26 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
         out["db_count"] += 1
         conn = None
         try:
-            uri = f"file:{db_path}?mode=ro"
-            conn = sqlite3.connect(uri, uri=True, timeout=0.25)
+            from pathlib import Path
+            if os.path.islink(db_path):
+                continue
+            uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+            conn = sqlite3.connect(uri, uri=True, timeout=min(0.25, max(0.01, deadline - time.monotonic())))
+            conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             cur = conn.cursor()
             cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-            tables = [str(r[0]) for r in cur.fetchall() if r and r[0]][:int(max_tables_per_db)]
+            tables = [str(r[0]) for r in cur.fetchall() if r and r[0]]
+            tables.sort(key=lambda t: (t.lower() != "knowledge_base", t.lower()))
+            tables = tables[:int(max_tables_per_db)]
             for table in tables:
-                if time.time() - started > float(time_budget_sec):
+                if time.monotonic() >= deadline:
                     break
                 t_low = table.lower()
-                if any(k in t_low for k in ("log", "audit", "event", "migration", "ticket", "session")):
+                # R15: cache provenance must be resolved by the exact-memory owner,
+                # never by concatenating the question, answer and status columns.
+                compact_table = re.sub(r"[^a-z0-9]", "", t_low)
+                if ("qacache" in compact_table or "datasetledger" in compact_table
+                        or any(k in t_low for k in ("log", "audit", "event", "migration", "ticket", "session", "history", "auth", "credential", "password", "secret", "preference", "registry", "training", "eval", "quarantine", "passport", "agent", "receipt", "response"))):
                     continue
                 try:
                     cur.execute(f"PRAGMA table_info({_sm_quote_identifier(table)})")
@@ -2226,17 +2305,39 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
                     if not text_cols:
                         continue
                     out["tables_checked"] += 1
+                    # Restrict retrieval to content-bearing fields; do not concatenate
+                    # prompts, status, identities or other metadata into answers.
+                    lower = {c.lower(): c for c in text_cols}
+                    answer_cols = [lower[k] for k in ("definition", "answer", "content", "description", "summary", "text", "body") if k in lower]
+                    if not answer_cols:
+                        continue
                     first_term = next((t for t in terms if " " not in t), terms[-1])
-                    where = " OR ".join([f"{_sm_quote_identifier(c)} LIKE ?" for c in text_cols])
-                    sql = f"SELECT {', '.join(_sm_quote_identifier(c) for c in text_cols)} FROM {_sm_quote_identifier(table)} WHERE {where} LIMIT ?"
-                    params = [f"%{first_term}%" for _ in text_cols] + [int(max_rows_per_table)]
-                    cur.execute(sql, params)
+                    category = lower.get("category")
+                    topic = " ".join(t for t in terms if " " not in t)
+                    if db_file.lower() == "ai_learning.db" and t_low == "knowledge_base" and category:
+                        # The existing schema stores category/content. Exclude demo
+                        # fixtures and unverified/research-review buckets by default.
+                        cat = _sm_quote_identifier(category)
+                        value = _sm_quote_identifier(answer_cols[0])
+                        sql = (f"SELECT substr({value}, 1, 1201) FROM {_sm_quote_identifier(table)} "
+                               f"WHERE lower(trim({cat})) IN (?, ?) LIMIT ?")
+                        cur.execute(sql, (topic, "definition:" + topic, int(max_rows_per_table)))
+                    else:
+                        # Avoid unbounded short-token substring scans. Exact topic
+                        # lookup above remains available for ordinary short nouns.
+                        if _sm_terms_are_short_or_noisy(terms):
+                            continue
+                        where = " OR ".join(f"{_sm_quote_identifier(c)} LIKE ?" for c in answer_cols)
+                        sql = f"SELECT {', '.join('substr(' + _sm_quote_identifier(c) + ', 1, 1201)' for c in answer_cols)} FROM {_sm_quote_identifier(table)} WHERE {where} LIMIT ?"
+                        cur.execute(sql, [f"%{first_term}%" for _ in answer_cols] + [int(max_rows_per_table)])
                     for row in cur.fetchall():
                         row_text = " ".join(str(v) for v in row if v is not None)
                         if not row_text.strip():
                             continue
                         if _sm_is_low_quality_cached_answer(row_text):
                             continue
+                        if db_file.lower() == "ai_learning.db" and t_low == "knowledge_base" and category:
+                            row_text = topic + ": " + row_text
                         score = _sm_dataset_score(q, row_text)
                         if score < 0.42:
                             continue
@@ -2267,7 +2368,7 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
     hits.sort(key=lambda h: float(h.get("score") or 0.0), reverse=True)
     out["hits"] = hits[:int(max_hits)]
     out["ok"] = bool(out["hits"])
-    out["latency_ms"] = int((time.time() - started) * 1000)
+    out["latency_ms"] = int((time.monotonic() - started) * 1000)
     return out
 
 
@@ -2839,6 +2940,11 @@ def store_response_history(*args, **kwargs):
       - canonical/raw truth is stored internally
       - presentation answer is stored separately and is the user-facing form
     """
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryDatabase")
+    except Exception:
+        pass
     try:
         import os
         import json

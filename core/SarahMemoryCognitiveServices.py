@@ -159,6 +159,16 @@ def _bool_flag(value: Any) -> bool:
     return False
 
 
+def _cognitive_online_enabled() -> bool:
+    """Explicit operator opt-in when older Globals lacks the online flag.
+
+    An existing config value (including False) takes precedence. This does
+    not override locality, feature, consent or per-request governor gates.
+    """
+    return _bool_flag(getattr(config, "COGNITIVE_ONLINE_ENABLED",
+                              os.getenv("SARAH_COGNITIVE_ONLINE_ENABLED", "false")))
+
+
 def _datasets_dir() -> str:
     try:
         return getattr(
@@ -546,7 +556,7 @@ def get_cognitive_policy_snapshot() -> Dict[str, Any]:
         "context_engine_enabled": bool(
             getattr(config, "CONTEXT_ENGINE_ENABLED", getattr(config, "ENABLE_CONTEXT_BUFFER", True))
         ),
-        "cognitive_online_enabled": _bool_flag(getattr(config, "COGNITIVE_ONLINE_ENABLED", False)),
+        "cognitive_online_enabled": _cognitive_online_enabled(),
         "kill_switch_neoskymatrix": _bool_flag(getattr(config, "NEOSKYMATRIX", False)),
     }
     try:
@@ -2143,7 +2153,7 @@ def process_cognitive_request_text(request_text: str) -> Any:
         log_cognitive_event("LocalCognitiveSuggestion", "Matched local cognitive data", meta={"text": request_text})
         return local_result
 
-    if bool(getattr(config, "COGNITIVE_ONLINE_ENABLED", False)):
+    if _cognitive_online_enabled():
         return "Online cognition is enabled, but no provider is wired in this governor module."
 
     return "I'm sorry, I couldn't process that request at this time."
@@ -2168,7 +2178,7 @@ def analyze_text(text: str) -> Dict[str, Any]:
     Legacy sentiment analyzer (Microsoft Cognitive Services) - governed.
     OFF by default and requires COGNITIVE_ONLINE_ENABLED + explicit consent from caller.
     """
-    if not bool(getattr(config, "COGNITIVE_ONLINE_ENABLED", False)):
+    if not _cognitive_online_enabled():
         return {"error": "Online cognitive services are disabled (COGNITIVE_ONLINE_ENABLED is OFF)."}
     if _looks_like_placeholder_key(TEXT_ANALYSIS_KEY):
         return {"error": "Online cognitive key not configured."}
@@ -2180,7 +2190,7 @@ def analyze_image(image_path: str) -> Dict[str, Any]:
     Legacy image analyzer (Microsoft Cognitive Services) - governed.
     OFF by default and requires COGNITIVE_ONLINE_ENABLED + explicit consent from caller.
     """
-    if not bool(getattr(config, "COGNITIVE_ONLINE_ENABLED", False)):
+    if not _cognitive_online_enabled():
         return {"error": "Online cognitive services are disabled (COGNITIVE_ONLINE_ENABLED is OFF)."}
     if not os.path.exists(image_path):
         return {"error": "Image file not found."}

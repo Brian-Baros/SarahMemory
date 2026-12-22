@@ -846,6 +846,437 @@ class Unit:
     factor_to_si: float  # multiply to SI base
     dim: Dimension
 
+# Canonical conversion keyword tables migrated from WebSYM (legacy keys preserved).
+_SM_UNIT_DIM = {
+    '"': 'length',
+    "'": 'length',
+    'acre': 'area',
+    'acres': 'area',
+    'atm': 'pressure',
+    'atmosphere': 'pressure',
+    'atmospheres': 'pressure',
+    'b': 'data/information',
+    'bar': 'pressure',
+    'barrel': 'volume',
+    'barrels': 'volume',
+    'bars': 'pressure',
+    'bbl': 'volume',
+    'bit': 'data/information',
+    'bits': 'data/information',
+    'british thermal unit': 'energy',
+    'btu': 'energy',
+    'byte': 'data/information',
+    'bytes': 'data/information',
+    'c': 'temperature',
+    'cal': 'energy',
+    'calorie': 'energy',
+    'calories': 'energy',
+    'carat': 'mass/weight',
+    'carats': 'mass/weight',
+    'cc': 'volume',
+    'celsius': 'temperature',
+    'centimeter': 'length',
+    'centimeters': 'length',
+    'centuries': 'time',
+    'century': 'time',
+    'cm': 'length',
+    'cm2': 'area',
+    'cm3': 'volume',
+    'cm²': 'area',
+    'cm³': 'volume',
+    'ct': 'mass/weight',
+    'cubic centimeter': 'volume',
+    'cubic centimeters': 'volume',
+    'cubic feet': 'volume',
+    'cubic foot': 'volume',
+    'cubic inch': 'volume',
+    'cubic inches': 'volume',
+    'cubic meter': 'volume',
+    'cubic meters': 'volume',
+    'cubic millimeter': 'volume',
+    'cubic millimeters': 'volume',
+    'cubic yard': 'volume',
+    'cubic yards': 'volume',
+    'cup': 'volume',
+    'cups': 'volume',
+    'd': 'time',
+    'day': 'time',
+    'days': 'time',
+    'decade': 'time',
+    'decades': 'time',
+    'electron volt': 'energy',
+    'electron volts': 'energy',
+    'ev': 'energy',
+    'f': 'temperature',
+    'fahrenheit': 'temperature',
+    'feet': 'length',
+    'feet per second': 'speed',
+    'fl oz': 'volume',
+    'fluid ounce': 'volume',
+    'fluid ounces': 'volume',
+    'foot': 'length',
+    'fps': 'speed',
+    'ft': 'length',
+    'ft/s': 'speed',
+    'ft2': 'area',
+    'ft3': 'volume',
+    'ft²': 'area',
+    'ft³': 'volume',
+    'g': 'mass/weight',
+    'gal': 'volume',
+    'gallon': 'volume',
+    'gallons': 'volume',
+    'gb': 'data/information',
+    'gib': 'data/information',
+    'gibibyte': 'data/information',
+    'gibibytes': 'data/information',
+    'gigabyte': 'data/information',
+    'gigabytes': 'data/information',
+    'gram': 'mass/weight',
+    'grams': 'mass/weight',
+    'h': 'time',
+    'ha': 'area',
+    'hectare': 'area',
+    'hectares': 'area',
+    'horsepower': 'power',
+    'hour': 'time',
+    'hours': 'time',
+    'hp': 'power',
+    'hr': 'time',
+    'imperial gallon': 'volume',
+    'imperial gallons': 'volume',
+    'in': 'length',
+    'in2': 'area',
+    'in3': 'volume',
+    'inch': 'length',
+    'inches': 'length',
+    'in²': 'area',
+    'in³': 'volume',
+    'j': 'energy',
+    'joule': 'energy',
+    'joules': 'energy',
+    'k': 'temperature',
+    'kb': 'data/information',
+    'kcal': 'energy',
+    'kelvin': 'temperature',
+    'kg': 'mass/weight',
+    'kib': 'data/information',
+    'kibibyte': 'data/information',
+    'kibibytes': 'data/information',
+    'kilobyte': 'data/information',
+    'kilobytes': 'data/information',
+    'kilocalorie': 'energy',
+    'kilocalories': 'energy',
+    'kilogram': 'mass/weight',
+    'kilograms': 'mass/weight',
+    'kilojoule': 'energy',
+    'kilojoules': 'energy',
+    'kilometer': 'length',
+    'kilometers': 'length',
+    'kilometers per hour': 'speed',
+    'kilopascal': 'pressure',
+    'kilopascals': 'pressure',
+    'kilowatt': 'power',
+    'kilowatt hour': 'energy',
+    'kilowatt hours': 'energy',
+    'kilowatts': 'power',
+    'kj': 'energy',
+    'km': 'length',
+    'km/h': 'speed',
+    'km2': 'area',
+    'km²': 'area',
+    'knot': 'speed',
+    'knots': 'speed',
+    'kpa': 'pressure',
+    'kph': 'speed',
+    'kt': 'speed',
+    'kw': 'power',
+    'kwh': 'energy',
+    'l': 'volume',
+    'lb': 'mass/weight',
+    'lbs': 'mass/weight',
+    'light year': 'length',
+    'light years': 'length',
+    'liter': 'volume',
+    'liters': 'volume',
+    'long ton': 'mass/weight',
+    'long tons': 'mass/weight',
+    'ly': 'length',
+    'm': 'length',
+    'm/s': 'speed',
+    'm2': 'area',
+    'm3': 'volume',
+    'mb': 'data/information',
+    'mebibyte': 'data/information',
+    'mebibytes': 'data/information',
+    'megabyte': 'data/information',
+    'megabytes': 'data/information',
+    'megawatt': 'power',
+    'megawatts': 'power',
+    'meter': 'length',
+    'meters': 'length',
+    'meters per second': 'speed',
+    'metric horsepower': 'power',
+    'metric ton': 'mass/weight',
+    'metric tons': 'mass/weight',
+    'mg': 'mass/weight',
+    'mi': 'length',
+    'mi2': 'area',
+    'mib': 'data/information',
+    'microgram': 'mass/weight',
+    'micrograms': 'mass/weight',
+    'micrometer': 'length',
+    'micrometers': 'length',
+    'micron': 'length',
+    'microns': 'length',
+    'microsecond': 'time',
+    'microseconds': 'time',
+    'mile': 'length',
+    'miles': 'length',
+    'miles per hour': 'speed',
+    'milligram': 'mass/weight',
+    'milligrams': 'mass/weight',
+    'milliliter': 'volume',
+    'milliliters': 'volume',
+    'millimeter': 'length',
+    'millimeters': 'length',
+    'millisecond': 'time',
+    'milliseconds': 'time',
+    'min': 'time',
+    'minute': 'time',
+    'minutes': 'time',
+    'mi²': 'area',
+    'ml': 'volume',
+    'mm': 'length',
+    'mm2': 'area',
+    'mm3': 'volume',
+    'mmhg': 'pressure',
+    'mm²': 'area',
+    'mm³': 'volume',
+    'month': 'time',
+    'months': 'time',
+    'mph': 'speed',
+    'mps': 'speed',
+    'ms': 'time',
+    'mw': 'power',
+    'm²': 'area',
+    'm³': 'volume',
+    'nanometer': 'length',
+    'nanometers': 'length',
+    'nanosecond': 'time',
+    'nanoseconds': 'time',
+    'nautical mile': 'length',
+    'nautical miles': 'length',
+    'nm': 'length',
+    'nmi': 'length',
+    'ns': 'time',
+    'ounce': 'mass/weight',
+    'ounces': 'mass/weight',
+    'oz': 'mass/weight',
+    'pa': 'pressure',
+    'pascal': 'pressure',
+    'pascals': 'pressure',
+    'pb': 'data/information',
+    'pebibyte': 'data/information',
+    'pebibytes': 'data/information',
+    'petabyte': 'data/information',
+    'petabytes': 'data/information',
+    'pib': 'data/information',
+    'pint': 'volume',
+    'pints': 'volume',
+    'pound': 'mass/weight',
+    'pounds': 'mass/weight',
+    'pounds per square inch': 'pressure',
+    'ps': 'power',
+    'psi': 'pressure',
+    'pt': 'volume',
+    'qt': 'volume',
+    'quart': 'volume',
+    'quarts': 'volume',
+    's': 'time',
+    'sec': 'time',
+    'second': 'time',
+    'seconds': 'time',
+    'short ton': 'mass/weight',
+    'short tons': 'mass/weight',
+    'square centimeter': 'area',
+    'square centimeters': 'area',
+    'square feet': 'area',
+    'square foot': 'area',
+    'square inch': 'area',
+    'square inches': 'area',
+    'square kilometer': 'area',
+    'square kilometers': 'area',
+    'square meter': 'area',
+    'square meters': 'area',
+    'square mile': 'area',
+    'square miles': 'area',
+    'square millimeter': 'area',
+    'square millimeters': 'area',
+    'square yard': 'area',
+    'square yards': 'area',
+    'st': 'mass/weight',
+    'stone': 'mass/weight',
+    'stones': 'mass/weight',
+    't': 'mass/weight',
+    'tb': 'data/information',
+    'tebibyte': 'data/information',
+    'tebibytes': 'data/information',
+    'terabyte': 'data/information',
+    'terabytes': 'data/information',
+    'tib': 'data/information',
+    'ton': 'mass/weight',
+    'tonne': 'mass/weight',
+    'tonnes': 'mass/weight',
+    'tons': 'mass/weight',
+    'torr': 'pressure',
+    'w': 'power',
+    'watt': 'power',
+    'watt hour': 'energy',
+    'watt hours': 'energy',
+    'watts': 'power',
+    'week': 'time',
+    'weeks': 'time',
+    'wh': 'energy',
+    'wk': 'time',
+    'yard': 'length',
+    'yards': 'length',
+    'yd': 'length',
+    'yd2': 'area',
+    'yd3': 'volume',
+    'yd²': 'area',
+    'yd³': 'volume',
+    'year': 'time',
+    'years': 'time',
+    'yr': 'time',
+    'μg': 'mass/weight',
+    'μm': 'length',
+    'μs': 'time',
+}
+
+UNIT_CONVERSION = {
+    # Length (base: meters)
+    "nanometer": 1e-9, "nanometers": 1e-9, "nm": 1e-9,
+    "micrometer": 1e-6, "micrometers": 1e-6, "μm": 1e-6, "micron": 1e-6, "microns": 1e-6,
+    "millimeter": 0.001, "millimeters": 0.001, "mm": 0.001,
+    "centimeter": 0.01, "centimeters": 0.01, "cm": 0.01,
+    "meter": 1, "meters": 1, "m": 1,
+    "kilometer": 1000, "kilometers": 1000, "km": 1000,
+    "inch": 0.0254, "inches": 0.0254, "in": 0.0254, '"': 0.0254,
+    "foot": 0.3048, "feet": 0.3048, "ft": 0.3048, "'": 0.3048,
+    "yard": 0.9144, "yards": 0.9144, "yd": 0.9144,
+    "mile": 1609.344, "miles": 1609.344, "mi": 1609.344,
+    "nautical mile": 1852, "nautical miles": 1852, "nmi": 1852,
+    "light year": 9.461e15, "light years": 9.461e15, "ly": 9.461e15,
+    
+    # Area (base: square meters)
+    "square millimeter": 1e-6, "square millimeters": 1e-6, "mm²": 1e-6, "mm2": 1e-6,
+    "square centimeter": 1e-4, "square centimeters": 1e-4, "cm²": 1e-4, "cm2": 1e-4,
+    "square meter": 1, "square meters": 1, "m²": 1, "m2": 1,
+    "square kilometer": 1e6, "square kilometers": 1e6, "km²": 1e6, "km2": 1e6,
+    "square inch": 0.00064516, "square inches": 0.00064516, "in²": 0.00064516, "in2": 0.00064516,
+    "square foot": 0.092903, "square feet": 0.092903, "ft²": 0.092903, "ft2": 0.092903,
+    "square yard": 0.836127, "square yards": 0.836127, "yd²": 0.836127, "yd2": 0.836127,
+    "acre": 4046.86, "acres": 4046.86,
+    "hectare": 10000, "hectares": 10000, "ha": 10000,
+    "square mile": 2.59e6, "square miles": 2.59e6, "mi²": 2.59e6, "mi2": 2.59e6,
+    
+    # Volume (base: cubic meters)
+    "cubic millimeter": 1e-9, "cubic millimeters": 1e-9, "mm³": 1e-9, "mm3": 1e-9,
+    "cubic centimeter": 1e-6, "cubic centimeters": 1e-6, "cm³": 1e-6, "cm3": 1e-6, "cc": 1e-6,
+    "milliliter": 1e-6, "milliliters": 1e-6, "ml": 1e-6,
+    "liter": 0.001, "liters": 0.001, "l": 0.001, "L": 0.001,
+    "cubic meter": 1, "cubic meters": 1, "m³": 1, "m3": 1,
+    "cubic inch": 1.63871e-5, "cubic inches": 1.63871e-5, "in³": 1.63871e-5, "in3": 1.63871e-5,
+    "cubic foot": 0.0283168, "cubic feet": 0.0283168, "ft³": 0.0283168, "ft3": 0.0283168,
+    "cubic yard": 0.764555, "cubic yards": 0.764555, "yd³": 0.764555, "yd3": 0.764555,
+    "fluid ounce": 2.95735e-5, "fluid ounces": 2.95735e-5, "fl oz": 2.95735e-5,
+    "cup": 0.000236588, "cups": 0.000236588,
+    "pint": 0.000473176, "pints": 0.000473176, "pt": 0.000473176,
+    "quart": 0.000946353, "quarts": 0.000946353, "qt": 0.000946353,
+    "gallon": 0.00378541, "gallons": 0.00378541, "gal": 0.00378541,
+    "imperial gallon": 0.00454609, "imperial gallons": 0.00454609,
+    "barrel": 0.158987, "barrels": 0.158987, "bbl": 0.158987,
+    
+    # Mass/Weight (base: kilograms)
+    "microgram": 1e-9, "micrograms": 1e-9, "μg": 1e-9,
+    "milligram": 1e-6, "milligrams": 1e-6, "mg": 1e-6,
+    "gram": 0.001, "grams": 0.001, "g": 0.001,
+    "kilogram": 1, "kilograms": 1, "kg": 1,
+    "metric ton": 1000, "metric tons": 1000, "tonne": 1000, "tonnes": 1000, "t": 1000,
+    "ounce": 0.0283495, "ounces": 0.0283495, "oz": 0.0283495,
+    "pound": 0.453592, "pounds": 0.453592, "lb": 0.453592, "lbs": 0.453592,
+    "stone": 6.35029, "stones": 6.35029, "st": 6.35029,
+    "ton": 907.185, "tons": 907.185, "short ton": 907.185, "short tons": 907.185,
+    "long ton": 1016.05, "long tons": 1016.05,
+    "carat": 0.0002, "carats": 0.0002, "ct": 0.0002,
+    
+    # Time (base: seconds)
+    "nanosecond": 1e-9, "nanoseconds": 1e-9, "ns": 1e-9,
+    "microsecond": 1e-6, "microseconds": 1e-6, "μs": 1e-6,
+    "millisecond": 0.001, "milliseconds": 0.001, "ms": 0.001,
+    "second": 1, "seconds": 1, "s": 1, "sec": 1,
+    "minute": 60, "minutes": 60, "min": 60,
+    "hour": 3600, "hours": 3600, "hr": 3600, "h": 3600,
+    "day": 86400, "days": 86400, "d": 86400,
+    "week": 604800, "weeks": 604800, "wk": 604800,
+    "month": 2628000, "months": 2628000,  # Average month (30.4167 days)
+    "year": 31536000, "years": 31536000, "yr": 31536000,  # 365 days
+    "decade": 315360000, "decades": 315360000,
+    "century": 3153600000, "centuries": 3153600000,
+    
+    # Speed (base: meters per second)
+    "meters per second": 1, "m/s": 1, "mps": 1,
+    "kilometers per hour": 0.277778, "km/h": 0.277778, "kph": 0.277778,
+    "miles per hour": 0.44704, "mph": 0.44704,
+    "feet per second": 0.3048, "ft/s": 0.3048, "fps": 0.3048,
+    "knots": 0.514444, "knot": 0.514444, "kt": 0.514444,
+    
+    # Temperature (special handling required - see convert_temperature)
+    "celsius": "C", "c": "C",
+    "fahrenheit": "F", "f": "F",
+    "kelvin": "K", "k": "K",
+    
+    # Data/Information (base: bytes)
+    "bit": 0.125, "bits": 0.125, "b": 0.125,
+    "byte": 1, "bytes": 1, "B": 1,
+    "kilobyte": 1000, "kilobytes": 1000, "KB": 1000, "kB": 1000,
+    "kibibyte": 1024, "kibibytes": 1024, "KiB": 1024,
+    "megabyte": 1000000, "megabytes": 1000000, "MB": 1000000,
+    "mebibyte": 1048576, "mebibytes": 1048576, "MiB": 1048576,
+    "gigabyte": 1000000000, "gigabytes": 1000000000, "GB": 1000000000,
+    "gibibyte": 1073741824, "gibibytes": 1073741824, "GiB": 1073741824,
+    "terabyte": 1000000000000, "terabytes": 1000000000000, "TB": 1000000000000,
+    "tebibyte": 1099511627776, "tebibytes": 1099511627776, "TiB": 1099511627776,
+    "petabyte": 1000000000000000, "petabytes": 1000000000000000, "PB": 1000000000000000,
+    "pebibyte": 1125899906842624, "pebibytes": 1125899906842624, "PiB": 1125899906842624,
+    
+    # Energy (base: joules)
+    "joule": 1, "joules": 1, "J": 1,
+    "kilojoule": 1000, "kilojoules": 1000, "kJ": 1000,
+    "calorie": 4.184, "calories": 4.184, "cal": 4.184,
+    "kilocalorie": 4184, "kilocalories": 4184, "kcal": 4184, "Cal": 4184,
+    "watt hour": 3600, "watt hours": 3600, "Wh": 3600,
+    "kilowatt hour": 3600000, "kilowatt hours": 3600000, "kWh": 3600000,
+    "electron volt": 1.60218e-19, "electron volts": 1.60218e-19, "eV": 1.60218e-19,
+    "british thermal unit": 1055.06, "btu": 1055.06, "BTU": 1055.06,
+    
+    # Power (base: watts)
+    "watt": 1, "watts": 1, "W": 1,
+    "kilowatt": 1000, "kilowatts": 1000, "kW": 1000,
+    "megawatt": 1000000, "megawatts": 1000000, "MW": 1000000,
+    "horsepower": 745.7, "hp": 745.7,
+    "metric horsepower": 735.5, "PS": 735.5,
+    
+    # Pressure (base: pascals)
+    "pascal": 1, "pascals": 1, "Pa": 1,
+    "kilopascal": 1000, "kilopascals": 1000, "kPa": 1000,
+    "bar": 100000, "bars": 100000,
+    "atmosphere": 101325, "atmospheres": 101325, "atm": 101325,
+    "psi": 6894.76, "pounds per square inch": 6894.76,
+    "torr": 133.322, "mmHg": 133.322,
+}
+
 class UnitRegistry:
     """
     Minimal SI-focused registry. Extend aggressively over time.
@@ -931,18 +1362,33 @@ class UnitRegistry:
         return self._by_symbol.get(k)
 
     def convert(self, value: float, from_u: str, to_u: str) -> Tuple[float, str]:
-        fu = self.get(from_u)
-        tu = self.get(to_u)
-        if not fu or not tu:
-            raise ValueError("Unknown unit.")
-        # Special temperature conversions (affine)
-        if fu.name in ("celsius", "fahrenheit", "kelvin") or tu.name in ("celsius", "fahrenheit", "kelvin"):
-            return self._convert_temperature(value, fu.name, tu.name), tu.symbol or tu.name
-        if fu.dim.as_tuple() != tu.dim.as_tuple():
-            raise ValueError("Incompatible dimensions for conversion.")
-        si = value * fu.factor_to_si
-        out = si / tu.factor_to_si
-        return out, tu.symbol or tu.name
+        value = float(_bounded_numeric_value(value))
+        fu, tu = self.get(from_u), self.get(to_u)
+        if fu and tu:
+            if fu.dim != tu.dim:
+                raise ValueError("Incompatible dimensions for conversion.")
+            if fu.name in ("celsius","fahrenheit","kelvin") or tu.name in ("celsius","fahrenheit","kelvin"):
+                return _bounded_numeric_value(self._convert_temperature(value,fu.name,tu.name)),tu.symbol or tu.name
+            return _bounded_numeric_value(value*fu.factor_to_si/tu.factor_to_si),tu.symbol or tu.name
+        def info(key):
+            key=key.strip()
+            lower=key.lower()
+            # Legacy unit aliases include conflicting symbols; use exact spelling for data.
+            if key in ("b","B","kb","kB","KB","Mb","MB","Gb","GB","Tb","TB"):
+                factor={"b":1,"B":8,"kb":1000,"kB":8000,"KB":8000,"Mb":10**6,"MB":8*10**6,"Gb":10**9,"GB":8*10**9,"Tb":10**12,"TB":8*10**12}[key]
+                return ("data/information",factor,"")
+            actual=key if key in UNIT_CONVERSION else lower
+            dim=_SM_UNIT_DIM.get(lower)
+            if dim is None or actual not in UNIT_CONVERSION:raise ValueError("Unknown unit.")
+            if dim=="temperature":
+                normalized={"c":"celsius","°c":"celsius","f":"fahrenheit","°f":"fahrenheit","k":"kelvin"}.get(lower,lower)
+                return dim,1,normalized
+            # Existing data factors use bytes as base; normalize to bits.
+            return dim,UNIT_CONVERSION[actual]*(8 if dim=="data/information" else 1),""
+        fd,ff,ft=info(from_u);td,tf,tt=info(to_u)
+        if fd!=td:raise ValueError("Incompatible dimensions for conversion.")
+        out=self._convert_temperature(value,ft,tt) if fd=="temperature" else value*ff/tf
+        return _bounded_numeric_value(out),to_u
 
     def _convert_temperature(self, v: float, f: str, t: str) -> float:
         f = f.lower(); t = t.lower()
@@ -2302,6 +2748,1574 @@ class SolveResult:
 
 
 # =============================================================================
+# GOVERNED MATHEMATICAL GRAMMAR AND LOCAL SYMBOLIC/NUMERICAL COMPUTATION
+# Additive v9.1.0a math expansion. No user Python, imports, attributes, I/O or
+# execution authority. Heavy algorithms run in this same source file's bounded
+# worker, not in the chat process. No dependency is downloaded at runtime.
+# =============================================================================
+_MATH_MAX_TEXT = 4096
+_MATH_MAX_NODES = 384
+_MATH_MAX_ITEMS = 256
+_MATH_TIMEOUT = 12
+from threading import BoundedSemaphore as _MathSemaphore
+_MATH_WORKER_SLOTS = _MathSemaphore(2)
+_QUANTUM_MATH_OPS = frozenset("qstate qft iqft qmeasure qdensity qgrover".split())
+_MATH_OPS = _QUANTUM_MATH_OPS | frozenset("""
+sqrt cbrt root abs floor ceil round sign min max sum prod product factorial
+sin cos tan sec csc cot asin acos atan atan2 sinh cosh tanh asinh acosh atanh
+log ln log2 log10 exp gammafn erf erfc beta zeta choose permutations gcd lcm
+isprime primefactors fibonacci mod powmod modinverse rational decimal percent
+simplify expand factor cancel apart together discriminant solve solveset
+linsolve nonlinsolve substitute compose define proportional equivalent
+diff derivative integrate integral limit series taylor summation product_range
+gradient jacobian hessian divergence curl laplacian ode pde
+matrix determinant det transpose inverse matmul trace rank eigenvalues
+eigenvectors rref nullspace lu qr svd norm dot inner cross projection
+interval open_interval closed_interval union intersection complement difference
+subset contains cardinality cartesian forall exists truth_table implies iff
+and_ or_ not_ xor eq ne lt le gt ge
+mean median mode variance pvariance std pstdev covariance correlation quantile
+regression normal_pdf normal_cdf binomial_pmf poisson_pmf bayes expectation
+entropy cross_entropy kl mutual_information
+fft ifft dft idft convolve laplace inverse_laplace fourier inverse_fourier
+interpolate rootfind quad minimize linprog ode_ivp pid frequency_response
+quaternion rotation_matrix rotate bezier distance midpoint polygon_area
+circle_area circle_circumference rectangle_area rectangle_perimeter square_area
+square_perimeter triangle_area sphere_volume sphere_area cylinder_volume
+cylinder_area cone_volume cone_area
+simple_interest compound_interest payment roi npv irr date_add date_diff time_diff timezone_offset
+real imag conjugate arg polar complex_number
+graph_path graph_distances graph_components
+kinetic_energy momentum gravitation spring_force centripetal_force
+angular_momentum rotational_energy stress strain youngs_modulus hooke
+hydraulic_power flow_rate continuity bernoulli capacitance inductive_reactance
+capacitive_reactance impedance rms transformer_ratio wave_speed frequency
+""".split())
+_MATH_CONSTANT_NAMES = frozenset(("pi", "e", "E", "tau", "phi", "gamma", "EulerGamma", "I", "i", "oo", "infinity", "inf", "True", "False"))
+_MATH_ALGEBRA_NAMES = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") | frozenset(("theta", "alpha", "beta", "omega", "lambda_", "mu", "sigma", "rho", "delta", "t", "x", "y", "z", "n", "k"))
+_MATH_ALIASES = {"average":"mean","standard deviation":"std","prime factorization":"primefactors","factors":"primefactors","prime factors":"primefactors","prime":"isprime","fibonacci":"fibonacci","factorial":"factorial","cube root":"cbrt","square root":"sqrt","fourth root":"fourth_root","ceiling":"ceil","absolute value":"abs","golden ratio":"phi","euler's number":"e","euler’s number":"e","euler–mascheroni constant":"gamma","euler-mascheroni constant":"gamma","infinity":"oo","inner product":"inner","dot product":"dot","cross product":"cross","matrix inverse":"inverse","matrix transpose":"transpose","matrix determinant":"det","determinant":"det","det":"det","transpose":"transpose","inverse":"inverse","eigenvalues":"eigenvalues","eigenvectors":"eigenvectors","trace":"trace","matrix rank":"rank","matrix multiplication":"matmul","matrix eigenvalues":"eigenvalues","matrix eigenvectors":"eigenvectors"}
+_MATH_WORKER_FLAG = "--sarahmemory-local-math-worker-v1"
+MATH_RELEASE_ID = "20261219-0633-MATH-R2"
+
+def _math_symbols(expression: str) -> set:
+    """Only variable names in a valid typed expression; constants are not variables."""
+    tree=_math_tree(expression)
+    call_names={id(n.func) for n in ast.walk(tree) if isinstance(n,ast.Call)}
+    return {n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and id(n) not in call_names
+            and n.id in _MATH_ALGEBRA_NAMES and n.id not in _MATH_CONSTANT_NAMES}
+
+
+def normalize_math_notation(query: str) -> str:
+    """Translate complete supported mathematical notation without deleting tokens."""
+    q = str(query or "").strip()
+    if len(q) > _MATH_MAX_TEXT:
+        raise ValueError("Mathematical input exceeds budget.")
+    q = re.sub(r"^\s*(?:what(?:'s| is)?|calculate|compute|evaluate|find)\s+", "", q, flags=re.I)
+    q = re.sub(r"^\s*(?:the\s+)?(?:answer\s+to|value\s+of)\s+", "", q, flags=re.I)
+    # Only trailing sentence punctuation is removed. Preserve decimal points,
+    # comparison operators, nested commas and mathematical argument order.
+    q = q.rstrip("?").strip()
+    if q.endswith(".") and not q.endswith(".."):
+        q=q[:-1].rstrip()
+    m=re.fullmatch(r"([A-Za-z])\s+(?:when|if|given(?:\s+that)?)\s+(.+)",q,flags=re.I)
+    if m and "=" in m[2]:
+        q=f"solve for {m[1]}: {m[2]}"
+    # Drop the article only for a known math operation.
+    m=re.fullmatch(r"the\s+(.+)",q,flags=re.I)
+    if m and re.match(r"(?:gcd|lcm|mean|median|mode|variance|factorial|fibonacci|derivative|integral|determinant|\d+)(?:\b|th\b|st\b|nd\b|rd\b)",m[1],re.I):
+        q=m[1]
+    m=re.fullmatch(r"(\d+)(?:st|nd|rd|th)\s+fibonacci(?:\s+number)?",q,flags=re.I)
+    if m:q=f"fibonacci({m[1]})"
+    m=re.fullmatch(r"(\d+)\s+factorial",q,flags=re.I)
+    if m:q=f"factorial({m[1]})"
+    m=re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(",q)
+    if m and m[1].lower() in _MATH_OPS:
+        q=m[1].lower()+q[m.end(1):]
+    if q.endswith("=") and not q.endswith(("==","<=",">=","!=")):q=q[:-1].strip()
+    m=re.fullmatch(r"([∀∃])\s*([A-Za-z])\s*∈\s*(\{[^{}]*\})\s*[:;,]\s*(.+)",q)
+    if m:q=("forall" if m[1]=="∀" else "exists")+f"({m[2]},{m[3]},{m[4]})"
+    m=re.fullmatch(r"(.+?)\s*(∈|∉)\s*([\[(])\s*([^,]+),\s*([^,]+)\s*([\])])",q)
+    if m:q=("not " if m[2]=="∉" else "")+f"contains(interval({m[4]},{m[5]},{m[3]=='('},{m[6]==')'}),{m[1]})"
+    m=re.fullmatch(r"(.+?)\s*(?:∘)\s*(.+?)\s*;\s*([A-Za-z])(?:\s*=\s*(.+))?",q)
+    if m:q=f"compose({m[1]},{m[2]},{m[3]}"+(f",{m[4]}" if m[4] else "")+")"
+    m=re.fullmatch(r"([A-Za-z])\s*\(\s*([A-Za-z])\s*\)\s*=\s*([^;]+);\s*([A-Za-z])\(\2\)\s*=\s*([^;]+);\s*\(?\1\s*∘\s*\4\)?\((.+)\)",q)
+    if m:q=f"compose({m[3]},{m[5]},{m[2]},{m[6]})"
+    q = re.sub(r"(?<=\d)\s*(?=[πτφϕγ])", "*",q)
+    q = q.translate(str.maketrans({"×":"*","÷":"/","−":"-","–":"-","—":"-","·":"*","π":"pi","τ":"tau","φ":"phi","ϕ":"phi","γ":"gamma","∞":"oo","≤":"<=","≥":">=","≠":"!=","∧":" and ","∨":" or ","¬":" not ","∑":"summation","Σ":"summation","∏":"product_range","Π":"product_range","∫":"integrate","∂":"diff","∆":"discriminant","Δ":"discriminant","∀":"forall","∃":"exists","∈":" in ","∉":" not in ","∩":" & ","∪":" | ","∖":" - ","⊆":" <= ","⊂":" < ","⊇":" >= ","⊃":" > ","∅":"set()","∇":"gradient"}))
+    sup = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+    q = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+", lambda m:"**("+m.group().translate(sup)+")", q)
+    q = re.sub(r"\^", "**", q)
+    q = re.sub(r"⌊([^⌊⌋]+)⌋", r"floor(\1)", q)
+    q = re.sub(r"⌈([^⌈⌉]+)⌉", r"ceil(\1)", q)
+    for glyph, name in (("√","sqrt"),("∛","cbrt"),("∜","fourth_root")):
+        q = re.sub(re.escape(glyph)+r"\s*(\([^()]*\)|(?:[+-]?\d+(?:\.\d+)?|[A-Za-z][A-Za-z0-9_]*))", lambda m:name+"("+m.group(1)+")", q)
+    q = re.sub(r"\bfourth_root\s*\(([^()]*)\)",r"root(\1,4)",q)
+    q = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*°",r"(\1*pi/180)",q)
+    q = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s+degrees?\b",r"(\1*pi/180)",q,flags=re.I)
+    q = re.sub(r"(?<=\d)\s+radians?\b","",q,flags=re.I).strip()
+    q = re.sub(r"\bmultiplied by\b|\btimes\b", "*", q, flags=re.I)
+    q = re.sub(r"\bdivided by\b|\bdivide by\b|\bover\b", "/", q, flags=re.I)
+    q = re.sub(r"\bplus\b", "+", q, flags=re.I)
+    q = re.sub(r"\bminus\b", "-", q, flags=re.I)
+    q = re.sub(r"\bto the power of\b|\braised to\b", "**", q, flags=re.I)
+    q = re.sub(r"\b(\d+(?:\.\d+)?)\s*(?:percent|%)\s+of\s+(.+)$",r"(\1/100)*(\2)",q,flags=re.I)
+    q = re.sub(r"\b(\d+(?:\.\d+)?)\s+(?:squared)\b",r"(\1**2)",q,flags=re.I)
+    q = re.sub(r"\b(\d+(?:\.\d+)?)\s+(?:cubed)\b",r"(\1**3)",q,flags=re.I)
+    q = re.sub(r"(\d+(?:\.\d+)?)%(?=\s*$)",r"percent(\1)",q)
+    q = re.sub(r"(?<!\w)(\d+|[A-Za-z])!(?!=)", r"factorial(\1)",q)
+    # Algebra juxtaposition, never rewrite scientific exponent tokens or names.
+    q = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*([xyzntk])(?=\b|\*\*)",r"\1*\2",q)
+    q = re.sub(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?=\()", r"\1*",q)
+    # Adjacent parenthesized vector literals are a legacy unit-free dot/cross form.
+    m=re.fullmatch(r"(dot|cross|inner|projection)\s+(\([^()]+\))\s+(\([^()]+\))",q,flags=re.I)
+    if m:return f"{m[1].lower()}({m[2]},{m[3]})"
+    q = re.sub(r"(?<=\))\s*(?=\()", "*",q)
+    # Explicit scoped definitions and function composition, not persistent code.
+    m = re.fullmatch(r"([a-zA-Z])\(([a-zA-Z])\)\s*=\s*([^;]+);\s*\1\((.+)\)",q)
+    if m: return f"substitute({m[3]},{m[2]},{m[4]})"
+    m = re.fullmatch(r"(.+?)\s*(?:≔|≜|:=)\s*(.+)",q)
+    if m:return f"define({m[1]},{m[2]})"
+    for glyph,name in (("≡","equivalent"),("≈","approx_equal"),("∝","proportional"),("⇒","implies"),("⇔","iff")):
+        if glyph in q:
+            a,b=q.split(glyph,1);return f"{name}({a.strip()},{b.strip()})"
+    m = re.fullmatch(r"⟨(.+),\s*(.+)⟩",q)
+    if m:
+        # Split by actual top-level comma through a tuple AST below.
+        return "inner("+q[1:-1]+")"
+    m = re.fullmatch(r"\|(.+)\|",q)
+    if m:return ("det" if m[1].lstrip().startswith("[[") else "abs")+"("+m[1]+")"
+    m = re.fullmatch(r"(\[\[.+\]\])\s*(?:ᵀ|\*\*T)",q)
+    if m:return f"transpose({m[1]})"
+    m = re.fullmatch(r"(\[\[.+\]\])\s*\*\*\(?-1\)?",q)
+    if m:return f"inverse({m[1]})"
+    m = re.fullmatch(r"interval\s*([\[(])\s*(.+?),\s*(.+?)\s*([\])])",q,flags=re.I)
+    if m:return f"interval({m[2]},{m[3]},{m[1]=='('},{m[4]==')'})"
+    number=r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))"
+    m=re.fullmatch(r"(?:compound|simple)\s+interest\s+(?:on\s+)?\$?"+number+r"\s+at\s+"+number+r"\s*%\s*(?:for\s+)?"+number+r"\s+years?(?:\s+(annually|yearly|quarterly|monthly|daily))?",q,flags=re.I)
+    if m:
+        principal,rate,periods=m[1],m[2],m[3]
+        if q.lower().startswith("simple"):return f"simple_interest({principal},{rate}/100,{periods})"
+        n={"annually":1,"yearly":1,"quarterly":4,"monthly":12,"daily":365}.get((m[4] or "monthly").lower(),12)
+        return f"compound_interest({principal},{rate}/100,{periods},{n})"
+    m=re.fullmatch(r"(?:loan|mortgage)(?: payment)?\s+(?:on\s+)?\$?"+number+r"\s+at\s+"+number+r"\s*%\s*(?:for\s+)?"+number+r"\s+years?",q,flags=re.I)
+    if m:return f"payment({m[1]},{m[2]}/1200,{m[3]}*12)"
+    m=re.fullmatch(r"(?:differentiate|derivative of)\s+(.+?)\s+(?:with respect to|wrt)\s+([A-Za-z])",q,flags=re.I)
+    if m:return f"diff({m[1]},{m[2]})"
+    m=re.fullmatch(r"(?:integrate|integral of)\s+(.+?)\s+(?:with respect to|wrt)\s+([A-Za-z])",q,flags=re.I)
+    if m:return f"integrate({m[1]},{m[2]})"
+    # Entire numeric-word expressions only; never rewrite ordinary prose.
+    words={"zero":"0","one":"1","two":"2","three":"3","four":"4","five":"5","six":"6","seven":"7","eight":"8","nine":"9","ten":"10","eleven":"11","twelve":"12","thirteen":"13","fourteen":"14","fifteen":"15","sixteen":"16","seventeen":"17","eighteen":"18","nineteen":"19","twenty":"20"}
+    if re.search(r"[+*/-]",q) and re.fullmatch(r"[A-Za-z0-9.\s+*/()%-]+",q):
+        q=re.sub(r"\b(?:"+"|".join(words)+r")\b",lambda m:words[m[0].lower()],q,flags=re.I)
+    # Familiar definite sum/product bounds, using ASCII or Unicode normalized form.
+    m = re.fullmatch(r"(summation|product_range)_\{([A-Za-z])\s*=\s*([^}]+)\}\s*\*\*\{([^}]+)\}\s*(.+)",q)
+    if m:return f"{m[1]}({m[5]},{m[2]},{m[3]},{m[4]})"
+    m = re.fullmatch(r"log\s+base\s+(.+?)\s+of\s+(.+)",q,flags=re.I)
+    if m:return f"log({m[2]},{m[1]})"
+    m = re.fullmatch(r"log(2|10)\s*\((.+)\)",q,flags=re.I)
+    if m:return f"log({m[2]},{m[1]})"
+    m = re.fullmatch(r"(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|log|ln)\s+(.+)",q,flags=re.I)
+    if m:return f"{m[1].lower()}({m[2]})"
+    m = re.fullmatch(r"(?:is\s+)?(-?\d+)\s+(?:a\s+)?prime(?:\s+number)?",q,flags=re.I)
+    if m:return f"isprime({m[1]})"
+    m=re.fullmatch(r"(factor|expand|simplify|cancel|apart|together)\s+(.+)",q,flags=re.I)
+    if m:return f"{m[1].lower()}({m[2]})"
+    for phrase, name in sorted(_MATH_ALIASES.items(),key=lambda item:-len(item[0])):
+        if q.lower() == phrase:return name
+        m=re.fullmatch(re.escape(phrase)+r"\s+(?:of\s+)?(.+)",q,flags=re.I)
+        if m and name not in _MATH_CONSTANT_NAMES:
+            rest=m[1].strip()
+            if name in ("gcd","lcm","dot","cross","inner"):rest=re.sub(r"\s+and\s+",",",rest,flags=re.I)
+            if name=="fourth_root":return f"root({rest},4)"
+            return f"{name}({rest})"
+    # A restricted natural-language adapter: full anchored patterns only.
+    m=re.fullmatch(r"(mean|median|mode|variance|std|sum|product|min|max|gcd|lcm|fibonacci|factorial|isprime|primefactors)\s+(?:of\s+)?(.+)",q,flags=re.I)
+    if m:
+        arguments=re.sub(r"(?i)\s+and\s+",",",m[2]);return f"{m[1].lower()}({arguments})"
+    for shape, action, fn, keys in (
+        ("circle","area","circle_area",("radius",)),("circle","circumference","circle_circumference",("radius",)),
+        ("sphere","volume","sphere_volume",("radius",)),("sphere","surface area","sphere_area",("radius",)),
+        ("rectangle","area","rectangle_area",("length","width")),("rectangle","perimeter","rectangle_perimeter",("length","width")),
+        ("square","area","square_area",("side",)),("square","perimeter","square_perimeter",("side",)),
+        ("triangle","area","triangle_area",("base","height")),("cylinder","volume","cylinder_volume",("radius","height")),
+        ("cylinder","surface area","cylinder_area",("radius","height")),("cone","volume","cone_volume",("radius","height")),
+    ):
+        prefix=rf"{action}\s+of\s+(?:a\s+)?{shape}\s+"
+        m=re.fullmatch(prefix+r"(.+)",q,flags=re.I)
+        if m:
+            rest=m[1]
+            num=r"([+-]?\d+(?:\.\d+)?)"
+            val=[]
+            patt=r"\s*(?:,|and)?\s*".join(re.escape(k)+r"\s*=?\s*"+num for k in keys)
+            match=re.fullmatch(patt,rest,flags=re.I)
+            if match:val=list(match.groups())
+            elif len(keys)==1 and (match:=re.fullmatch(r"diameter\s*=?\s*"+num,rest,flags=re.I)) and keys[0]=="radius":val=[f"({match[1]}/2)"]
+            elif len(keys)==2 and (match:=re.fullmatch(num+r"\s+(?:by|x)\s+"+num,rest,flags=re.I)):val=list(match.groups())
+            if val:return f"{fn}({','.join(val)})"
+    # Bare equations are truth comparisons unless explicitly solved. Solve x
+    # equations by request, without treating engineering assignments as code.
+    m=re.fullmatch(r"solve\s+(?:for\s+([A-Za-z])\s*[:;,]\s*)?(.+)",q,flags=re.I)
+    if m and "=" in m[2] and not m[2].startswith("("):
+        expr=m[2]; a, sep,b=expr.partition("=")
+        if sep and "=" not in b:
+            try:
+                variables=_math_symbols(a.strip())|_math_symbols(b.strip())
+                variable=m[1] or (next(iter(variables)) if len(variables)==1 else "x")
+                if variable not in variables:raise ValueError("requested variable does not occur in equation")
+                return f"solve(eq({a},{b}),{variable})"
+            except (ValueError,SyntaxError,TypeError):return q
+    if "=" in q and re.fullmatch(r"[^=<>!]+=[^=]+",q):
+        # Expressions containing a trailing point-evaluation assignment remain
+        # outside the generic equation parser unless both sides parse.
+
+        a,b=q.split("=",1)
+        if a.strip() and b.strip():
+            # An ordinary one-variable equation requests its solution. Numeric
+            # equalities (including false claims) and multivariate relations
+            # retain their explicit equality semantics.
+            try:
+                variables=_math_symbols(a.strip())|_math_symbols(b.strip())
+                if len(variables)==1:return f"solve(eq({a},{b}),{next(iter(variables))})"
+            except (ValueError,SyntaxError,TypeError):pass
+            q=f"eq({a},{b})"
+    return q.strip()
+
+def _math_tree(expression: str) -> ast.Expression:
+    if len(expression)>_MATH_MAX_TEXT:raise ValueError("input budget")
+    tree=ast.parse(expression,mode="eval")
+    nodes=list(ast.walk(tree))
+    if len(nodes)>_MATH_MAX_NODES:raise ValueError("syntax budget")
+    allowed=(ast.Expression,ast.Constant,ast.Name,ast.Load,ast.Call,ast.BinOp,ast.UnaryOp,ast.BoolOp,ast.Compare,ast.List,ast.Tuple,ast.Set,ast.Add,ast.Sub,ast.Mult,ast.Div,ast.FloorDiv,ast.Mod,ast.Pow,ast.BitAnd,ast.BitOr,ast.BitXor,ast.UAdd,ast.USub,ast.Not,ast.Invert,ast.And,ast.Or,ast.Eq,ast.NotEq,ast.Lt,ast.LtE,ast.Gt,ast.GtE,ast.In,ast.NotIn)
+    funcs=_MATH_OPS|{"set","approx_equal","fourth_root"}
+    for node in nodes:
+        if not isinstance(node,allowed):raise ValueError("unsupported mathematical syntax")
+        if isinstance(node,ast.Constant):
+            if type(node.value) not in (int,float,complex,bool):raise ValueError("only numeric/Boolean literals")
+            if type(node.value)==int and node.value.bit_length()>4096:raise ValueError("integer budget")
+            if type(node.value) in (float,complex) and not (math.isfinite(complex(node.value).real) and math.isfinite(complex(node.value).imag)):raise ValueError("nonfinite literal")
+        if isinstance(node,ast.Name) and (node.id not in funcs|_MATH_CONSTANT_NAMES|_MATH_ALGEBRA_NAMES):raise ValueError("unknown mathematical identifier")
+        if isinstance(node,ast.Call) and (not isinstance(node.func,ast.Name) or node.func.id not in funcs or node.keywords or len(node.args)>16):raise ValueError("unsupported mathematical function")
+        if isinstance(node,(ast.Tuple,ast.List,ast.Set)) and len(node.elts)>_MATH_MAX_ITEMS:raise ValueError("collection budget")
+    return tree
+
+def _explicit_math_radix_request(query: str) -> bool:
+    """Explicit base interpretation is distinct from 'log base' and set membership."""
+    raw=str(query or "").strip()
+    q=re.sub(r"^(?:what(?:'s| is)?|convert|interpret|represent|show)\s+","",raw,flags=re.I)
+    if q==raw or re.match(r"^log(?:arithm)?\b",q,re.I):return False
+    return bool(_looks_like_numeric_representation_text(raw) and
+                re.search(r"\b(?:binary|hexadecimal|octal|radix|signed|unsigned|base\s*(?:2|8|10|16)|to decimal|in decimal|as decimal)\b",raw,re.I))
+
+def math_expression(query: str) -> Optional[str]:
+    """Return a complete supported expression, never a substring of prose."""
+    raw=str(query or "").strip()
+    if not raw or raw.startswith("/") or len(raw)>_MATH_MAX_TEXT:return None
+    if re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}/\d{1,2}/\d{4}",raw):return None
+    if _explicit_math_radix_request(raw):return None
+    try:
+        q=normalize_math_notation(raw)
+        tree=_math_tree(q)
+        if isinstance(tree.body,ast.Name) and tree.body.id not in _MATH_CONSTANT_NAMES:return None
+        if isinstance(tree.body,ast.Constant) and not re.search(r"\d|true|false",raw,re.I):return None
+        return q
+    except (ValueError,SyntaxError,TypeError,OverflowError,RecursionError):return None
+
+# S03. Local mathematical experiments only. All data are request-scoped.
+# The prefix reserves malformed experiments as well, before generic providers.
+_FIELD_PREFIX = re.compile(r"^field\s+(?:help|point|scan|stars|light|cube|shell|trap|fit|review)\b", re.I)
+_FIELD_LAYOUTS = ("stereo", "bar8", "five", "surround8")
+_FIELD_C, _FIELD_RHO, _FIELD_N = 343.0, 1.204, 1.00027
+_FIELD_BETA = (_FIELD_N - 1.0) / (_FIELD_RHO * _FIELD_C**2)
+_FIELD_HELP = (
+    "Simulation only. Try field scan 6 or field point surround8 6 0 0 2000. "
+    "Use stereo, bar8, five or surround8. Depth is in feet, optional x and y in metres, "
+    "then an optional tone in Hz. Try field stars surround8 6 0.24 for three points "
+    "spaced 0.24 m apart, field light 2000 1 0.1 for Hz, RMS Pa and metres, "
+    "field cube 2000, field shell 2000, field trap 2000 or field fit demo. "
+    "For data use field fit followed by a JSON list of [RMS Pa, on, control] triples at 15 or more distinct pressures. "
+    "In WEB mode, field review scan 6 also requests a separate paper check on a topic chosen from the result. "
+    "For a standalone check use field papers focus, field papers display or field papers optics."
+)
+
+
+def _field_number(x, lo, hi):
+    if type(x) not in (int, float) or not lo <= x <= hi:
+        raise ValueError(f"expected a finite number from {lo:g} to {hi:g}")
+    return float(x)
+
+
+def _field_parse(text):
+    import json
+    if not isinstance(text, str) or len(text) > _MATH_MAX_TEXT or not _FIELD_PREFIX.match(text):
+        raise ValueError("invalid field request")
+    _, op, *tail = text.split(None, 2)
+    op = op.lower()
+    if op == "review":
+        if not tail or not re.match(r"^(?:point|scan|stars|light|cube|shell|trap|fit)\b", tail[0], re.I):
+            raise ValueError("use field review scan 6 in WEB mode")
+        op, *tail = tail[0].lower().split(None, 1)
+    raw = tail[0] if tail else ""
+    if op == "fit":
+        if raw.lower() == "demo":
+            return op, None
+        if not re.fullmatch(r"[0-9eE+.,\[\]\s-]+", raw) or raw.count("[") > 97:
+            raise ValueError("use 15 to 96 JSON triples of [RMS Pa, on, control]")
+        rows = json.loads(raw)
+        if not isinstance(rows, list) or not 15 <= len(rows) <= 96:
+            raise ValueError("expected 15 to 96 paired observations")
+        if any(not isinstance(r, list) or len(r) != 3 for r in rows):
+            raise ValueError("each observation must be [RMS Pa, on, control]")
+        return op, [(_field_number(p, 0, 100), _field_number(on, -1e9, 1e9),
+                     _field_number(off, -1e9, 1e9)) for p, on, off in rows]
+    args = raw.lower().split()
+    if op == "help" and not args:
+        return op, ()
+    layout = None
+    if op in ("point", "stars"):
+        if not args or args[0] not in _FIELD_LAYOUTS:
+            raise ValueError("choose stereo, bar8, five or surround8")
+        layout = args.pop(0)
+    if len(args) > 4 or any(not re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:e[+-]?[0-9]{1,3})?", a)
+                            or len(a) > 24 for a in args):
+        raise ValueError("expected bounded decimal arguments")
+    a = list(map(float, args))
+    if op in ("point", "scan") and len(a) in (1, 3, 4):
+        target = [0.0, 0.0, _field_number(a[0], .33, 10) * .3048]
+        if len(a) >= 3:
+            target[:2] = [_field_number(v, -1, 1) for v in a[1:3]]
+        return op, (layout, target, _field_number(a[3] if len(a) == 4 else 2000., 500, 3500))
+    if op == "stars" and len(a) == 2:
+        return op, (layout, _field_number(a[0], .33, 10) * .3048, _field_number(a[1], .02, .8))
+    if op in ("trap", "shell", "cube") and len(a) == 1:
+        return op, _field_number(a[0], 500, 40000 if op == "trap" else 16000)
+    if op == "light" and len(a) in (3, 4):
+        return op, (_field_number(a[0], 500, 3500), _field_number(a[1], 0, 100),
+                    _field_number(a[2], .001, 2), _field_number(a[3], -1e12, 1e12) if len(a) == 4 else None)
+    raise ValueError("invalid arguments. Type field help for syntax")
+
+
+def _field_optics(f, integral, bound, g=None):
+    """Modulus of the complex RMS path integral in Pa m. No irradiance inference."""
+    if _SM_QSAFE is None or not callable(getattr(_SM_QSAFE, "quantum_acousto_optic_exchange", None)):
+        raise ValueError("matching QuantumSafe field helper unavailable")
+    if not 0 <= integral <= bound + 1e-11:
+        raise ValueError("pressure path integral failed its triangle bound")
+    rows = []
+    for nm in (450, 532, 550, 650):
+        exchange = _SM_QSAFE.quantum_acousto_optic_exchange(
+            f, nm, sound_speed_m_s=_FIELD_C, index=_FIELD_N, planck_j_s=PHYS_CONSTANTS["h"],
+            light_speed_m_s=PHYS_CONSTANTS["c"], coupling_rad_s=g)
+        scale = math.tau * _FIELD_BETA / (nm * 1e-9)
+        rows.append({"wavelength_nm": nm, "phase_rms_rad": scale * integral,
+                     "triangle_bound_rad": scale * bound, **exchange})
+    return {"tone_hz": f, "beta_per_Pa": _FIELD_BETA, "pressure_path_rms_Pa_m": integral,
+            "spectral_samples": rows, "ambient_radiance": None, "colour_prediction": None,
+            "first_order_right_angle_match": any(x["first_order_separation_rad"] >= math.pi/2 for x in rows)}
+
+
+def _field_geometry(np, layout):
+    if layout == "stereo":
+        return np.array([[-.4, 0, 0], [.4, 0, 0]])
+    if layout == "bar8":
+        return np.array([[x, 0, 0] for x in np.linspace(-.4, .4, 8)])
+    if layout == "five":
+        return np.array([[x, y, 0.] for x in (-1, 1) for y in (-1, 1)] + [[0., 0., 0.]])
+    if layout == "surround8":
+        return np.array([[x, y, z] for z in (0., 4.) for x in (-1.25, 1.25) for y in (-1.25, 1.25)])
+    raise ValueError("unknown layout")
+
+
+def _field_dist(np, points, sources):
+    d = np.linalg.norm(np.atleast_2d(points)[:, None, :] - sources[None, :, :], axis=2)
+    if np.any(d < .05):
+        raise ValueError("sample intersects the 5 cm source exclusion zone")
+    return d
+
+
+def _field_width(axis, coherence, mid):
+    # Connected interval. Never substitute scan extent for a missing crossing.
+    def edge(i, step):
+        while 0 <= i < len(axis) and coherence[i] >= .5:
+            i += step
+        if not 0 <= i < len(axis):
+            return None
+        j = i - step
+        return axis[i] + (.5-coherence[i]) * (axis[j]-axis[i]) / (coherence[j]-coherence[i])
+    left, right = edge(mid, -1), edge(mid, 1)
+    return None if left is None or right is None else float(right-left)
+
+
+def _field_focus(np, layout, target, f):
+    """S02 matched delays. Exact 61-bin average via a finite cosine sum."""
+    src, t = _field_geometry(np, layout), np.asarray(target)
+    dt = _field_dist(np, t, src)[0]
+    inv = 1 / dt
+    def response(points):
+        d = _field_dist(np, points, src)
+        a = 1/d
+        i, j = np.triu_indices(len(src), 1)
+        tau = (d-dt)/_FIELD_C
+        tau = tau[:, i]-tau[:, j]
+        # 500:50:3500 Hz, all integer multiples of 50 Hz.
+        u = 50 * tau
+        u -= np.rint(u)
+        mean_cos = np.cos(math.tau*40*u) * np.sinc(61*u)/np.sinc(u)
+        power = (a*a).sum(axis=1) + 2*(a[:, i]*a[:, j]*mean_cos).sum(axis=1)
+        return np.clip(power/a.sum(axis=1)**2, 0, 1), np.maximum(0, power)/inv.sum()**2
+    widths = []
+    for axis in range(3):
+        coords = (np.linspace(t[axis]-2, t[axis]+2, 801) if axis < 2 else
+                  np.unique(np.r_[np.linspace(.1, 6., 1181), t[2]]))
+        points = np.tile(t, (len(coords), 1))
+        points[:, axis] = coords
+        profile, _ = response(points)
+        widths.append(_field_width(coords, profile, int(np.argmin(abs(coords-t[axis])))))
+    # Avoid mistaking one-dimensional cuts for a unique 3-D solution.
+    unit = (t-src)/dt[:, None]
+    singular = np.linalg.svd(unit-unit.mean(axis=0), compute_uv=False)
+    rank = int(np.sum(singular > 1e-8))
+    def side(n, inset):
+        x = np.linspace(-.5+inset, .5-inset, n)
+        delta = np.array(np.meshgrid(x, x, x)).reshape(3, -1).T
+        p = delta[(np.linalg.norm(delta, axis=1) >= .2) & (delta[:, 2]+t[2] >= .1)] + t
+        good = np.all(np.linalg.norm(p[:, None, :]-src[None, :, :], axis=2) >= .05, axis=1)
+        p = p[good]
+        _, ratios = response(p)
+        k = int(np.argmax(ratios))
+        return {"samples": len(p), "excluded": int((~good).sum()), "max_relative_p2": float(ratios[k]),
+                "position_m": p[k].tolist()}
+    side_test = side(12, .5/12)
+    # Separate sampling grid for diagnostics. No tuning against this grid.
+    check = side(15, 0.)
+    # Single-frequency phasor normalized to 1 Pa RMS at target. This is
+    # a transfer coefficient only, never a driver setting or exposure limit.
+    s = np.linspace(-.25, .25, 257)
+    d = _field_dist(np, t + np.column_stack((s, 0*s, 0*s)), src)
+    phasor = (np.exp(-1j*math.tau*f*(d-dt)/_FIELD_C)/d).sum(axis=1)/inv.sum()
+    def integrate(a):
+        return float(abs(((a[:-1]+a[1:])/2).mean()*.5))
+    path = integrate(phasor)
+    return {"layout": layout, "target_m": target, "independent_channels": len(src),
+            "coherence_fwhm_xyz_m": widths, "relative_delay_jacobian_rank": rank,
+            "three_axis_candidate": rank == 3 and None not in widths,
+            "selection_grid": side_test, "check_grid": check,
+            "coherence_at_target": float(response(t)[0][0]), "delay_ms": ((dt.max()-dt)*1000/_FIELD_C).tolist(),
+            "x_path_per_target_Pa": {"length_m": .5, "integral_Pa_m": path,
+                "absolute_bound_Pa_m": integrate(abs(phasor)),
+                "quadrature_change_Pa_m": abs(path-integrate(phasor[::2]))}}
+
+
+def _field_stars(np, layout, depth, spacing):
+    """Three simultaneous co-phased targets. Keep coefficient norm fixed per bin."""
+    src = _field_geometry(np, layout)
+    points = [[i*spacing, 0., depth] for i in (-1, -.5, 0, .5, 1)]
+    d = _field_dist(np, points, src)
+    k = math.tau*np.linspace(500., 3500., 61)/_FIELD_C
+    h = np.exp(-1j*k[:, None, None]*d)/d
+    w = np.exp(1j*k[:, None, None]*d[::2]).sum(axis=1)
+    norm = np.linalg.norm(w, axis=1)
+    if np.any(norm < 1e-10):
+        raise ValueError("singular multi-point weights")
+    w *= np.sqrt(len(src))/norm[:, None]
+    reference = (1/d[2]).sum()**2
+    # Equal coefficient norm on each frequency for every candidate. Use the
+    # five requested coordinates to fit and fresh translated cuts to test.
+    def evaluate(weights, transfer):
+        return (abs((transfer*weights[:, None, :]).sum(axis=2))**2).mean(axis=0)/reference
+
+    def metrics(power):
+        weakest = float(min(power[::2]))
+        gap = float(max(power[1::2]))
+        return {"weakest_target": weakest, "largest_gap": gap,
+                "gap_ratio": gap/max(1e-30, weakest),
+                "passed": bool(weakest >= .05 and gap < .5*weakest)}
+
+    raw = evaluate(w, h)
+    designs = [("matched", w)]
+    desired = np.array([1., 0., 1., 0., 1.])
+    adj = h.conj().transpose(0, 2, 1)
+    gram = h @ adj
+    regularizer = np.eye(5)*float(np.mean(abs(h)**2))*len(src)
+    for ridge in (.0001, .01, .1, 1.0):
+        # One complex least-squares solution for the whole five-position cut.
+        y = np.broadcast_to(desired[None, :, None], (len(k), 5, 1))
+        alt = (adj @ np.linalg.solve(gram+ridge*regularizer, y))[:, :, 0]
+        size = np.linalg.norm(alt, axis=1)
+        if np.min(size) >= 1e-10:
+            designs.append((f"ridge {ridge:g}", alt*np.sqrt(len(src))/size[:, None]))
+    def robustness(weights, offsets):
+        scores = []
+        for offset in offsets:
+            d2 = _field_dist(np, np.array(points)+np.array(offset), src)
+            test_h = np.exp(-1j*k[:, None, None]*d2)/d2
+            scores.append(metrics(evaluate(weights, test_h)))
+        lo, hi = min(s["weakest_target"] for s in scores), max(s["largest_gap"] for s in scores)
+        return {"min_target": lo, "max_gap": hi, "margin": .5*lo-hi,
+                "passed": bool(lo >= .05 and hi < .5*lo)}
+    eps = min(.01, spacing*.08)
+    validation = [(eps, 0., 0.), (-eps, 0., 0.), (0., eps, 0.), (0., -eps, 0.)]
+    held = [(s*eps/2, eps/2, z*eps) for s in (-1, 1) for z in (-1, 1)]
+    tests = [robustness(weights, validation) for _, weights in designs]
+    best = max(range(len(tests)), key=lambda i: (tests[i]["min_target"] >= .05, tests[i]["margin"]))
+    method, winner = designs[best]
+    powers = evaluate(winner, h)
+    check = robustness(winner, held)
+    return {"layout": layout, "points_m": points, "relative_p2_vs_single_center": powers.tolist(),
+            "matched_baseline": metrics(raw), "matched_holdout": robustness(w, held),
+            "validation": {name: row for (name, _), row in zip(designs, tests)},
+            "selected": method, "holdout": check, "offset_scale_m": eps,
+            "midpoint_to_weaker_target_ratio": metrics(powers)["gap_ratio"],
+            "resolved_on_cut": metrics(powers)["passed"], "test_passed": check["passed"]
+            and metrics(powers)["passed"] and tests[best]["passed"], "three_dimensional_isolation": None}
+
+
+
+def _field_cube_sources(np):
+    src = []
+    for i in range(3):
+        for sign in (-1, 1):
+            for x in np.linspace(-.75, .75, 5):
+                for y in np.linspace(-.75, .75, 5):
+                    v = [0., 0., 0.]
+                    v[i], v[(i+1)%3], v[(i+2)%3] = sign, x, y
+                    src.append(v)
+    return np.array(src)
+
+
+def _field_cube(np, f):
+    """S01 independently driven cube. One Pa at the target is a normalization."""
+    src = _field_cube_sources(np)
+    t = np.array([.06, -.04, .02])
+    def transfer(points):
+        d = _field_dist(np, points, src)
+        return np.exp(1j*math.tau*f*d/_FIELD_C)/d
+    h = transfer(t)[0]
+    w = h.conj()/np.linalg.norm(h)
+    gain = abs(h@w)
+    x = np.linspace(-.25, .25, 2001)
+    path = transfer(t+np.column_stack((x, 0*x, 0*x)))@w/gain
+    def integral(a):
+        return float(abs(((a[:-1]+a[1:])/2).mean()*.5))
+    axis = np.linspace(-.3, .3, 25)
+    pts = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1).reshape(-1, 3)
+    off = pts[np.linalg.norm(pts-t, axis=1) >= .075]
+    samples = np.concatenate([abs(transfer(off[i:i+256])@w)/gain for i in range(0, len(off), 256)])
+    return {"frequency_hz": f, "target_m": t.tolist(), "source_count": len(src),
+            "normalized_gain": float(gain), "integral_Pa_m": integral(path),
+            "absolute_bound_Pa_m": integral(abs(path)), "coarse_grid_step_m": .025,
+            "max_sampled_off_axis_pressure_ratio": float(samples.max()),
+            "off_region_rms_ratio": float(np.sqrt(np.mean(samples**2))),
+            "width_x_m": _field_width(x, abs(path)**2, len(x)//2)}
+
+
+def _field_thin_grating(rows, f, length):
+    """Illustrative Raman-Nath phase screen. No camera or eye transfer model."""
+    for row in rows:
+        # A sinusoidal transverse grating with phase amplitude sqrt(2)*RMS.
+        # The expansion converges rapidly on the validated domain (m < 7.6).
+        m = math.sqrt(2)*row["phase_rms_rad"]
+        q = math.tau*length*row["wavelength_nm"]*1e-9/(_FIELD_N*(_FIELD_C/f)**2)
+        if not 0 <= m < 8 or q >= .1:
+            raise ValueError("outside thin grating model")
+        term = m/2
+        terms = [term]
+        for j in range(1, 32):
+            term *= -(m/2)**2/(j*(j+1))
+            terms.append(term)
+        row["thin_grating_Q"] = q
+        row["thin_grating_fraction_per_first_order"] = math.fsum(terms)**2
+
+
+
+def _field_shell(np, f):
+    """S01 shell experiment. A third disjoint angular grid tests the selected fit."""
+    src = _field_cube_sources(np)
+    def system(n, angle, outer_angle):
+        j = np.arange(n)+.5
+        z = 1-2*j/n
+        def h(r, shift):
+            a = math.pi*(3-math.sqrt(5))*j + shift
+            points = r*np.column_stack((np.sqrt(1-z*z)*np.cos(a), np.sqrt(1-z*z)*np.sin(a), z))
+            d = _field_dist(np, points, src)
+            return np.exp(1j*math.tau*f*d/_FIELD_C)/d
+        return h(.08, angle), np.vstack([h(r, outer_angle) for r in (.04, .12, .20)])
+    a, b = system(96, 0, .13)
+    h = np.vstack([a/math.sqrt(len(a)), b/math.sqrt(len(b))])
+    y = np.r_[np.ones(len(a))/math.sqrt(len(a)), np.zeros(len(b))]
+    val = system(240, .77, .91)
+    def errors(pair, coeff):
+        return [float(np.sqrt(np.mean(abs(m@coeff-y0)**2))) for m, y0 in zip(pair, (1., 0.))]
+    fits = []
+    for ridge in (1e-6, 1e-3, .1, 1.):
+        # Solve the augmented system directly, avoiding squared conditioning.
+        w = np.linalg.lstsq(np.vstack([h, np.eye(len(src))*math.sqrt(ridge)]),
+                            np.r_[y, np.zeros(len(src))], rcond=None)[0]
+        fits.append((errors(val, w), ridge, w))
+    _, ridge, w = min(fits, key=lambda row: sum(row[0]))
+    test = errors(system(361, 1.41, 1.7), w)
+    return {"frequency_hz": f, "radius_m": .08, "source_count": len(src),
+            "grid_sizes": [96, 240, 361], "selected_ridge": ridge,
+            "validation": [{"ridge": r, "shell_rmse_and_off_shell_rms": e} for e, r, _ in fits],
+            "test_shell_rmse": test[0], "test_off_shell_rms": test[1],
+            "meets_both_10_percent_tests": max(test) <= .10, "material_boundary": False}
+
+
+def _field_trap(f):
+    """Hypothetical rigid particle control only, at the S01 dimensionless ratio."""
+    a, density = .00025, 20.
+    k = math.tau*f/_FIELD_C
+    weight = (density-_FIELD_RHO)*4*math.pi*a**3*9.80665/3
+    contrast = 1/3+(density-_FIELD_RHO)/(2*density+_FIELD_RHO)
+    # Normalize energy to effective weight. No emitter settings are returned.
+    e0 = weight/(4*math.pi*a**3*k*contrast)
+    force = 4*math.pi*a**3*k*contrast*e0*1.5**2
+    z = -math.asin(weight/force)/(2*k)
+    axes = [2*k*force, 2*k*force, 2*k*force*math.cos(2*k*z)]
+    return {"frequency_hz": f, "particle_radius_m": a, "particle_density_kg_m3": density,
+            "ka": k*a, "effective_weight_N": weight, "assumed_force_to_weight": force/weight,
+            "offset_m": z, "restoring_eigenvalues_N_m": axes, "positive_hessian": min(axes)>0,
+            "residual_N": -force*math.sin(2*k*z)-weight, "meets_particle_free_constraint": False}
+
+
+def _field_fit(rows):
+    """Fit paired contrast versus RMS pressure. Group by pressure before splitting.
+
+    Fit parameters on training levels, select exponent on validation levels,
+    evaluate once on independent levels. No persistence or threshold adaptation.
+    """
+    demo = rows is None
+    if demo:
+        # Deterministic synthetic fixture. Both channels carry common drift.
+        rows = [(p, 10+i*.3+.025*p*p+.0004*math.sin(i*3), 10+i*.3)
+                for i in range(25) for p in [i/12]]
+    buckets = {}
+    for p, on, control in rows:
+        buckets.setdefault(p, []).append(on-control)
+    levels = sorted(buckets)
+    if len(levels) < 15 or levels[-1]-levels[0] < 1e-6:
+        raise ValueError("need at least 15 distinct, separated RMS pressures")
+    avg = {p: math.fsum(sorted(v))/len(v) for p, v in buckets.items()}
+    val, test = levels[1::5], levels[2::5]
+    train = [x for i, x in enumerate(levels) if i%5 not in (1, 2)]
+    def mean(values):
+        return math.fsum(values)/len(values)
+    def rmse(predict, group):
+        return math.sqrt(mean([(avg[p]-predict(p))**2 for p in group]))
+    y0 = mean([avg[p] for p in train])
+    def null(p):
+        return y0
+    null_val, null_test = rmse(null, val), rmse(null, test)
+    scale = levels[-1]
+    candidates = []
+    for k in range(2, 13):
+        exponent = k/4
+        x = [(p/scale)**exponent for p in train]
+        x0 = mean(x)
+        den = math.fsum((xi-x0)**2 for xi in x)
+        if den <= 1e-14:
+            continue
+        slope = math.fsum((xi-x0)*(avg[p]-y0) for xi, p in zip(x, train))/den
+        intercept = y0-slope*x0
+        def predict(p, a=intercept, b=slope, n=exponent):
+            return a+b*(p/scale)**n
+        candidates.append((rmse(predict, val), exponent, intercept, slope, predict))
+    if not candidates:
+        raise ValueError("insufficient numerical spread to fit a response")
+    err, power, bias, slope, predict = min(candidates, key=lambda v: v[0])
+    test_error = rmse(predict, test)
+    # Two-sided check against a constant. A resolved decrease is not a bright point.
+    floor = max(1e-12, 1e-12*max(abs(x) for r in rows for x in r[1:]))
+    improvement = (min(null_val, null_test) > floor and err < .8*null_val
+                   and test_error < .8*null_test and abs(slope) > floor)
+    outcome = ("positive_candidate" if slope > 0 else "negative_candidate") if improvement else "retain_constant"
+    chosen = predict if improvement else null
+    runner = predict if not improvement else null
+    # Suggest the most discriminating unsampled *analysis* coordinate only.
+    mids = [(a+b)/2 for a, b in zip(levels, levels[1:])]
+    probe = max(mids, key=lambda p: abs(chosen(p)-runner(p)))
+    return {"origin": "synthetic_demo" if demo else "user_supplied_unverified",
+            "row_count": len(rows), "distinct_pressures": len(levels),
+            "train_validation_test_levels": [len(train), len(val), len(test)],
+            "fit_domain_Pa": [levels[0], scale], "baseline_mean": y0,
+            "contrast": "on minus paired control", "fit": "a + b * (p / scale_Pa)^n",
+            "candidate": {"a": bias, "b": slope, "scale_Pa": scale, "n": power},
+            "validation_curve": [[v[1], v[0]] for v in candidates],
+            "validation_rmse": err, "baseline_validation_rmse": null_val, "test_rmse": test_error,
+            "baseline_test_rmse": null_test, "decision": outcome,
+            "forecast_at_midrange": chosen((levels[0]+scale)/2),
+            "next_analysis_fraction_of_scale": probe/scale,
+            "physical_effect_verified": False, "promote": False}
+
+
+def _field_worker(text):
+    """Only called under the existing bounded mathematical worker."""
+    import numpy as np
+    op, args = _field_parse(text)
+    if op == "stars":
+        value = _field_stars(np, *args)
+    elif op == "cube":
+        value = _field_cube(np, args)
+    elif op == "shell":
+        value = _field_shell(np, args)
+    elif op in ("point", "scan"):
+        layout, target, tone = args
+        cases = [_field_focus(np, name, target, tone) for name in ((layout,) if layout else _FIELD_LAYOUTS)]
+        # Only the selection grid participates in layout choice.
+        eligible = [c for c in cases if c["three_axis_candidate"]]
+        best = min(eligible, key=lambda c: c["selection_grid"]["max_relative_p2"]) if eligible else None
+        value = {"cases": cases, "selected": best["layout"] if best else None,
+                 "tone_hz": tone, "frequencies_hz": [500, 3500, 50], "sound_speed_m_s": _FIELD_C}
+    else:
+        raise ValueError("operation does not belong to the numerical worker")
+    return {"ok": True, "value": value}
+
+
+def _field_answer(text):
+    import json
+    try:
+        op, args = _field_parse(text)
+        v = {}
+        if op in ("point", "scan", "stars", "shell", "cube"):
+            result = _run_advanced_math(text, field=True)
+            if result.get("ok") is not True:
+                error = str(result.get("error") or "")
+                if "source exclusion zone" in error:
+                    raise ValueError("sample inside the 5 cm source exclusion zone")
+                raise ValueError("field worker unavailable or computation held. Check NumPy, inputs and worker budget")
+            v = result["value"]
+        if op == "help":
+            v = {"layouts": list(_FIELD_LAYOUTS)}
+            message = _FIELD_HELP
+        elif op in ("point", "scan"):
+            lines = []
+            for case in v["cases"]:
+                path = case["x_path_per_target_Pa"]
+                case["optics"] = _field_optics(v["tone_hz"], path["integral_Pa_m"], path["absolute_bound_Pa_m"])
+                widths = " / ".join("unresolved" if w is None else f"{100*w:.2f}" for w in case["coherence_fwhm_xyz_m"])
+                lines.append(f'{case["layout"]} | x / y / depth coherence widths {widths} cm. '
+                             f'Rank {case["relative_delay_jacobian_rank"]}/3. '
+                             f'Largest sampled squared pressure at least 20 cm away '
+                             f'{100*case["check_grid"]["max_relative_p2"]:.1f}% of target.')
+            ref = next((c for c in v["cases"] if c["layout"] == v["selected"]), v["cases"][0])
+            spec = ref["optics"]["spectral_samples"][2]
+            target = ", ".join(f"{x:.4f}" for x in ref["target_m"])
+            lines.insert(0, f"Target ({target}) m. Ideal independent channels from 500 to 3500 Hz.")
+            lines.append(("Selected three-axis candidate from the first grid — " + v["selected"] + ".")
+                         if v["selected"] else "No tested layout resolved all three axes under these checks.")
+            lines.append(f'At {v["tone_hz"]:g} Hz, {ref["layout"]} gives {spec["phase_rms_rad"]:.5g} rad per target Pa '
+                         'at 550 nm across a 0.5 m horizontal path. A phase change alone does not establish a visible dot. '
+                         'No optical emitter or scatterer is assumed.')
+            message = "\n".join(lines)
+        elif op == "cube":
+            v["optics"] = _field_optics(args, v["integral_Pa_m"], v["absolute_bound_Pa_m"])
+            wave = v["optics"]["spectral_samples"][1]
+            message = (f'150-source S01 cube at {args:g} Hz. Normalized gain {v["normalized_gain"]:.4g}. '
+                       f'Phase at 532 nm is {wave["phase_rms_rad"]:.5g} rad per target Pa. '
+                       f'Largest sampled off-region pressure ratio {v["max_sampled_off_axis_pressure_ratio"]:.4g}. '
+                       'The coarse 25 mm grid can miss maxima.')
+        elif op == "light":
+            f, p, length, g = args
+            v = _field_optics(f, p*length, p*length, g)
+            _field_thin_grating(v["spectral_samples"], f, length)
+            v.update({"pressure_rms_Pa": p, "path_m": length, "index_change_rms": p*_FIELD_BETA,
+                      "perfect_reflector_sound_Pa": 2*p*p/(_FIELD_RHO*_FIELD_C**2),
+                      "perfect_reflector_light_Pa_per_W_m2": 2/PHYS_CONSTANTS["c"],
+                      "spl_dB_re_20uPa": 20*math.log10(p/2e-5) if p > 0 else None})
+            lines = [f"Uniform path of {length:g} m at {f:g} Hz and {p:g} RMS Pa. "
+                     "Ideal phase and first-order angular separation for each wavelength"]
+            for row in v["spectral_samples"]:
+                lines.append(f'{row["wavelength_nm"]} nm | {row["phase_rms_rad"]:.5g} rad RMS | '
+                             f'{1e6*row["first_order_separation_rad"]:.4g} microradians')
+            row = v["spectral_samples"][2]
+            lines.append(f'An ideal transverse phase grating at 550 nm redirects a fraction '
+                         f'{row["thin_grating_fraction_per_first_order"]:.4g} per first order for a directed plane wave.')
+            lines.append(f'One phonon carries {row["phonon_J"]:.5g} J. The 550 nm Stokes shift is '
+                         f'{row["stokes_shift_nm"]:.4g} nm. These values do not predict a colour switch, '
+                         'ambient brightness or 360-degree visibility.')
+            message = "\n".join(lines)
+        elif op == "stars":
+            message = (f'Three targets. Matched gap ratio {v["matched_baseline"]["gap_ratio"]:.4g}. '
+                       f'Selected {v["selected"]} by shifted cuts. Largest midpoint to weakest target squared-pressure ratio '
+                       f'{v["midpoint_to_weaker_target_ratio"]:.4g}. '
+                       + ("Pass" if v["test_passed"] else "Fail")
+                       + " the combined half-power and minimum-response test across shifted cuts. 3-D isolation and visibility remain unverified.")
+        elif op == "trap":
+            v = _field_trap(args)
+            message = (f'Hypothetical particle control only. At {args:g} Hz and an assumed force/weight '
+                       f'ratio of {v["assumed_force_to_weight"]:.2f}, the ideal vertical offset is '
+                       f'{1000*v["offset_m"]:.4g} mm. A physical particle falls outside the free-air goal.')
+        elif op == "shell":
+            message = (f'Pressure shell at {args:g} Hz. Independent angular test gives shell RMSE '
+                       f'{v["test_shell_rmse"]:.3g} and off-shell RMS {v["test_off_shell_rms"]:.3g}. '
+                       + ("Both pass" if v["meets_both_10_percent_tests"] else "The pair fails")
+                       + " the 10% criterion. This models pressure only.")
+        elif op == "fit":
+            v = _field_fit(args)
+            fit = v["candidate"]
+            message = ("Synthetic demonstration. " if args is None else "User-supplied data, provenance unverified. ")
+            message += (f'{v["distinct_pressures"]} pressure levels. Best validation fit for on minus control '
+                        f'is {fit["a"]:.5g} + ({fit["b"]:.5g}) × (p / {fit["scale_Pa"]:.6g} Pa)^{fit["n"]:g}. '
+                        f'Withheld RMSE {v["test_rmse"]:.5g} versus constant {v["baseline_test_rmse"]:.5g}. ')
+            if v["decision"] == "retain_constant":
+                message += "Retain the constant. No consistent improvement. Check controls and replication."
+            else:
+                message += ("Positive" if fit["b"] > 0 else "Negative") + (
+                    " association only. Challenge it with independent control pairs and a separate view.")
+            message += " No model was promoted. Physical visibility remains unverified."
+        if op != "help":
+            # The approved UI can request a separate review. No web capability
+            # or remote context is available in this calculation.
+            topic = "optics"
+            if op in ("point", "scan"):
+                topic = "focus" if not v["selected"] or ref["check_grid"]["max_relative_p2"] >= .5 else "optics"
+            elif op in ("stars", "shell"):
+                topic = "display" if v.get("test_passed", v.get("meets_both_10_percent_tests")) else "focus"
+            elif op == "trap" or (op == "fit" and v["decision"] == "positive_candidate"):
+                topic = "display"
+            v["research_topic"] = topic
+            message += f"\nSuggested evidence check in WEB mode — field papers {topic}."
+        v.update({"experiment": op, "schema": "field-S03", "execution_authority": False, "network_used": False,
+                  "hardware_control": False, "safety_verified": False, "visible_voxel_verified": False})
+        json.dumps(v, allow_nan=False)
+        return SolveResult(ok=True, kind="calc", value=v, text="Field lab | offline, no hardware output.\n"+message,
+                           meta={"algorithm": "field-S03/"+op, "advisory": True, "exact": False,
+                                 "result_status": "calculated_only", "execution_authority": False})
+    except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError, RuntimeError) as exc:
+        detail = str(exc)[:150] if type(exc) is ValueError else "invalid data or unavailable calculation"
+        return SolveResult(ok=False, kind="calc", text="Field calculation held. " + detail + ".",
+                           meta={"execution_authority": False, "advisory": True})
+
+
+
+def math_request_profile(query: str, messages=None) -> Dict[str, Any]:
+    """Read-only reservation of typed math, including invalid math and a single,
+    immediate conversational equation anchor. No stored variables or model output.
+    """
+    raw=str(query or "").strip()
+    base={"claimed":False,"expression":None,"status":"not_math","release":MATH_RELEASE_ID}
+    if not raw or raw.startswith("/"):return base
+    if _FIELD_PREFIX.match(raw):
+        return dict(base, claimed=True, status="field_study" if len(raw) <= _MATH_MAX_TEXT else "invalid_expression")
+    if len(raw)>_MATH_MAX_TEXT:
+        head=re.match(r"^[A-Za-z_][A-Za-z0-9_]*",raw[:128])
+        if (head and head[0].lower() in _MATH_OPS) or re.match(r"^[0-9][0-9.]*[+*/%^-]",raw[:128]):
+            return dict(base,claimed=True,status="invalid_expression")
+        return base
+    if raw.casefold().rstrip("?.") == "math engine status":
+        return dict(base,claimed=True,status="engine_status")
+    follow=re.fullmatch(r"(?:what(?:'s| is)\s+)?([A-Za-z])\s*(?:=\s*\?|\?|=)",raw,re.I)
+    if follow and follow[1] in _MATH_ALGEBRA_NAMES and follow[1] not in _MATH_CONSTANT_NAMES:
+        variable=follow[1]
+        prior=None
+        # Only the immediately preceding user-supplied query, never an assistant
+        # answer or older unrelated history. Context remains request-local.
+        if isinstance(messages,(list,tuple)):
+            rows=[x for x in messages[-16:] if isinstance(x,dict) and x.get("role")=="user" and isinstance(x.get("content"),str)]
+            if rows and rows[-1]["content"].strip()==raw:rows=rows[:-1]
+            if rows:prior=rows[-1]["content"].strip()
+        if prior:
+            expression=math_expression(prior)
+            if expression:
+                try:
+                    node=_math_tree(expression).body
+                    if (isinstance(node,ast.Call) and node.func.id=="solve" and len(node.args)==2
+                            and isinstance(node.args[1],ast.Name) and node.args[1].id==variable):
+                        return dict(base,claimed=True,expression=expression,status="context_math",anchor=prior)
+                except (ValueError,SyntaxError,TypeError):pass
+        return dict(base,claimed=True,status="needs_equation",variable=variable)
+    expression=math_expression(raw)
+    if expression is not None:return dict(base,claimed=True,expression=expression,status="expression")
+    # Preserve only known local unit conversions; do not capture live currency
+    # conversions or general factual queries. The existing UnitRegistry solves.
+    unit_match=re.fullmatch(r"(?:convert\s+)?([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(.+?)\s+(?:to|in)\s+(.+?)\s*\??",raw.rstrip("."),re.I)
+    if unit_match:
+        def known_unit(v):
+            key=v.strip()
+            return bool(LogicCalc.units.get(key) or (key.lower() in _SM_UNIT_DIM and (key in UNIT_CONVERSION or key.lower() in UNIT_CONVERSION)))
+        if all(known_unit(unit_match[i]) for i in (2,3)):
+            return dict(base,claimed=True,status="legacy_conversion")
+    if re.match(r"^(?:grad(?:ient)?|div(?:ergence)?|curl|laplacian)\s*\(",raw,re.I) and re.search(r"\)\s+[xyz]\s*=",raw,re.I):
+        return dict(base,claimed=True,status="legacy_calculus")
+    if _explicit_math_radix_request(raw):
+        return dict(base,claimed=True,status="legacy_numeric")
+    # Reserve known operations even if their arguments are incomplete/invalid.
+    # Do not hand malformed math to fuzzy recall, chemistry, vector or LLM lanes.
+    head=re.sub(r"^\s*(?:what(?:'s| is)?|calculate|compute|evaluate|find)\s+","",raw,flags=re.I)
+    head=re.sub(r"^the\s+","",head,flags=re.I)
+    m=re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(",head)
+    if m and m[1].lower() in _MATH_OPS|{"set","approx_equal","fourth_root"}:
+        return dict(base,claimed=True,status="invalid_expression")
+    m=re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$",head)
+    if m and m[1].lower() in _MATH_OPS and re.fullmatch(r"[0-9A-Za-z_+*/^%=.,;:()\[\]{}?²³⁰¹⁴⁵⁶⁷⁸⁹−×÷\s-]+",m[2]) and re.search(r"\d|[=^+*/²³]",m[2]):
+        # Legacy explicit calculus evaluation (e.g. grad(... ) x=1)
+        # is handled in its existing typed lane, not reserved as malformed.
+        if not re.search(r"\)\s+[xyz]\s*=",head):
+            return dict(base,claimed=True,status="invalid_expression")
+    if re.fullmatch(r"[A-Za-z]\s*=\s*\?",raw):
+        return dict(base,claimed=True,status="needs_equation",variable=raw[0])
+    if re.fullmatch(r"[0-9.()+*/%^=<>!−×÷\s-]+[?]?",head) and re.search(r"\d",head) and re.search(r"[+*/%^=<>!×÷]",head):
+        return dict(base,claimed=True,status="invalid_expression")
+    return base
+
+def is_mathematical_request(query: str) -> bool:
+    return bool(math_request_profile(query).get("claimed"))
+
+def _math_wire(value: Any, s: Any, depth=0) -> Any:
+    """JSON-safe, bounded result; no arbitrary repr or evaluation of returned code."""
+    if depth>12:raise ValueError("result nesting budget")
+    if value is None or isinstance(value,bool):return value
+    if value is s.true:return True
+    if value is s.false:return False
+    if isinstance(value,(list,tuple,s.Tuple)):
+        if len(value)>1024:raise ValueError("result item budget")
+        return [_math_wire(v,s,depth+1) for v in value]
+    if isinstance(value,dict):
+        if len(value)>256:raise ValueError("result mapping budget")
+        return {str(k):_math_wire(v,s,depth+1) for k,v in value.items()}
+    if isinstance(value,s.MatrixBase):
+        if value.rows*value.cols>1024:raise ValueError("matrix result budget")
+        return _math_wire(value.tolist(),s,depth+1)
+    if isinstance(value,int) or isinstance(value,s.Integer):
+        n=int(value)
+        if n.bit_length()>4096:raise ValueError("integer result budget")
+        return n if abs(n)<=2**53-1 else str(n)
+    if isinstance(value,(float,s.Float)):
+        v=float(value)
+        if not math.isfinite(v):raise ValueError("nonfinite numeric result")
+        if isinstance(value,s.Float) and value._prec>64:return str(value)
+        return v
+    if isinstance(value,complex):
+        if not math.isfinite(value.real) or not math.isfinite(value.imag):raise ValueError("nonfinite complex result")
+        return {"real":value.real,"imag":value.imag}
+    if isinstance(value,str):
+        if len(value)>16384:raise ValueError("result text budget")
+        return value
+    if isinstance(value,s.Basic):
+        if value.has(s.nan,s.zoo):raise ValueError("undefined mathematical result")
+        if value.has(s.Integral,s.Derivative,s.Sum,s.Product,s.Limit,s.ConditionSet,s.LaplaceTransform,s.InverseLaplaceTransform,s.FourierTransform,s.InverseFourierTransform):
+            raise ValueError("algorithm returned an unevaluated or conditional result")
+        text=str(value)
+        if len(text)>16384:raise ValueError("symbolic result budget")
+        return text
+    raise ValueError("unsupported result type")
+
+def _advanced_math_compute(expression: str) -> Dict[str,Any]:
+    """Typed AST -> explicit SymPy/SciPy algorithm calls. Called in bounded worker."""
+    import sympy as s
+    import statistics as st
+    import itertools
+    tree=_math_tree(expression)
+    syms={key:s.Symbol(key) for key in _MATH_ALGEBRA_NAMES}
+    constants={"pi":s.pi,"e":s.E,"E":s.E,"tau":2*s.pi,"phi":s.GoldenRatio,"gamma":s.EulerGamma,"EulerGamma":s.EulerGamma,"I":s.I,"i":s.I,"oo":s.oo,"infinity":s.oo,"inf":s.oo}
+    approx=False
+    advisory=False
+    def integer(x,lo=-4096,hi=4096):
+        if not isinstance(x,(int,s.Integer)) or isinstance(x,bool) or not lo<=int(x)<=hi:raise ValueError("integer outside allowed range")
+        return int(x)
+    def seq(args):
+        data=list(args[0]) if len(args)==1 and isinstance(args[0],(list,tuple,s.Tuple,s.FiniteSet)) else list(args)
+        if not 1<=len(data)<=_MATH_MAX_ITEMS:raise ValueError("dataset size outside budget")
+        return data
+    def real(x):
+        n=float(x)
+        if not math.isfinite(n):raise ValueError("finite real value required")
+        return n
+    def arr(data):
+        import numpy as np
+        a=np.asarray(data,dtype=complex)
+        if a.size>1024 or not np.isfinite(a).all():raise ValueError("array outside budget")
+        return a
+    def matrix(x):
+        if isinstance(x,s.MatrixBase):return x
+        if not isinstance(x,(list,tuple)) or not x or not all(isinstance(row,(list,tuple)) for row in x):raise ValueError("matrix requires rectangular nested rows")
+        if len(x)>16 or not 1<=len(x[0])<=16 or any(len(row)!=len(x[0]) for row in x):raise ValueError("matrix shape outside budget")
+        if any(not isinstance(v,s.Expr) for row in x for v in row):raise ValueError("matrix entries must be mathematical scalars")
+        return s.Matrix(x)
+    def vector(x):
+        if not isinstance(x,(list,tuple)):raise ValueError("vector required")
+        if not 1<=len(x)<=256:raise ValueError("vector length outside budget")
+        if any(not isinstance(v,s.Expr) for v in x):raise ValueError("vector entries must be mathematical scalars")
+        return s.Matrix(x)
+    def truth(x):
+        if x is True or x is s.true:return True
+        if x is False or x is s.false:return False
+        raise ValueError("predicate undecidable for supplied domain")
+    def relation(op,a,b):
+        if isinstance(op,(ast.In,ast.NotIn)):
+            if isinstance(b,(list,tuple)):b=s.FiniteSet(*b)
+            r=b.contains(a)
+            return s.Not(r) if isinstance(op,ast.NotIn) else r
+        if isinstance(a,s.Set) and isinstance(b,s.Set):
+            if isinstance(op,ast.LtE):return a.is_subset(b)
+            if isinstance(op,ast.Lt):return a.is_proper_subset(b)
+            if isinstance(op,ast.GtE):return b.is_subset(a)
+            if isinstance(op,ast.Gt):return b.is_proper_subset(a)
+        return {ast.Eq:s.Eq,ast.NotEq:s.Ne,ast.Lt:s.Lt,ast.LtE:s.Le,ast.Gt:s.Gt,ast.GtE:s.Ge}[type(op)](a,b)
+    def size_guard(v):
+        if isinstance(v,s.Integer) and int(v).bit_length()>4096:raise ValueError("integer computation budget")
+        if isinstance(v,s.Basic) and s.count_ops(v)>4096:raise ValueError("symbolic complexity budget")
+        return v
+    def visit(node,bindings=None,depth=0):
+        nonlocal approx,advisory
+        if depth>36:raise ValueError("expression nesting budget")
+        bindings=bindings or {}
+        def go(n):return visit(n,bindings,depth+1)
+        if isinstance(node,ast.Constant):
+            v=node.value
+            if type(v)==bool:return s.true if v else s.false
+            if type(v)==int:return s.Integer(v)
+            if type(v)==float:
+                literal=ast.get_source_segment(expression,node) or str(v)
+                return s.Rational(literal.replace("_",""))
+            return s.Rational(str(v.real))+s.I*s.Rational(str(v.imag))
+        if isinstance(node,ast.Name):
+            if node.id in bindings:return bindings[node.id]
+            if node.id in constants:return constants[node.id]
+            if node.id in syms:return syms[node.id]
+            raise ValueError("operation name used as value")
+        if isinstance(node,(ast.List,ast.Tuple)):return [go(v) for v in node.elts]
+        if isinstance(node,ast.Set):return s.FiniteSet(*(go(v) for v in node.elts))
+        if isinstance(node,ast.UnaryOp):
+            v=go(node.operand)
+            if isinstance(node.op,ast.USub):return -v
+            if isinstance(node.op,ast.UAdd):return v
+            return s.Not(v)
+        if isinstance(node,ast.BoolOp):
+            fn=s.And if isinstance(node.op,ast.And) else s.Or
+            return fn(*(go(v) for v in node.values))
+        if isinstance(node,ast.Compare):
+            a=go(node.left);rs=[]
+            for op,n in zip(node.ops,node.comparators):
+                b=go(n);rs.append(relation(op,a,b));a=b
+            return s.And(*rs)
+        if isinstance(node,ast.BinOp):
+            a,b=go(node.left),go(node.right)
+            if isinstance(a,(list,tuple,dict)) or isinstance(b,(list,tuple,dict)):raise ValueError("use explicit matrix, vector or set operations")
+            if isinstance(node.op,ast.Pow):
+                if getattr(b,"is_number",False) and (b.is_real is not True or abs(b)>256):raise ValueError("exponent budget")
+                return size_guard(a**b)
+            if isinstance(node.op,ast.Div):
+                if b==0:raise ValueError("division by zero")
+                return size_guard(a/b)
+            if isinstance(node.op,ast.FloorDiv):
+                if b==0:raise ValueError("division by zero")
+                return s.floor(a/b)
+            if isinstance(node.op,ast.Mod):
+                if b==0:raise ValueError("modulo by zero")
+                return s.Mod(a,b)
+            if isinstance(node.op,ast.Add):return size_guard(a+b)
+            if isinstance(node.op,ast.Sub):return size_guard(a-b)
+            if isinstance(node.op,ast.Mult):return size_guard(a*b)
+            if isinstance(node.op,ast.BitAnd):return s.Intersection(a,b) if isinstance(a,s.Set) and isinstance(b,s.Set) else s.And(a,b)
+            if isinstance(node.op,ast.BitOr):return s.Union(a,b) if isinstance(a,s.Set) and isinstance(b,s.Set) else s.Or(a,b)
+            if isinstance(node.op,ast.BitXor):return s.Xor(a,b)
+        if not isinstance(node,ast.Call):raise ValueError("unsupported node")
+        name=node.func.id
+        if name in ("forall","exists","truth_table"):
+            if len(node.args)!=(2 if name=="truth_table" else 3):raise ValueError("use variable(s), domain, predicate")
+            if name=="truth_table":
+                vs=go(node.args[0]); vs=vs if isinstance(vs,list) else [vs]
+                if not 1<=len(vs)<=8 or not all(isinstance(v,s.Symbol) for v in vs):raise ValueError("truth table requires 1..8 variables")
+                return [{"inputs":dict(zip(map(str,vs),row)),"value":truth(visit(node.args[1],dict(bindings,**{str(k):s.true if v else s.false for k,v in zip(vs,row)}),depth+1))} for row in itertools.product((False,True),repeat=len(vs))]
+            v=go(node.args[0]); domain=go(node.args[1])
+            if not isinstance(v,s.Symbol) or not isinstance(domain,(list,tuple,s.FiniteSet)) or len(domain)>256:raise ValueError("quantification requires explicit finite domain")
+            result=[truth(visit(node.args[2],dict(bindings,**{str(v):j}),depth+1)) for j in domain]
+            return all(result) if name=="forall" else any(result)
+        if name in ("summation","product_range","integrate","integral","diff","derivative","limit","series","taylor") and len(node.args)>1 and isinstance(node.args[1],ast.Name) and node.args[1].id=="i":
+            scoped=dict(bindings,i=syms["i"])
+            a=[visit(n,scoped,depth+1) for n in node.args]
+        else:a=[go(n) for n in node.args]
+        direct={"sqrt":s.sqrt,"abs":s.Abs,"floor":s.floor,"ceil":s.ceiling,"sign":s.sign,"min":s.Min,"max":s.Max,"sin":s.sin,"cos":s.cos,"tan":s.tan,"sec":s.sec,"csc":s.csc,"cot":s.cot,"asin":s.asin,"acos":s.acos,"atan":s.atan,"atan2":s.atan2,"sinh":s.sinh,"cosh":s.cosh,"tanh":s.tanh,"asinh":s.asinh,"acosh":s.acosh,"atanh":s.atanh,"log":s.log,"ln":s.log,"exp":s.exp,"gammafn":s.gamma,"erf":s.erf,"erfc":s.erfc,"beta":s.beta,"zeta":s.zeta,"real":s.re,"imag":s.im,"conjugate":s.conjugate,"arg":s.arg,"simplify":s.simplify,"expand":s.expand,"factor":s.factor,"cancel":s.cancel,"apart":s.apart,"together":s.together,"eq":s.Eq,"ne":s.Ne,"lt":s.Lt,"le":s.Le,"gt":s.Gt,"ge":s.Ge,"and_":s.And,"or_":s.Or,"not_":s.Not,"xor":s.Xor,"implies":s.Implies,"iff":s.Equivalent}
+        if name in direct:
+            if name in ("gammafn","beta","zeta","exp") and any(getattr(v,"is_number",False) and v.is_real and abs(v)>512 for v in a):
+                raise ValueError("special function argument budget")
+            return size_guard(direct[name](*a))
+        if name in ("log2","log10"):return s.log(a[0],2 if name=="log2" else 10)
+        if name=="cbrt":return s.real_root(a[0],3) if a[0].is_real is True else s.root(a[0],3)
+        if name in ("root","fourth_root"):
+            index=4 if name=="fourth_root" else integer(a[1],1,128)
+            return s.real_root(a[0],index) if a[0].is_real is True and index%2 else s.root(a[0],index)
+        if name=="complex_number":return a[0]+s.I*a[1]
+        if name=="polar":return [s.Abs(a[0]),s.arg(a[0])]
+        if name=="rational":return s.Rational(*a)
+        if name=="decimal":approx=True;return s.N(a[0],integer(a[1],1,200) if len(a)==2 else 30)
+        if name=="round":return round(a[0],integer(a[1],0,100) if len(a)==2 else 0)
+        if name=="percent":return a[0]/100 if len(a)==1 else a[0]*a[1]/100
+        if name in ("factorial","fibonacci","isprime","primefactors"):
+            n=integer(a[0],0,500 if name=="factorial" else 4096 if name=="fibonacci" else 10**12)
+            if name=="primefactors":
+                if n<2:raise ValueError("factorization needs integer >= 2")
+                return s.factorint(n)
+            return {"factorial":s.factorial,"fibonacci":s.fibonacci,"isprime":s.isprime}[name](n)
+        if name in ("gcd","lcm"):return (s.gcd_list if name=="gcd" else s.lcm_list)([integer(v,-10**12,10**12) for v in seq(a)])
+        if name in ("choose","permutations"):
+            n,k=integer(a[0],0,500),integer(a[1],0,500)
+            if k>n:return 0
+            return s.binomial(n,k) if name=="choose" else s.factorial(n)/s.factorial(n-k)
+        if name=="mod":return s.Mod(*a)
+        if name=="powmod":return pow(integer(a[0],-10**12,10**12),integer(a[1],0,10**9),integer(a[2],1,10**12))
+        if name=="modinverse":return s.mod_inverse(*[integer(v,-10**12,10**12) for v in a])
+        if name in ("sum","prod","product"):return s.Add(*seq(a)) if name=="sum" else s.Mul(*seq(a))
+        if name=="discriminant":return a[1]**2-4*a[0]*a[2] if len(a)==3 else s.discriminant(*a)
+        if name=="substitute":return a[0].subs(a[1],a[2])
+        if name=="compose":return a[0].subs(a[2],a[1].subs(a[2],a[3]) if len(a)==4 else a[1])
+        if name=="define":
+            if not isinstance(a[0],s.Symbol):raise ValueError("definition requires symbol")
+            return {"symbol":str(a[0]),"definition":a[1],"scope":"query_only"}
+        if name=="equivalent":
+            if getattr(a[0],"is_Boolean",False) and getattr(a[1],"is_Boolean",False):return s.simplify_logic(s.Equivalent(*a))
+            return s.simplify(a[0]-a[1])==0
+        if name=="approx_equal":
+            return abs(real(a[0]-a[1])) <= (real(a[2]) if len(a)==3 else 1e-9)
+        if name=="proportional":
+            if len(a)==3:return s.Eq(a[0],a[1]*a[2])
+            if isinstance(a[0],list) and isinstance(a[1],list):
+                if len(a[0])!=len(a[1]) or not a[0]:raise ValueError("paired samples required")
+                pairs=list(zip(*a));ratios=[x/y for x,y in pairs if y!=0]
+                if not ratios:raise ValueError("proportionality constant indeterminate")
+                return {"proportional":all(s.simplify(x-ratios[0]*y)==0 for x,y in pairs),"ratio":ratios[0]}
+            return {"relation":s.Eq(a[0],s.Symbol("k")*a[1]),"constant":s.Symbol("k"),"verified":False}
+        if name in ("solve","solveset","linsolve","nonlinsolve"):
+            if name=="solveset":return s.solveset(a[0],a[1],domain=s.S.Reals if len(a)==2 else a[2])
+            if name=="solve":
+                res=s.solve(a[0],a[1],dict=True,check=True)
+                if not res:
+                    # Empty generic solve is ambiguous (no solution vs unsupported).
+                    if not isinstance(a[0],list) and isinstance(a[1],s.Symbol):
+                        eqn=a[0].lhs-a[0].rhs if isinstance(a[0],s.Equality) else a[0]
+                        return s.solveset(eqn,a[1],domain=s.S.Complexes)
+                    raise ValueError("no explicit solution established")
+                return res
+            return (s.linsolve if name=="linsolve" else s.nonlinsolve)(a[0],a[1])
+        if name in ("diff","derivative"):return s.diff(*a)
+        if name in ("integrate","integral"):return s.integrate(a[0],tuple(a[1:]) if len(a)>2 else a[1])
+        if name=="limit":return s.limit(a[0],a[1],a[2],dir="+-" if len(a)==3 else "+" if a[3]>0 else "-")
+        if name in ("series","taylor"):return s.series(a[0],a[1],a[2],integer(a[3],1,24)).removeO()
+        if name in ("summation","product_range"):
+            if len(a)!=4:raise ValueError("use expression,index,start,end")
+            if a[2].is_Integer and a[3].is_Integer and abs(a[3]-a[2])>10000:raise ValueError("term budget")
+            return (s.summation if name=="summation" else s.product)(a[0],tuple(a[1:]))
+        if name in ("gradient","jacobian","hessian","divergence","curl","laplacian"):
+            vs=a[1] if len(a)>1 else [syms[k] for k in "xyz"]
+            if not isinstance(vs,list) or not all(isinstance(v,s.Symbol) for v in vs):raise ValueError("coordinate list required")
+            if name=="gradient":return [s.diff(a[0],v) for v in vs]
+            if name=="hessian":return s.hessian(a[0],vs)
+            if name=="jacobian":return vector(a[0]).jacobian(vs)
+            if name=="laplacian":return s.Add(*(s.diff(a[0],v,2) for v in vs))
+            if len(a[0])!=len(vs):raise ValueError("field dimensions mismatch")
+            if name=="divergence":return s.Add(*(s.diff(f,v) for f,v in zip(a[0],vs)))
+            if len(vs)!=3:raise ValueError("curl requires 3 coordinates")
+            X,Y,Z=vs;F,G,H=a[0]
+            return [s.diff(H,Y)-s.diff(G,Z),s.diff(F,Z)-s.diff(H,X),s.diff(G,X)-s.diff(F,Y)]
+        if name=="ode":
+            # y denotes dependent function; dy, d2y are derivative placeholders.
+            # Accept y'=f(x,y) or y''=f(x,y,y') as explicit RHS and optional ICs.
+            x,y=syms["x"],syms["y"]; f=s.Function("y")(x)
+            order=integer(a[1],1,2) if len(a)>=2 else 1
+            rhs=a[0].subs(y,f)
+            eqn=s.Eq(s.diff(f,x,order),rhs)
+            kwargs={}
+            if len(a)==3:
+                ics=a[2]
+                if not isinstance(ics,list) or len(ics)!=order+1:raise ValueError("initial conditions [x0,y0,(dy0)]")
+                kwargs={"ics":{f.subs(x,ics[0]):ics[1]}}
+                if order==2:kwargs["ics"][s.diff(f,x).subs(x,ics[0])]=ics[2]
+            return s.dsolve(eqn,f,**kwargs)
+        if name=="pde":
+            # First-order constant coefficient transport/reaction equation
+            # a*u_x+b*u_y=c*u+d, SymPy separation/classification solver.
+            if len(a)!=4:raise ValueError("pde(a,b,c,d) required")
+            x,y=syms["x"],syms["y"];u=s.Function("u")(x,y)
+            return s.pdsolve(s.Eq(a[0]*s.diff(u,x)+a[1]*s.diff(u,y),a[2]*u+a[3]),u)
+        if name=="matrix":return matrix(a[0])
+        if name in ("det","determinant","transpose","inverse","trace","rank","eigenvalues","eigenvectors","rref","nullspace","lu","qr","svd"):
+            m=matrix(a[0])
+            if name=="svd":
+                import numpy as np
+                approx=True
+                u,v,w=np.linalg.svd(arr(m.tolist()),full_matrices=False)
+                return {"u":u.tolist(),"s":v.tolist(),"vh":w.tolist()}
+            return {"det":m.det,"determinant":m.det,"transpose":m.transpose,"inverse":m.inv,"trace":m.trace,"rank":m.rank,"eigenvalues":m.eigenvals,"eigenvectors":m.eigenvects,"rref":m.rref,"nullspace":m.nullspace,"lu":m.LUdecomposition,"qr":m.QRdecomposition}[name]()
+        if name=="matmul":return matrix(a[0])*matrix(a[1])
+        if name in ("norm","dot","inner","cross","projection"):
+            v=vector(a[0])
+            if name=="norm":return s.sqrt(v.dot(v,hermitian=True))
+            w=vector(a[1])
+            if len(v)!=len(w):raise ValueError("vector dimension mismatch")
+            if name=="dot":return v.dot(w)
+            if name=="inner":return v.dot(w,hermitian=True,conjugate_convention="maths")
+            if name=="cross":
+                if len(v)!=3:raise ValueError("cross product requires 3D vectors")
+                return list(v.cross(w))
+            if w.dot(w,hermitian=True)==0:raise ValueError("projection onto zero vector")
+            return list(w*(w.dot(v,hermitian=True,conjugate_convention="maths")/w.dot(w,hermitian=True)))
+        if name in ("set","interval","open_interval","closed_interval","union","intersection","complement","difference","subset","contains","cardinality","cartesian"):
+            if name=="set":return s.FiniteSet(*a)
+            if name in ("interval","open_interval","closed_interval"):
+                if len(a)==4:return s.Interval(a[0],a[1],left_open=truth(a[2]),right_open=truth(a[3]))
+                return s.Interval(a[0],a[1],left_open=name=="open_interval",right_open=name=="open_interval")
+            def aset(v):return s.FiniteSet(*v) if isinstance(v,list) else v
+            a=[aset(v) for v in a]
+            if name=="contains":return a[0].contains(a[1])
+            if name=="subset":return a[0].is_subset(a[1])
+            if name=="cardinality":
+                if a[0] is s.S.EmptySet:return 0
+                if not isinstance(a[0],s.FiniteSet):raise ValueError("finite set cardinality required")
+                return len(a[0])
+            if name=="cartesian":
+                if any(not isinstance(v,s.FiniteSet) for v in a) or math.prod(len(v) for v in a)>256:raise ValueError("Cartesian product budget")
+                return s.FiniteSet(*s.ProductSet(*a))
+            return {"union":s.Union,"intersection":s.Intersection,"complement":s.Complement,"difference":s.Complement}[name](*a)
+        if name in ("mean","median","mode","variance","pvariance","std","pstdev","covariance","correlation","quantile","regression"):
+            if name in ("covariance","correlation","regression"):
+                x,y=seq([a[0]]),seq([a[1]])
+                if len(x)!=len(y) or len(x)<2:raise ValueError("paired observations required")
+                mx,my=s.Add(*x)/len(x),s.Add(*y)/len(y)
+                xy=s.Add(*((u-mx)*(v-my) for u,v in zip(x,y)));xx=s.Add(*((u-mx)**2 for u in x));yy=s.Add(*((v-my)**2 for v in y))
+                if name=="covariance":return xy/(len(x)-1)
+                if xx==0 or (name=="correlation" and yy==0):raise ValueError("zero variance")
+                if name=="correlation":return xy/s.sqrt(xx*yy)
+                return {"slope":xy/xx,"intercept":my-xy*mx/xx}
+            data=seq([a[0]]) if name=="quantile" else seq(a)
+            if any(v.is_real is not True for v in data):raise ValueError("real observations required")
+            if name=="mean":return s.Add(*data)/len(data)
+            if name=="median":return st.median(data)
+            if name=="mode":return st.multimode(data)
+            if name=="quantile":
+                q=a[1]
+                if not 0<=q<=1:raise ValueError("quantile outside [0,1]")
+                d=sorted(data); pos=q*(len(d)-1); j=int(s.floor(pos)); return d[j]+(pos-j)*(d[min(j+1,len(d)-1)]-d[j])
+            m=s.Add(*data)/len(data);sample=name in ("variance","std")
+            if sample and len(data)<2:raise ValueError("sample needs two observations")
+            v=s.Add(*((x-m)**2 for x in data))/(len(data)-int(sample))
+            return s.sqrt(v) if name in ("std","pstdev") else v
+        if name in ("normal_pdf","normal_cdf","binomial_pmf","poisson_pmf","bayes","expectation","entropy","cross_entropy","kl","mutual_information"):
+            if name in ("normal_pdf","normal_cdf"):
+                x,mu,sigma=a
+                if sigma<=0:raise ValueError("positive standard deviation required")
+                z=(x-mu)/sigma
+                return s.exp(-z*z/2)/(sigma*s.sqrt(2*s.pi)) if name=="normal_pdf" else (1+s.erf(z/s.sqrt(2)))/2
+            if name=="binomial_pmf":
+                n,k,p=integer(a[0],0,500),integer(a[1],0,500),a[2]
+                if not 0<=p<=1:raise ValueError("invalid probability")
+                return s.binomial(n,k)*p**k*(1-p)**(n-k) if k<=n else 0
+            if name=="poisson_pmf":
+                k,lam=integer(a[0],0,500),a[1]
+                if lam<0:raise ValueError("invalid rate")
+                return s.exp(-lam)*lam**k/s.factorial(k)
+            if name=="bayes":
+                prior,likelihood,evidence=a
+                if not all(0<=p<=1 for p in a) or evidence==0 or prior*likelihood>evidence:raise ValueError("inconsistent probabilities")
+                return prior*likelihood/evidence
+            def probabilities(p):
+                p=seq([p])
+                if any(v<0 or v>1 for v in p) or abs(real(s.Add(*p)-1))>1e-12:raise ValueError("probabilities must sum to one")
+                return p
+            if name=="expectation":
+                vals,p=seq([a[0]]),probabilities(a[1])
+                if len(vals)!=len(p):raise ValueError("distribution shape mismatch")
+                return s.Add(*(v*w for v,w in zip(vals,p)))
+            if name=="mutual_information":
+                m=matrix(a[0]);p=probabilities(list(m));r=[sum(m.row(j)) for j in range(m.rows)];c=[sum(m.col(j)) for j in range(m.cols)]
+                return s.Add(*(m[i,j]*s.log(m[i,j]/(r[i]*c[j]),2) for i in range(m.rows) for j in range(m.cols) if m[i,j]!=0))
+            p=probabilities(a[0]);h=-s.Add(*(v*s.log(v,2) for v in p if v!=0))
+            if name=="entropy":return h
+            q=probabilities(a[1])
+            if len(p)!=len(q):raise ValueError("distribution shape mismatch")
+            if any(v>0 and w==0 for v,w in zip(p,q)):return s.oo
+            ce=-s.Add(*(v*s.log(w,2) for v,w in zip(p,q) if v!=0))
+            return ce if name=="cross_entropy" else ce-h
+        if name in ("fft","ifft","dft","idft","convolve"):
+            import numpy as np
+            approx=True
+            x=arr(a[0])
+            if x.ndim!=1:raise ValueError("one-dimensional transform required")
+            if name=="convolve":return np.convolve(x,arr(a[1])).tolist()
+            return (np.fft.ifft if name in ("ifft","idft") else np.fft.fft)(x).tolist()
+        if name in ("laplace","inverse_laplace","fourier","inverse_fourier"):
+            if name=="laplace":return s.laplace_transform(*a)
+            return {"inverse_laplace":s.inverse_laplace_transform,"fourier":s.fourier_transform,"inverse_fourier":s.inverse_fourier_transform}[name](*a)
+        if name=="interpolate":
+            pts=a[0]
+            if not isinstance(pts,list) or not 1<=len(pts)<=32:raise ValueError("interpolation point budget")
+            return s.interpolate([tuple(pt) for pt in pts],a[1])
+        if name in ("rootfind","quad","minimize","linprog","ode_ivp"):
+            import numpy as np
+            from scipy import optimize,integrate
+            approx=True
+            if name=="linprog":
+                c=arr(a[0]).real; A=arr(a[1]).real;b=arr(a[2]).real
+                sol=optimize.linprog(c,A_ub=A,b_ub=b,method="highs",bounds=(0,None))
+                if not sol.success:raise ValueError(str(sol.message))
+                return {"x":sol.x.tolist(),"minimum":float(sol.fun)}
+            expr,var=a[0],a[1]
+            if not isinstance(var,s.Symbol):raise ValueError("numeric variable required")
+            def f(v):return real(expr.subs(var,float(v)).evalf())
+            if name=="rootfind":
+                sol=optimize.root_scalar(f,bracket=[real(a[2]),real(a[3])],maxiter=128)
+                if not sol.converged or abs(f(sol.root))>1e-7:raise ValueError("root convergence failed")
+                return {"root":float(sol.root),"residual":abs(f(sol.root))}
+            if name=="quad":
+                val,err=integrate.quad(f,real(a[2]),real(a[3]),limit=64)
+                return {"integral":val,"estimated_error":err}
+            if name=="minimize":
+                sol=optimize.minimize_scalar(f,bounds=(real(a[2]),real(a[3])),method="bounded",options={"maxiter":128})
+                if not sol.success:raise ValueError("optimizer convergence failed")
+                return {"x":float(sol.x),"value":float(sol.fun),"scope":"bounded_local_minimum"}
+            # ode_ivp(rhs, independent, dependent, t0, t1, y0, sample_count)
+            dep=a[2]; left,right,y0=map(real,a[3:6]); n=integer(a[6],2,128)
+            if not isinstance(dep,s.Symbol) or dep==var or right<=left:raise ValueError("invalid IVP domain")
+            def rhs(t,y):return [real(expr.subs({var:t,dep:y[0]}).evalf())]
+            sol=integrate.solve_ivp(rhs,(left,right),[y0],t_eval=np.linspace(left,right,n),rtol=1e-8,atol=1e-10)
+            if not sol.success:raise ValueError("IVP convergence failure")
+            return {"t":sol.t.tolist(),"y":sol.y[0].tolist(),"rtol":1e-8,"atol":1e-10}
+        if name in ("quaternion","rotation_matrix","rotate","bezier","distance","midpoint","polygon_area"):
+            if name=="quaternion":
+                axis=vector(a[0]);theta=a[1];length=s.sqrt(axis.dot(axis))
+                if len(axis)!=3 or length==0:raise ValueError("nonzero 3D axis required")
+                return [s.cos(theta/2),*(axis*s.sin(theta/2)/length)]
+            if name in ("rotation_matrix","rotate"):
+                axis=vector(a[0]);theta=a[1];length=s.sqrt(axis.dot(axis))
+                if len(axis)!=3 or length==0:raise ValueError("nonzero 3D axis required")
+                x,y,z=axis/length;c=s.cos(theta);sn=s.sin(theta);v=1-c
+                R=s.Matrix([[c+x*x*v,x*y*v-z*sn,x*z*v+y*sn],[y*x*v+z*sn,c+y*y*v,y*z*v-x*sn],[z*x*v-y*sn,z*y*v+x*sn,c+z*z*v]])
+                return R if name=="rotation_matrix" else list(R*vector(a[2]))
+            if name=="bezier":
+                pts=a[0];t=a[1]
+                if not 2<=len(pts)<=32 or not 0<=t<=1:raise ValueError("invalid Bezier inputs")
+                p=[vector(v) for v in pts]
+                while len(p)>1:p=[(1-t)*v+t*w for v,w in zip(p,p[1:])]
+                return list(p[0])
+            if name=="polygon_area":
+                p=a[0]
+                if len(p)<3 or any(len(v)!=2 for v in p):raise ValueError("planar polygon required")
+                return s.Abs(sum(x*v-y*u for (x,y),(u,v) in zip(p,p[1:]+p[:1])))/2
+            diff=vector(a[0])-vector(a[1])
+            return s.sqrt(diff.dot(diff)) if name=="distance" else list((vector(a[0])+vector(a[1]))/2)
+        if name in ("graph_path","graph_distances","graph_components"):
+            import heapq
+            n=integer(a[0],1,128); edges=a[1]
+            if not isinstance(edges,list) or len(edges)>256:raise ValueError("edge budget")
+            g=[[] for _ in range(n)]
+            for edge in edges:
+                if len(edge) not in (2,3):raise ValueError("edge [u,v,weight]")
+                u,v=integer(edge[0],0,n-1),integer(edge[1],0,n-1);w=real(edge[2]) if len(edge)==3 else 1.
+                if w<0:raise ValueError("Dijkstra requires nonnegative weights")
+                g[u].append((v,w));g[v].append((u,w))
+            if name=="graph_components":
+                remaining=set(range(n));out=[]
+                while remaining:
+                    first=min(remaining);stack=[first];remaining.remove(first);part=[]
+                    while stack:
+                        u=stack.pop();part.append(u)
+                        for v,_ in g[u]:
+                            if v in remaining:remaining.remove(v);stack.append(v)
+                    out.append(sorted(part))
+                return out
+            start=integer(a[2],0,n-1);dist=[math.inf]*n;dist[start]=0;prev={};heap=[(0,start)]
+            while heap:
+                d,u=heapq.heappop(heap)
+                if d!=dist[u]:continue
+                for v,w in g[u]:
+                    if d+w<dist[v]:dist[v]=d+w;prev[v]=u;heapq.heappush(heap,(d+w,v))
+            approx=True
+            if name=="graph_distances":return [None if math.isinf(v) else v for v in dist]
+            end=integer(a[3],0,n-1)
+            if math.isinf(dist[end]):return {"path":[],"distance":None,"reachable":False}
+            path=[end]
+            while path[-1]!=start:path.append(prev[path[-1]])
+            return {"path":list(reversed(path)),"distance":dist[end],"reachable":True}
+        if name in ("date_add","date_diff","time_diff","timezone_offset"):
+            from datetime import date,timedelta
+            def day(v):
+                if not isinstance(v,list) or len(v)!=3:raise ValueError("date requires [year,month,day]")
+                return date(integer(v[0],1,9999),integer(v[1],1,12),integer(v[2],1,31))
+            if name=="date_add":
+                d=day(a[0])+timedelta(days=integer(a[1],-1000000,1000000))
+                return [d.year,d.month,d.day]
+            if name=="date_diff":return (day(a[1])-day(a[0])).days
+            if name=="time_diff":
+                def seconds(v):
+                    if len(v)!=3:raise ValueError("time requires [hour,minute,second]")
+                    return integer(v[0],0,23)*3600+integer(v[1],0,59)*60+integer(v[2],0,59)
+                return seconds(a[1])-seconds(a[0])
+            h,m,source,target=a
+            minutes=integer(h,0,23)*60+integer(m,0,59)-integer(source,-840,840)+integer(target,-840,840)
+            shift,within=divmod(minutes,1440)
+            return {"day_offset":shift,"hour":within//60,"minute":within%60}
+        if name in ("simple_interest","compound_interest","payment","roi","npv","irr"):
+            # Rates are decimal fractions, periods explicitly specified.
+            if name=="simple_interest":return a[0]*a[1]*a[2]
+            if name=="compound_interest":
+                n=integer(a[3],1,365);return a[0]*(1+a[1]/n)**integer(n*a[2],0,10000)
+            if name=="payment":
+                p,r,n=a;integer(n,1,1200)
+                if p<0 or r<0:raise ValueError("negative principal/rate")
+                return p/n if r==0 else p*r/(1-(1+r)**(-n))
+            if name=="roi":
+                if a[0]==0:raise ValueError("zero investment")
+                return (a[1]-a[0])/a[0]*100
+            if name=="npv":
+                rate,flows=a
+                if rate<=-1:raise ValueError("rate must exceed -1")
+                return s.Add(*(v/(1+rate)**i for i,v in enumerate(seq([flows]))))
+            # IRR returns ALL real admissible polynomial roots, including multiple IRRs.
+            flows=seq(a)
+            if len(flows)>32:raise ValueError("cashflow polynomial budget")
+            x=s.Dummy("discount"); poly=s.Poly(sum(v*x**i for i,v in enumerate(flows)),x)
+            if poly.is_zero:raise ValueError("IRR indeterminate")
+            roots=poly.real_roots()
+            return sorted(set(1/r-1 for r in roots if r>0),key=lambda v:float(v))
+        geometry={"circle_area":lambda r:s.pi*r*r,"circle_circumference":lambda r:2*s.pi*r,"rectangle_area":lambda l,w:l*w,"rectangle_perimeter":lambda l,w:2*(l+w),"square_area":lambda a:a*a,"square_perimeter":lambda a:4*a,"triangle_area":lambda b,h:b*h/2,"sphere_volume":lambda r:4*s.pi*r**3/3,"sphere_area":lambda r:4*s.pi*r*r,"cylinder_volume":lambda r,h:s.pi*r*r*h,"cylinder_area":lambda r,h:2*s.pi*r*(r+h),"cone_volume":lambda r,h:s.pi*r*r*h/3,"cone_area":lambda r,h:s.pi*r*(r+s.sqrt(r*r+h*h))}
+        if name in geometry:
+            if any(v.is_nonnegative is not True for v in a):raise ValueError("nonnegative dimensions required")
+            return geometry[name](*a)
+        engineering={"kinetic_energy":lambda m,v:m*v*v/2,"momentum":lambda m,v:m*v,"gravitation":lambda G,m,n,r:G*m*n/r**2,"spring_force":lambda k,x:-k*x,"centripetal_force":lambda m,v,r:m*v*v/r,"angular_momentum":lambda J,w:J*w,"rotational_energy":lambda J,w:J*w*w/2,"stress":lambda f,A:f/A,"strain":lambda delta,L:delta/L,"youngs_modulus":lambda sigma,eps:sigma/eps,"hooke":lambda k,x:k*x,"hydraulic_power":lambda p,Q:p*Q,"flow_rate":lambda A,v:A*v,"continuity":lambda A1,v1,A2:A1*v1/A2,"bernoulli":lambda p,rho,v,g,h:p+rho*v*v/2+rho*g*h,"capacitance":lambda Q,V:Q/V,"inductive_reactance":lambda f,L:2*s.pi*f*L,"capacitive_reactance":lambda f,C:1/(2*s.pi*f*C),"impedance":lambda R,Xl,Xc:R+s.I*(Xl-Xc),"transformer_ratio":lambda V,N1,N2:V*N2/N1,"wave_speed":lambda f,L:f*L,"frequency":lambda T:1/T,"pid":lambda kp,ki,kd,error,integral,rate:kp*error+ki*integral+kd*rate,"frequency_response":lambda expr,var,w:expr.subs(var,s.I*w)}
+        if name in engineering: advisory=True;return engineering[name](*a)
+        if name=="rms":
+            data=seq(a);return s.sqrt(s.Add(*(v*v for v in data))/len(data))
+        raise ValueError("unimplemented mathematical operation")
+    result=visit(tree.body)
+    wire=_math_wire(result,s)
+    status="symbolic" if isinstance(result,s.Basic) and bool(result.free_symbols) else "computed"
+    if isinstance(result,dict) and result.get("verified") is False:status="relation_only"
+    numeric_approx=None
+    if isinstance(result,s.Expr) and result.is_number and result.is_real is True and result.is_finite is True and not isinstance(result,s.Integer):
+        try:
+            candidate=float(result.evalf(17))
+            if math.isfinite(candidate):numeric_approx=candidate
+        except (TypeError,ValueError,OverflowError):pass
+    # Bound even an aggregate result before returning over IPC.
+    import json
+    if len(json.dumps(wire,allow_nan=False))>65536:raise ValueError("serialized result budget")
+    return {"ok":True,"value":wire,"exact":not approx,"advisory":advisory,"numeric_approx":numeric_approx,"result_status":status,
+            "algorithm":"sympy/scipy/numpy" if approx else "sympy_exact",
+            "backend_versions":{"sympy":s.__version__}}
+
+def _math_worker_main() -> None:
+    """Fixed local entry point; stdin is a mathematical AST grammar, not code."""
+    import json,sys
+    try:
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_CPU, (10,11))
+            limit=2*1024**3
+            resource.setrlimit(resource.RLIMIT_AS,(limit,limit))
+        except (ImportError,ValueError,OSError):
+            pass  # Parent still enforces wall-clock and bounded IPC.
+        raw=sys.stdin.read(8193)
+        if len(raw)>8192:raise ValueError("worker input budget")
+        request=json.loads(raw)
+        if request.get("field") is True:
+            response = _field_worker(request["expression"])
+        else:
+            response=_advanced_math_compute(request["expression"])
+    except Exception as exc:
+        response={"ok":False,"error":type(exc).__name__+": "+str(exc)[:400]}
+    print(json.dumps(response,allow_nan=False,ensure_ascii=True))
+
+def _run_advanced_math(expression: str, *, field: bool = False) -> Dict[str,Any]:
+    import json,os,subprocess,sys
+    if not _MATH_WORKER_SLOTS.acquire(blocking=False):return {"ok":False,"error":"local mathematical workers busy"}
+    try:
+        if field:
+            _field_parse(expression)
+        else:
+            _math_tree(expression)
+        # Fixed program/argument list, no shell, no user-specified paths.
+        env=dict(os.environ)
+        env.update({"OPENBLAS_NUM_THREADS":"1","OMP_NUM_THREADS":"1","MKL_NUM_THREADS":"1","NUMEXPR_NUM_THREADS":"1","PYTHONDONTWRITEBYTECODE":"1"})
+        proc=subprocess.run([sys.executable,"-I","-B",os.path.abspath(__file__),_MATH_WORKER_FLAG],
+                            input=json.dumps({"expression":expression, "field":field}),text=True,encoding="utf-8",
+                            stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=_MATH_TIMEOUT,
+                            env=env,check=False)
+        if proc.returncode!=0 or len(proc.stdout)>100000:return {"ok":False,"error":"local mathematical worker failed or exceeded resources"}
+        out=json.loads(proc.stdout)
+        if not isinstance(out,dict):raise ValueError("invalid worker result")
+        return out
+    except subprocess.TimeoutExpired:return {"ok":False,"error":"mathematical computation exceeded local time budget"}
+    except Exception as exc:return {"ok":False,"error":str(exc)[:400]}
+    finally:_MATH_WORKER_SLOTS.release()
+
+def _quantum_math_result(tree: ast.Expression, expression: str, mg: Any) -> Optional[SolveResult]:
+    """Read-only numerical quantum simulation via the existing QuantumSafe organ."""
+    node=tree.body
+    if not isinstance(node,ast.Call) or node.func.id not in _QUANTUM_MATH_OPS:return None
+    try:
+        if _SM_QSAFE is None:raise ValueError("QuantumSafe unavailable")
+        def data(n):
+            if isinstance(n,(ast.List,ast.Tuple)):return [data(i) for i in n.elts]
+            if isinstance(n,ast.Constant) and type(n.value) in (int,float,complex):return n.value
+            if isinstance(n,ast.Name) and n.id in ("i","I"):return 1j
+            if isinstance(n,ast.UnaryOp) and isinstance(n.op,(ast.UAdd,ast.USub)):
+                v=data(n.operand)
+                if type(v) not in (int,float,complex):raise ValueError("numeric amplitude required")
+                return v if isinstance(n.op,ast.UAdd) else -v
+            if isinstance(n,ast.BinOp) and isinstance(n.op,(ast.Add,ast.Sub,ast.Mult,ast.Div)):
+                x,y=data(n.left),data(n.right)
+                if type(x) not in (int,float,complex) or type(y) not in (int,float,complex):raise ValueError("numeric amplitude required")
+                if isinstance(n.op,ast.Add):return x+y
+                if isinstance(n.op,ast.Sub):return x-y
+                if isinstance(n.op,ast.Mult):return x*y
+                return x/y
+            raise ValueError("quantum simulation accepts finite numeric literals and lists")
+        fn={"qstate":_SM_QSAFE.quantum_statevector,"qft":_SM_QSAFE.quantum_fourier,
+            "iqft":_SM_QSAFE.quantum_inverse_fourier,"qmeasure":_SM_QSAFE.quantum_measurement_probabilities,
+            "qdensity":_SM_QSAFE.quantum_density_matrix,"qgrover":_SM_QSAFE.quantum_grover_simulation}[node.func.id]
+        out=fn(*(data(x) for x in node.args))
+        if not out.get("ok"):raise ValueError(out.get("error","quantum simulation failed"))
+        return SolveResult(ok=True,kind="calc",value=out,text=f"{expression} = {out} (classical numerical simulation; no execution authority)",meaning=mg,
+                           meta={"expression":expression,"exact":False,"algorithm":"QuantumSafe.classical_simulation","execution_authority":False,"network_used":False,"advisory":True})
+    except (ValueError,TypeError,OverflowError,ZeroDivisionError,RuntimeError,AttributeError) as exc:
+        return SolveResult(ok=False,kind="calc",text="Quantum computation not established: "+str(exc)[:300],meaning=mg,
+                           meta={"expression":expression,"execution_authority":False})
+
+def _verified_math_result(expression: str) -> SolveResult:
+    """Canonical math dispatch; unsupported computations cannot truth-lock."""
+    mg=MeaningGraph(meta={"intent":"calc","expression":expression})
+    mg.add("evaluates",[Term("expression","concept",expression)])
+    # Fast path for exact bounded integer +,-,*,//,% and nonnegative integer powers.
+    # Everything else uses the local exact/symbolic backend to avoid float corruption.
+    try:
+        tree=_math_tree(expression)
+        quantum=_quantum_math_result(tree,expression,mg)
+        if quantum is not None:return quantum
+        if all(isinstance(n,(ast.Expression,ast.Constant,ast.BinOp,ast.UnaryOp,ast.Add,ast.Sub,ast.Mult,ast.FloorDiv,ast.Mod,ast.Pow,ast.UAdd,ast.USub)) for n in ast.walk(tree)) and all(type(n.value)==int for n in ast.walk(tree) if isinstance(n,ast.Constant)):
+            value=_eval_numeric_ast(expression)
+            if type(value)==int:
+                return SolveResult(ok=True,kind="calc",value=value if abs(value)<=2**53-1 else str(value),text=f"{expression} = {value}",meaning=mg,meta={"expression":expression,"exact":True,"algorithm":"bounded_integer_ast","execution_authority":False,"network_used":False})
+    except (ValueError,OverflowError,ZeroDivisionError,TypeError,SyntaxError):
+        pass
+    out=_run_advanced_math(expression)
+    if not out.get("ok") and "No module named 'sympy'" in str(out.get("error")):
+        # Retain legacy local scalar capability on minimal hosts without SymPy.
+        # Never downgrade a symbolic operation into an unrelated scalar result.
+        try:
+            value=_eval_numeric_ast(expression)
+            return SolveResult(ok=True,kind="calc",value=value,text=f"{expression} = {value} (bounded numeric approximation)",meaning=mg,meta={"expression":expression,"exact":False,"algorithm":"bounded_numeric_ast","execution_authority":False,"network_used":False})
+        except Exception:pass
+    if not out.get("ok"):
+        return SolveResult(ok=False,kind="calc",text="Mathematical computation not established: "+str(out.get("error","unknown"))[:500],meaning=mg,meta={"expression":expression,"execution_authority":False})
+    v=out["value"]
+    text=f"{expression} = {v}"
+    if expression.startswith("solve(") and isinstance(v,list) and v and all(isinstance(row,dict) and row for row in v):
+        text=" or ".join(", ".join(f"{key} = {value}" for key,value in row.items()) for row in v)
+    elif expression.startswith("eigenvalues(") and isinstance(v,dict):
+        text="Eigenvalues (multiplicity): "+", ".join(f"{key} ({count})" for key,count in v.items())
+    elif expression.startswith("entropy("):
+        text=f"{expression} = {v} bits"
+    elif expression.startswith("kinetic_energy("):
+        text=f"{expression} = {v} J (mass in kg, velocity in m/s)"
+    elif expression.startswith("hydraulic_power("):
+        text=f"{expression} = {v} W (pressure in Pa, flow in m³/s)"
+    if out.get("numeric_approx") is not None and isinstance(v,str):text+=f" ≈ {out['numeric_approx']:.15g}"
+    if not out.get("exact"):text+=" (numerical approximation)"
+    if out.get("advisory"):text+=" (advisory calculation; no execution authority)"
+    return SolveResult(ok=True,kind="calc",value=v,text=text,meaning=mg,
+                       meta={"expression":expression,"exact":out.get("exact",False),"algorithm":out.get("algorithm"),"backend_versions":out.get("backend_versions",{}),"numeric_approx":out.get("numeric_approx"),"result_status":out.get("result_status","computed"),"execution_authority":False,"network_used":False,"advisory":out.get("advisory",False)})
+
+
+# =============================================================================
 # NUMERIC REPRESENTATION INTERPRETER (BINARY / HEX / OCTAL / SIGNED INTEGERS)
 # =============================================================================
 # This is deterministic math, not a canned answer pool. SML may route numeric
@@ -2556,53 +4570,49 @@ class ReasoningEngine:
     # -------------------------------
 
     def route(self, query: str) -> SolveResult:
-        q = _norm_space(query)
-        ql = _lower(q)
-
-        # 0.5) Numeric representations / radix / signed-integer interpretation
-        # Deterministic math source path. This prevents binary/hex/octal questions
-        # from falling into local-LLM grinding or canned answer pools.
-        if self._looks_like_numeric_format(ql):
-            return self.numeric_format(q)
-
-        # 1) Translation
-        if self._looks_like_translation(ql):
-            return self.translate(q)
-
-        # 2) Chemistry / nuclear / constants (domain routing before generic math)
-        if self._looks_like_chemistry(ql):
-            return self.chemistry(q)
-
-        if self._looks_like_nuclear(ql):
-            return self.nuclear(q)
-
-        if self._looks_like_constants(ql):
-            return self.constants(q)
-
-        # 3) Unit conversion
-        if self._looks_like_conversion(ql):
-            return self.convert(q)
-
-        # 3.5) Vector / tensor math (directional force, robotics-grade linear algebra)
-        if self._looks_like_vector_math(ql):
-            return self.vector_math(q)
-
-        if self._looks_like_tensor_math(ql):
-            return self.tensor_math(q)
-
-        # 3.75) Scalar / Vector / Tensor Calculus (field operators + Jacobian/Hessian)
-        if self._looks_like_calculus(ql):
-            return self.calculus(q)
-
-        # 4) Domain formula solve
-        if self._looks_like_formula_solve(ql):
-            return self.solve_formula(q)
-
-        # 5) General math eval
+        q=_norm_space(query)
+        ql=_lower(q)
+        if not q or len(q)>_MATH_MAX_TEXT:
+            return SolveResult(ok=False,kind="calc",text="Input missing or exceeds bounded computation size.")
+        if _FIELD_PREFIX.match(q):
+            return _field_answer(q)
+        # Legacy named physical formula and numeric formats remain owned here.
+        # The exact grammar is tried first so comma arguments cannot become vectors.
+        if self._looks_like_translation(ql):return self.translate(q)
+        explicit_numeric=bool(re.search(r"\b(?:binary|hexadecimal|octal|radix|signed|unsigned|two'?s complement|format of a number|as a number|to decimal|int(?:8|16|32|64|128|256)|uint(?:8|16|32|64|128|256))\b",ql))
+        if (explicit_numeric or re.fullmatch(r"0(?:x[0-9a-f]+|b[01]+|o[0-7]+)",ql)) and self._looks_like_numeric_format(ql):return self.numeric_format(q)
+        # Explicit equation inputs for registered engineering formulas should
+        # retain legacy formula-specific solvers when actual assignments exist.
+        if self._looks_like_calculus(ql) and re.search(r"\b[xyz]\s*=",q):return self.calculus(q)
+        expression=math_expression(q)
+        if expression is not None:
+            return _verified_math_result(expression)
+        profile=math_request_profile(q)
+        if profile.get("claimed"):
+            if profile.get("status")=="legacy_conversion":return self.convert(q.rstrip("."))
+            if profile.get("status")=="legacy_calculus":return self.calculus(q)
+            if profile.get("status")=="legacy_numeric":return self.numeric_format(q)
+            if profile.get("status")=="needs_equation":
+                return SolveResult(ok=False,kind="calc",text=f"An equation is required to determine {profile.get('variable','the variable')}.",meta={"math_status":"needs_equation","execution_authority":False})
+            if profile.get("status")=="engine_status":
+                import importlib.util
+                availability={name:importlib.util.find_spec(name) is not None for name in ("sympy","numpy","scipy")}
+                probe=_run_advanced_math("sqrt(4)")
+                worker="PASS" if probe.get("ok") is True and probe.get("value")==2 else "FAIL"
+                return SolveResult(ok=True,kind="calc",value={"release":MATH_RELEASE_ID,"dependencies":availability,"symbolic_worker_probe":worker},
+                                   text=f"Math engine {MATH_RELEASE_ID}; local dependency discovery: {availability}; symbolic worker sqrt(4): {worker}.",meta={"math_status":"engine_status","execution_authority":False})
+            return SolveResult(ok=False,kind="calc",text="Mathematical computation not established: invalid or incomplete mathematical expression.",meta={"math_status":"invalid_expression","execution_authority":False})
+        if self._looks_like_numeric_format(ql):return self.numeric_format(q)
+        if self._looks_like_chemistry(ql):return self.chemistry(q)
+        if self._looks_like_nuclear(ql):return self.nuclear(q)
+        if self._looks_like_constants(ql):return self.constants(q)
+        if self._looks_like_conversion(ql):return self.convert(q)
+        if self._looks_like_calculus(ql):return self.calculus(q)
+        if self._looks_like_tensor_math(ql):return self.tensor_math(q)
+        if self._looks_like_vector_math(ql):return self.vector_math(q)
+        if self._looks_like_formula_solve(ql):return self.solve_formula(q)
         if self._looks_like_math(ql):
-            return self.calc(q)
-
-        # 6) Fallback: rational explanation attempt
+            return SolveResult(ok=False,kind="calc",text="Mathematical computation not established: unsupported or incomplete notation.")
         return self.explain(q)
 
     def _looks_like_translation(self, ql: str) -> bool:
@@ -2614,7 +4624,7 @@ class ReasoningEngine:
 
     def _looks_like_chemistry(self, ql: str) -> bool:
         keywords = ["ph", "acid", "base", "molar", "mole", "element", "atomic weight", "atomic mass", "ideal gas", "pv=nrt", "gas law", "what atom is", "what element is", "atomic symbol", "compound", "molecule", "formula"]
-        if any(k in ql for k in keywords):
+        if any(re.search(r"(?<![\w])"+re.escape(k)+r"(?![\w])",ql) for k in keywords if k not in {"base","formula"}):
             return True
         if re.search(r"\b(mix|combine|combining|formed|get)\b", ql) and re.search(r"\b\d+\s*[a-z]{1,2}\s*(?:atoms?|elements?)?\b", ql):
             return True
@@ -2657,41 +4667,15 @@ class ReasoningEngine:
 
 
     def _looks_like_vector_math(self, ql: str) -> bool:
-        keywords = ["vector", "vec3", "vector3", "vector3d", "dot", "cross", "magnitude", "norm", "normalize",
-                    "projection", "project", "directional", "torque", "moment", "r×f", "rxf", "force vector"]
-        if any(k in ql for k in keywords):
-            return True
-        # detect explicit 3D literals like (1,2,3)
-        if re.search(r"[\(\[\<]\s*\-?\d", ql) and re.search(r"[, ]\s*\-?\d", ql):
-            return True
-        return False
+        return bool(re.search(r"\b(?:vector|vec3|vector3|vector3d|dot|cross|magnitude|norm|normalize|projection|project|directional|torque|moment)\b|r×f|\brxf\b",ql))
 
     def _looks_like_tensor_math(self, ql: str) -> bool:
-        keywords = ["tensor", "matrix", "3x3", "trace", "det", "determinant", "transpose", "stress", "strain"]
-        if any(k in ql for k in keywords):
-            return True
-        # detect matrix literal [[...],[...],[...]] or semicolon rows
-        if "[[" in ql and "]]" in ql:
-            return True
-        if ";" in ql and "[" in ql and "]" in ql:
-            return True
-        return False
+        return bool(re.search(r"\b(?:tensor|matrix|3x3|trace|det|determinant|transpose|stress|strain)\b",ql) or "[[" in ql)
 
 
 
     def _looks_like_calculus(self, ql: str) -> bool:
-        # Field operators + differential tensor/vector calculus
-        keywords = [
-            "grad", "gradient", "div", "divergence", "curl",
-            "jacobian", "hessian", "partial", "d/dx", "d/dy", "d/dz",
-            "nabla", "∇", "tensor calculus", "vector calculus", "scalar calculus"
-        ]
-        if any(k in ql for k in keywords):
-            return True
-        # shorthand patterns: grad( ... ), div( ... ), curl( ... )
-        if re.search(r"\b(grad|div|curl|jacobian|hessian)\s*\(", ql):
-            return True
-        return False
+        return bool(re.search(r"\b(?:grad|gradient|div|divergence|curl|jacobian|hessian|partial|nabla|tensordiv|tensor_div)\b|d/d[xyz]|∇",ql))
     # -------------------------------
     # VECTOR MATH (Vec3 + directional force + torque)
     # -------------------------------
@@ -2834,7 +4818,7 @@ class ReasoningEngine:
                                    meta={"dim": F.dim.as_tuple()})
 
             # Default: treat as a vector literal echo with unit/dim normalization
-            if v1:
+            if v1 and re.match(r"^\s*(?:vector|vec3|vector3d?|normalize)\s*[(:\[]",ql):
                 a = _vec_from(v1, u1)
                 unit_hint = _dim_to_unit_hint(a.dim) or u1
                 mg.add("vector", [Term("v", "concept", a.as_tuple())], unit=unit_hint)
@@ -2914,7 +4898,8 @@ class ReasoningEngine:
                                    meta={"dim": tt.dim.as_tuple()})
 
             if "mul" in ql or "apply" in ql or "·v" in ql or "tv" in ql:
-                v = _parse_vec3_literal(q)
+                tail=q[q.rfind("]]")+2:] if "]]" in q else q
+                v = _parse_vec3_literal(tail)
                 if not v:
                     mg.add("tensor_request", [Term("raw", "concept", q)], op="mul_vec")
                     return SolveResult(ok=False, kind="tensor", text="Tensor·vector requires a vector literal (x,y,z) in the query.", meaning=mg)
@@ -2927,7 +4912,9 @@ class ReasoningEngine:
                                    meaning=mg,
                                    meta={"dim": outv.dim.as_tuple()})
 
-            # Default: echo normalized tensor
+            # Default: only explicit tensor normalization may echo a matrix.
+            if not re.match(r"^\s*(?:tensor|matrix)\s*[(:\[]",ql):
+                return SolveResult(ok=False,kind="tensor",text="Unsupported or incomplete tensor operation.",meaning=mg)
             unit_hint = _dim_to_unit_hint(t.dim) or unit
             return SolveResult(ok=True, kind="tensor",
                                value={"T": t.rows(), "unit": unit_hint},
@@ -2972,6 +4959,8 @@ class ReasoningEngine:
         y0 = float(vars_known.get("y", 0.0))
         z0 = float(vars_known.get("z", 0.0))
         h = float(vars_known.get("h", 1e-5))
+        if not math.isfinite(h) or h<=0 or h>1:
+            return SolveResult(ok=False,kind="calculus",text="Finite difference step must be in (0,1].",meaning=mg)
 
         # Optional unit hint for the field values
         unit = ""
@@ -3204,81 +5193,27 @@ class ReasoningEngine:
     # -------------------------------
 
     def calc(self, query: str) -> SolveResult:
-        mg = MeaningGraph(meta={"intent": "calc"})
-        expr = self._normalize_math_expr(query)
-        mg.add("evaluates", [Term("expression", "concept", expr)])
-
-        try:
-            # Deterministic AST evaluator: no Python eval/attribute/index execution.
-            if not re.fullmatch(r"[0-9\.\+\-\*/\^\(\),\sA-Za-z_]+", expr):
-                raise ValueError("Unsafe expression.")
-            expr = expr.replace("^", "**")
-            val = _eval_numeric_ast(expr)
-            return SolveResult(ok=True, kind="calc", value=val, text=self._nlg_calc(expr, val), meaning=mg,
-                               meta={"expression": expr})
-        except Exception as e:
-            return SolveResult(ok=False, kind="calc", value=None, text=f"Calc failure: {e}", meaning=mg)
+        expr=math_expression(query)
+        if expr is None:return SolveResult(ok=False,kind="calc",text="Mathematical computation not established: unsupported notation.")
+        return _verified_math_result(expr)
 
     def _normalize_math_expr(self, q: str) -> str:
-        q = (q or "").strip()
-        q = q.replace("×", "*").replace("÷", "/")
-        q = q.replace("−", "-").replace("–", "-").replace("—", "-")
-
-        # Remove common wrapper language so deterministic math can operate on the
-        # actual expression instead of conversational padding.
-        q = re.sub(r"^\s*(?:what(?:'s| is)?|calculate|compute|evaluate|solve|find)\s+", "", q, flags=re.I)
-        q = re.sub(r"^\s*(?:the\s+)?(?:answer\s+to|value\s+of)\s+", "", q, flags=re.I)
-        q = re.sub(r"\?$", "", q).strip()
-
-        # Normalize verbal operators.
-        q = re.sub(r"\bplus\b", "+", q, flags=re.I)
-        q = re.sub(r"\bminus\b", "-", q, flags=re.I)
-        q = re.sub(r"\btimes\b", "*", q, flags=re.I)
-        q = re.sub(r"\bmultiplied by\b", "*", q, flags=re.I)
-        q = re.sub(r"\bdivided by\b", "/", q, flags=re.I)
-        q = re.sub(r"\bover\b", "/", q, flags=re.I)
-
-        # Support "square root of 25" and "sqrt of 25".
-        q = re.sub(r"\b(?:the\s+)?square\s+root\s+of\s+(.+)$", r"sqrt(\1)", q, flags=re.I)
-        q = re.sub(r"\bsqrt\s+of\s+(.+)$", r"sqrt(\1)", q, flags=re.I)
-
-        q = _norm_space(q)
-        return q
+        return normalize_math_notation(q)
 
     # -------------------------------
     # CONVERT
     # -------------------------------
 
     def convert(self, query: str) -> SolveResult:
-        mg = MeaningGraph(meta={"intent": "convert"})
-        # patterns:
-        # "convert 10 km to m"
-        # "10 km to m"
-        ql = _lower(query)
-
-        m = re.search(r"(?:convert\s*)?(\-?\d+(?:\.\d+)?)\s*([A-Za-zΩ°]+)\s*(?:to|in)\s*([A-Za-zΩ°]+)", ql)
-        if not m:
-            mg.add("convert_request", [Term("raw", "concept", query)])
-            return SolveResult(ok=False, kind="convert", text="Conversion parse failure.", meaning=mg)
-
-        val = float(m.group(1))
-        from_u = m.group(2)
-        to_u = m.group(3)
-
-        mg.add("converts_to", [Term("value", "number", val), Term(from_u, "unit"), Term(to_u, "unit")])
-
+        mg=MeaningGraph(meta={"intent":"convert"})
+        m=re.fullmatch(r"(?:convert\s+)?([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(.+?)\s+(?:to|in)\s+(.+?)\s*\??",query.strip(),flags=re.I)
+        if not m:return SolveResult(ok=False,kind="convert",text="Conversion parse failure.",meaning=mg)
         try:
-            out, out_sym = self.units.convert(val, from_u, to_u)
-            return SolveResult(
-                ok=True,
-                kind="convert",
-                value=out,
-                text=self._nlg_convert(val, from_u, out, out_sym),
-                meaning=mg,
-                meta={"from": from_u, "to": to_u}
-            )
-        except Exception as e:
-            return SolveResult(ok=False, kind="convert", text=f"Conversion failure: {e}", meaning=mg)
+            value=float(m[1]);from_u=m[2].strip();to_u=m[3].strip().rstrip("?").strip()
+            out,unit=self.units.convert(value,from_u,to_u)
+            mg.add("converts_to",[Term("value","number",value),Term(from_u,"unit"),Term(to_u,"unit")])
+            return SolveResult(ok=True,kind="convert",value=out,text=self._nlg_convert(value,from_u,out,unit),meaning=mg,meta={"from":from_u,"to":to_u,"exact":False,"execution_authority":False})
+        except Exception as exc:return SolveResult(ok=False,kind="convert",text=f"Conversion failure: {exc}",meaning=mg)
 
     
 
@@ -4522,17 +6457,17 @@ class SarahMemoryLogicCalc:
         canonical_answer = raw_value
 
         if isinstance(raw_value, dict):
-            if len(raw_value) == 1:
+            if len(raw_value) == 1 and res.kind!="calc":
                 canonical_answer = next(iter(raw_value.values()))
             else:
                 canonical_answer = raw_value
-        elif isinstance(raw_value, (list, tuple)) and len(raw_value) == 1:
+        elif isinstance(raw_value, (list, tuple)) and len(raw_value) == 1 and res.kind!="calc":
             canonical_answer = raw_value[0]
 
         presentation_hint = None
         if res.ok and res.kind in {"calc", "convert", "solve", "vector", "tensor", "calculus", "chemistry", "nuclear", "constants", "numeric_format"}:
             if isinstance(canonical_answer, (int, float, str)):
-                presentation_hint = f"The answer is {canonical_answer}."
+                presentation_hint = res.text if res.meta.get("exact") is False or res.meta.get("advisory") or res.meta.get("numeric_approx") is not None or isinstance(canonical_answer,bool) else f"The answer is {canonical_answer}."
             elif isinstance(canonical_answer, dict):
                 presentation_hint = res.text
 
@@ -4544,7 +6479,8 @@ class SarahMemoryLogicCalc:
             "raw_answer": raw_value,
             "canonical_answer": canonical_answer,
             "canonical_type": res.kind,
-            "truth_locked": bool(res.ok),
+            "truth_locked": bool(res.ok and raw_value is not None and res.kind not in {"explain","translate"} and not res.meta.get("unverified",False)),
+            "execution_authority": False,
             "deterministic": True,
             "presentation_hint": presentation_hint,
             "meta": {**res.meta, "duration_ms": duration_ms, "truth_engine": "SarahMemoryLogicCalc"},
@@ -4729,6 +6665,17 @@ class SarahMemoryLogicCalc:
     def route(self, query: str) -> Dict[str, Any]:
         start = _now_ms()
         res = self.engine.route(query)
+        def finite(v):
+            if isinstance(v,float):return math.isfinite(v)
+            if isinstance(v,dict):return all(finite(x) for x in v.values())
+            if isinstance(v,(list,tuple)):return all(finite(x) for x in v)
+            return True
+        if res.ok and not finite(res.value):
+            res=SolveResult(ok=False,kind=res.kind,text="Nonfinite mathematical result rejected.")
+        if res.kind in {"chemistry","nuclear","constants","vector","tensor","calculus","convert","solve"} and res.ok and res.value is None:
+            res.ok=False
+        if res.kind in {"calculus","vector","tensor","convert","solve"} and res.ok:
+            res.meta.setdefault("exact",False)
         dur = _now_ms() - start
         return self._build_canonical_payload(query, res, dur)
 
@@ -4840,3 +6787,10 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
     except Exception:
         return packet
 # --- SML ORGAN ADAPTER END ---
+
+
+# Bounded local worker entry point (no general command execution).
+if __name__ == "__main__":
+    import sys as _math_sys
+    if _math_sys.argv[1:] == [_MATH_WORKER_FLAG]:
+        _math_worker_main()

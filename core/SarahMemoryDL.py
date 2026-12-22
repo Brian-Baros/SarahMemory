@@ -899,6 +899,29 @@ class ModelManager:
 # TRAINING ENGINE
 # ===============================================================================
 
+# C05H-X: local observation of actual activity; does not authorize or schedule training.
+from contextlib import contextmanager as _media_activity_context
+_MEDIA_LEARNING_ACTIVITY_LOCK = threading.Lock()
+_MEDIA_LEARNING_ACTIVITY_COUNT = 0
+
+@_media_activity_context
+def _media_learning_activity():
+    global _MEDIA_LEARNING_ACTIVITY_COUNT
+    with _MEDIA_LEARNING_ACTIVITY_LOCK:
+        _MEDIA_LEARNING_ACTIVITY_COUNT += 1
+    try:
+        yield
+    finally:
+        with _MEDIA_LEARNING_ACTIVITY_LOCK:
+            _MEDIA_LEARNING_ACTIVITY_COUNT -= 1
+
+
+def media_learning_activity_status():
+    with _MEDIA_LEARNING_ACTIVITY_LOCK:
+        return {"active": _MEDIA_LEARNING_ACTIVITY_COUNT > 0, "in_process_only": True,
+                "execution_authority": False}
+
+
 class TrainingEngine:
     """Advanced training engine with all modern features"""
     
@@ -911,185 +934,202 @@ class TrainingEngine:
               num_epochs: int = None, optimizer_config: Dict = None,
               scheduler_config: Dict = None, early_stopping_patience: int = None) -> bool:
         """Train a model with advanced features"""
+        # C05I: do not start a competing background lane.
         try:
-            model = self.model_manager.get_model(model_id)
-            if not model:
-                logger.error(f"Model {model_id} not found")
-                return False
+            from SarahMemoryCognitiveCompass import cognitive_workload_claim, cognitive_workload_release, cognitive_workload_checkpoint
+            workload_token = cognitive_workload_claim("dl")
+        except Exception:
+            workload_token = None
+        if workload_token is None:
+            return False
+        try:
+            with _media_learning_activity():
+                try:
+                    if not cognitive_workload_checkpoint(workload_token):
+                        return False
+                    model = self.model_manager.get_model(model_id)
+                    if not model:
+                        logger.error(f"Model {model_id} not found")
+                        return False
             
-            # Configuration
-            num_epochs = num_epochs or DL_CONFIG['max_epochs']
-            early_stopping_patience = early_stopping_patience or DL_CONFIG['early_stopping_patience']
+                    # Configuration
+                    num_epochs = num_epochs or DL_CONFIG['max_epochs']
+                    early_stopping_patience = early_stopping_patience or DL_CONFIG['early_stopping_patience']
             
-            # Optimizer
-            if optimizer_config is None:
-                optimizer_config = {
-                    'type': 'adam',
-                    'lr': DL_CONFIG['learning_rate'],
-                    'weight_decay': 1e-5
-                }
+                    # Optimizer
+                    if optimizer_config is None:
+                        optimizer_config = {
+                            'type': 'adam',
+                            'lr': DL_CONFIG['learning_rate'],
+                            'weight_decay': 1e-5
+                        }
             
-            if optimizer_config['type'].lower() == 'adam':
-                optimizer = optim.Adam(
-                    model.parameters(),
-                    lr=optimizer_config['lr'],
-                    weight_decay=optimizer_config.get('weight_decay', 0)
-                )
-            elif optimizer_config['type'].lower() == 'adamw':
-                optimizer = optim.AdamW(
-                    model.parameters(),
-                    lr=optimizer_config['lr'],
-                    weight_decay=optimizer_config.get('weight_decay', 1e-2)
-                )
-            else:
-                optimizer = optim.SGD(
-                    model.parameters(),
-                    lr=optimizer_config['lr'],
-                    momentum=optimizer_config.get('momentum', 0.9),
-                    weight_decay=optimizer_config.get('weight_decay', 0)
-                )
-            
-            # Learning rate scheduler
-            if scheduler_config:
-                if scheduler_config['type'] == 'cosine':
-                    scheduler = optim.lr_scheduler.CosineAnnealingLR(
-                        optimizer,
-                        T_max=num_epochs,
-                        eta_min=scheduler_config.get('eta_min', 1e-6)
-                    )
-                elif scheduler_config['type'] == 'step':
-                    scheduler = optim.lr_scheduler.StepLR(
-                        optimizer,
-                        step_size=scheduler_config.get('step_size', 10),
-                        gamma=scheduler_config.get('gamma', 0.1)
-                    )
-                else:
-                    scheduler = None
-            else:
-                scheduler = None
-            
-            # Loss function (assuming classification for now)
-            criterion = nn.CrossEntropyLoss()
-            
-            # Training loop
-            best_val_loss = float('inf')
-            patience_counter = 0
-            
-            for epoch in range(num_epochs):
-                # Training phase
-                model.train()
-                train_loss = 0.0
-                train_correct = 0
-                train_total = 0
-                
-                for batch_idx, (inputs, targets) in enumerate(train_loader):
-                    inputs, targets = inputs.to(self.device), targets.to(self.device)
-                    
-                    optimizer.zero_grad()
-                    outputs = model(inputs)
-                    
-                    # Handle tuple output from transformer
-                    if isinstance(outputs, tuple):
-                        outputs = outputs[0]
-                    
-                    loss = criterion(outputs, targets)
-                    loss.backward()
-                    
-                    # Gradient clipping
-                    if DL_CONFIG['gradient_clip'] > 0:
-                        torch.nn.utils.clip_grad_norm_(
+                    if optimizer_config['type'].lower() == 'adam':
+                        optimizer = optim.Adam(
                             model.parameters(),
-                            DL_CONFIG['gradient_clip']
+                            lr=optimizer_config['lr'],
+                            weight_decay=optimizer_config.get('weight_decay', 0)
                         )
-                    
-                    optimizer.step()
-                    
-                    train_loss += loss.item()
-                    _, predicted = outputs.max(1)
-                    train_total += targets.size(0)
-                    train_correct += predicted.eq(targets).sum().item()
+                    elif optimizer_config['type'].lower() == 'adamw':
+                        optimizer = optim.AdamW(
+                            model.parameters(),
+                            lr=optimizer_config['lr'],
+                            weight_decay=optimizer_config.get('weight_decay', 1e-2)
+                        )
+                    else:
+                        optimizer = optim.SGD(
+                            model.parameters(),
+                            lr=optimizer_config['lr'],
+                            momentum=optimizer_config.get('momentum', 0.9),
+                            weight_decay=optimizer_config.get('weight_decay', 0)
+                        )
+            
+                    # Learning rate scheduler
+                    if scheduler_config:
+                        if scheduler_config['type'] == 'cosine':
+                            scheduler = optim.lr_scheduler.CosineAnnealingLR(
+                                optimizer,
+                                T_max=num_epochs,
+                                eta_min=scheduler_config.get('eta_min', 1e-6)
+                            )
+                        elif scheduler_config['type'] == 'step':
+                            scheduler = optim.lr_scheduler.StepLR(
+                                optimizer,
+                                step_size=scheduler_config.get('step_size', 10),
+                                gamma=scheduler_config.get('gamma', 0.1)
+                            )
+                        else:
+                            scheduler = None
+                    else:
+                        scheduler = None
+            
+                    # Loss function (assuming classification for now)
+                    criterion = nn.CrossEntropyLoss()
+            
+                    # Training loop
+                    best_val_loss = float('inf')
+                    patience_counter = 0
+            
+                    # Do not begin mutating model weights if foreground arrived during setup.
+                    if not cognitive_workload_checkpoint(workload_token):
+                        return False
+                    for epoch in range(num_epochs):
+                        # Training phase
+                        model.train()
+                        train_loss = 0.0
+                        train_correct = 0
+                        train_total = 0
                 
-                avg_train_loss = train_loss / len(train_loader)
-                train_accuracy = 100. * train_correct / train_total
-                
-                # Validation phase
-                val_loss = 0.0
-                val_accuracy = 0.0
-                if val_loader:
-                    model.eval()
-                    val_correct = 0
-                    val_total = 0
-                    
-                    with torch.no_grad():
-                        for inputs, targets in val_loader:
+                        for batch_idx, (inputs, targets) in enumerate(train_loader):
                             inputs, targets = inputs.to(self.device), targets.to(self.device)
+                    
+                            optimizer.zero_grad()
                             outputs = model(inputs)
-                            
+                    
+                            # Handle tuple output from transformer
                             if isinstance(outputs, tuple):
                                 outputs = outputs[0]
-                            
-                            loss = criterion(outputs, targets)
-                            val_loss += loss.item()
-                            
-                            _, predicted = outputs.max(1)
-                            val_total += targets.size(0)
-                            val_correct += predicted.eq(targets).sum().item()
                     
-                    val_loss = val_loss / len(val_loader)
-                    val_accuracy = 100. * val_correct / val_total
+                            loss = criterion(outputs, targets)
+                            loss.backward()
+                    
+                            # Gradient clipping
+                            if DL_CONFIG['gradient_clip'] > 0:
+                                torch.nn.utils.clip_grad_norm_(
+                                    model.parameters(),
+                                    DL_CONFIG['gradient_clip']
+                                )
+                    
+                            optimizer.step()
+                    
+                            train_loss += loss.item()
+                            _, predicted = outputs.max(1)
+                            train_total += targets.size(0)
+                            train_correct += predicted.eq(targets).sum().item()
                 
-                # Learning rate scheduling
-                if scheduler:
-                    scheduler.step()
+                        avg_train_loss = train_loss / len(train_loader)
+                        train_accuracy = 100. * train_correct / train_total
                 
-                # Create metrics
-                metrics = ModelMetrics(
-                    epoch=epoch + 1,
-                    train_loss=avg_train_loss,
-                    val_loss=val_loss,
-                    train_accuracy=train_accuracy,
-                    val_accuracy=val_accuracy,
-                    learning_rate=optimizer.param_groups[0]['lr']
-                )
+                        # Validation phase
+                        val_loss = 0.0
+                        val_accuracy = 0.0
+                        if val_loader:
+                            model.eval()
+                            val_correct = 0
+                            val_total = 0
+                    
+                            with torch.no_grad():
+                                for inputs, targets in val_loader:
+                                    inputs, targets = inputs.to(self.device), targets.to(self.device)
+                                    outputs = model(inputs)
+                            
+                                    if isinstance(outputs, tuple):
+                                        outputs = outputs[0]
+                            
+                                    loss = criterion(outputs, targets)
+                                    val_loss += loss.item()
+                            
+                                    _, predicted = outputs.max(1)
+                                    val_total += targets.size(0)
+                                    val_correct += predicted.eq(targets).sum().item()
+                    
+                            val_loss = val_loss / len(val_loader)
+                            val_accuracy = 100. * val_correct / val_total
                 
-                self.training_history[model_id].append(metrics)
+                        # Learning rate scheduling
+                        if scheduler:
+                            scheduler.step()
                 
-                # Log progress
-                logger.info(
-                    f"Epoch {epoch+1}/{num_epochs} - "
-                    f"Train Loss: {avg_train_loss:.4f}, Train Acc: {train_accuracy:.2f}% - "
-                    f"Val Loss: {val_loss:.4f}, Val Acc: {val_accuracy:.2f}% - "
-                    f"LR: {metrics.learning_rate:.6f}"
-                )
+                        # Create metrics
+                        metrics = ModelMetrics(
+                            epoch=epoch + 1,
+                            train_loss=avg_train_loss,
+                            val_loss=val_loss,
+                            train_accuracy=train_accuracy,
+                            val_accuracy=val_accuracy,
+                            learning_rate=optimizer.param_groups[0]['lr']
+                        )
                 
-                # Save to database
-                self._save_training_metrics(model_id, metrics)
+                        self.training_history[model_id].append(metrics)
                 
-                # Checkpoint saving
-                if (epoch + 1) % DL_CONFIG['checkpoint_interval'] == 0:
-                    checkpoint_name = f"model_{model_id}_epoch_{epoch+1}.pt"
-                    self.model_manager.save_model(model_id, checkpoint_name)
+                        # Log progress
+                        logger.info(
+                            f"Epoch {epoch+1}/{num_epochs} - "
+                            f"Train Loss: {avg_train_loss:.4f}, Train Acc: {train_accuracy:.2f}% - "
+                            f"Val Loss: {val_loss:.4f}, Val Acc: {val_accuracy:.2f}% - "
+                            f"LR: {metrics.learning_rate:.6f}"
+                        )
                 
-                # Early stopping
-                if val_loader:
-                    if val_loss < best_val_loss:
-                        best_val_loss = val_loss
-                        patience_counter = 0
-                        # Save best model
-                        self.model_manager.save_model(model_id, f"best_{model_id}.pt")
-                    else:
-                        patience_counter += 1
+                        # Save to database
+                        self._save_training_metrics(model_id, metrics)
+                
+                        # Checkpoint saving
+                        if (epoch + 1) % DL_CONFIG['checkpoint_interval'] == 0:
+                            checkpoint_name = f"model_{model_id}_epoch_{epoch+1}.pt"
+                            self.model_manager.save_model(model_id, checkpoint_name)
+                
+                        # Early stopping
+                        if val_loader:
+                            if val_loss < best_val_loss:
+                                best_val_loss = val_loss
+                                patience_counter = 0
+                                # Save best model
+                                self.model_manager.save_model(model_id, f"best_{model_id}.pt")
+                            else:
+                                patience_counter += 1
                         
-                    if patience_counter >= early_stopping_patience:
-                        logger.info(f"Early stopping triggered at epoch {epoch+1}")
-                        break
+                            if patience_counter >= early_stopping_patience:
+                                logger.info(f"Early stopping triggered at epoch {epoch+1}")
+                                break
             
-            logger.info(f"Training completed for model {model_id}")
-            return True
+                    logger.info(f"Training completed for model {model_id}")
+                    return True
             
-        except Exception as e:
-            logger.error(f"Training failed: {e}")
-            return False
+                except Exception as e:
+                    logger.error(f"Training failed: {e}")
+                    return False
+        finally:
+            cognitive_workload_release(workload_token)
     
     def _save_training_metrics(self, model_id: str, metrics: ModelMetrics):
         """Save training metrics to database"""
@@ -1177,34 +1217,50 @@ def compute_tf_idf(convos: List[Tuple[str, str]]) -> Dict[str, float]:
 
 def evaluate_conversation_patterns() -> Dict:
     """Evaluate conversation patterns with advanced analysis"""
-    history = get_conversation_history(limit=150)
-    if not history:
-        logger.warning("No conversation data found.")
-        return {}
-    
-    term_stats = analyze_term_frequencies(history)
-    tfidf_scores = compute_tf_idf(history)
-    
-    feedback = {
-        "most_common_words": term_stats.most_common(10),
-        "top_tfidf_terms": sorted(tfidf_scores.items(), key=lambda x: x[1], reverse=True)[:10],
-        "total_unique_terms": len(term_stats),
-        "total_conversations": len(history),
-        "analysis_timestamp": datetime.now().isoformat()
-    }
-    
-    logger.info(f"Pattern feedback: {feedback}")
-    
-    # Export analysis
-    output_path = os.path.join(SETTINGS_DIR, "conversation_analysis.json")
+    # C05I: do not start a competing background lane.
     try:
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(feedback, f, indent=2)
-        logger.info(f"Exported conversation analysis to {output_path}")
-    except Exception as e:
-        logger.error(f"Error exporting conversation analysis: {e}")
+        from SarahMemoryCognitiveCompass import cognitive_workload_claim, cognitive_workload_release, cognitive_workload_checkpoint
+        workload_token = cognitive_workload_claim("dl")
+    except Exception:
+        workload_token = None
+    if workload_token is None:
+        return {"deferred": True, "reason": "cognitive_workload_busy"}
+    try:
+        with _media_learning_activity():
+            history = get_conversation_history(limit=150)
+            if not history:
+                logger.warning("No conversation data found.")
+                return {}
     
-    return feedback
+            if not cognitive_workload_checkpoint(workload_token):
+                return {"deferred":True,"reason":"foreground_priority"}
+            term_stats = analyze_term_frequencies(history)
+            tfidf_scores = compute_tf_idf(history)
+    
+            feedback = {
+                "most_common_words": term_stats.most_common(10),
+                "top_tfidf_terms": sorted(tfidf_scores.items(), key=lambda x: x[1], reverse=True)[:10],
+                "total_unique_terms": len(term_stats),
+                "total_conversations": len(history),
+                "analysis_timestamp": datetime.now().isoformat()
+            }
+    
+            logger.info(f"Pattern feedback: {feedback}")
+    
+            if not cognitive_workload_checkpoint(workload_token):
+                return {"deferred":True,"reason":"foreground_priority"}
+            # Export analysis
+            output_path = os.path.join(SETTINGS_DIR, "conversation_analysis.json")
+            try:
+                with open(output_path, "w", encoding="utf-8") as f:
+                    json.dump(feedback, f, indent=2)
+                logger.info(f"Exported conversation analysis to {output_path}")
+            except Exception as e:
+                logger.error(f"Error exporting conversation analysis: {e}")
+    
+            return feedback
+    finally:
+        cognitive_workload_release(workload_token)
 
 def deep_learn_user_context() -> List[str]:
     """Extract user context from historical queries"""

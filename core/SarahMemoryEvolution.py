@@ -2580,7 +2580,166 @@ def rem_promote_or_stage(candidate: Dict[str, Any], *, snapshot: Optional[Dict[s
     elif not bool(assurance.get("allow", False)): reasons.append("AssuranceGate did not allow promotion.")
     elif proposed.get("type") in ("metadata_only", "research_only", "analysis_only", None) and str(candidate.get("risk_tier", "low")).lower() == "low": decision = "STAGE_FOR_REVIEW"; reasons.append("Caller-provided approval flags are evidence, not verified promotion authority; no core files changed.")
     else: decision = "STAGE_FOR_REVIEW"; reasons.append("Candidate passed but is not eligible for autonomous code promotion.")
-    _ensure_dirs(); report = {"decision":decision,"reasons":reasons,"candidate":candidate,"sandbox":sandbox,"governance":governance,"assurance":assurance,"ts":_now_iso(),"protected_files":["SarahMemoryGlobals.py","SarahMemoryARILE.py"],"core_files_changed":[]}
+    report = {"decision":decision,"reasons":reasons,"candidate":candidate,"sandbox":sandbox,"governance":governance,"assurance":assurance,"ts":_now_iso(),"protected_files":["SarahMemoryGlobals.py","SarahMemoryARILE.py"],"core_files_changed":[]}
+    operation = proposed.get("operation")
+    if operation in ("rsi_parallel_replay", "rsi_provider_review", "rsi_organ_regression"):
+        # A measured proposal can only become a review artifact, never a live
+        # promotion. An existing receipt hash is correlation, not authority.
+        report.update(execution_authority=False, artifact_persisted=False, live_improvement_verified=False)
+        evidence = sandbox.get("test_results")
+        evidence_hash = sandbox.get("evidence_hash")
+        if (decision != "STAGE_FOR_REVIEW" or config is None or not getattr(config, "NEOSKYMATRIX", False)
+                or getattr(config, "SAFE_MODE", False) or governance.get("allow") is not True
+                or str(governance.get("decision", "")).lower() != "allow" or assurance.get("allow") is not True
+                or sandbox.get("passed") is not True or sandbox.get("sandboxed") is not True
+                or sandbox.get("validation_level") != ("bounded_organ_regression" if operation == "rsi_organ_regression" else "bounded_telemetry_replay")
+                or proposed != {"type": "metadata_only", "operation": operation, "writes_core_files": False}
+                or candidate.get("target_files") != [] or candidate.get("requires_user") is not True
+                or candidate.get("risk_tier") != "low" or not isinstance(evidence, dict)
+                or evidence.get("operation") != operation or evidence.get("live_improvement_verified") is not False
+                or not isinstance(evidence_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", evidence_hash)):
+            report.update(decision="REJECT", reasons=reasons + ["RSI staging prerequisites not met."])
+            return report
+        if operation == "rsi_organ_regression":
+            rows, counts, sources = evidence.get("checks"), evidence.get("metrics"), evidence.get("source_file_sha256")
+            expected = {'SarahMemoryLogicCalc': ('smoothstep_bounds',
+                                      'barycentric_sum',
+                                      'priority_vector',
+                                      'frame_budget',
+                                      'avatar_deformation_offsets',
+                                      'one_half_life',
+                                      'zero_age',
+                                      'reject_zero_half_life',
+                                      'bounded_retention',
+                                      'neuron_axis_legacy_keyword_compatibility',
+                                      'numeric_binary_inferred_to_decimal',
+                                      'numeric_signed_8bit_hex'),
+             'SarahMemoryPreTokenAnalyzer': ('ordinary_definition',
+                                             'local_hardware_definition',
+                                             'network_research',
+                                             'filesystem_mutation',
+                                             'model_training',
+                                             'credential_request',
+                                             'normalize_quotes_whitespace',
+                                             'preserve_code_tokens')}
+            suite_id = evidence.get("suite_id")
+            if suite_id == "SM_RSI_ORGAN_REGRESSION_V2":
+                expected.update({'SarahMemoryNeuron': ('local_lane',
+                                       'offline_request',
+                                       'no_ui_permission',
+                                       'governor_denied',
+                                       'tier3_denied',
+                                       'tier2_denied',
+                                       'compare_denied',
+                                       'human_confirmation_required'),
+                 'SarahMemoryCompare': ('correct_arithmetic',
+                                        'wrong_arithmetic',
+                                        'operator_precedence',
+                                        'division_zero',
+                                        'unsupported_expression',
+                                        'numeric_conflict',
+                                        'negation_conflict',
+                                        'identical_no_conflict'),
+                 'SarahMemoryCognitiveCompass': ('clean_drift',
+                                                 'missing_emotion_doctrine',
+                                                 'blocked_substring',
+                                                 'open_loop',
+                                                 'no_execution_authority',
+                                                 'malformed_emotion_packet',
+                                                 'vocabulary_valid',
+                                                 'vocabulary_authority_denied'),
+                 'SarahMemoryQuantumSafe': ('bounded_generator',
+                                            'bounded_list',
+                                            'annealing_start',
+                                            'annealing_end',
+                                            'annealing_midpoint',
+                                            'annealing_nonfinite_denied',
+                                            'annealing_boolean_denied',
+                                            'qist_nonfinite_fallback'),
+                 'SarahMemorySMUGCC': ('surface_preview',
+                                       'surface_integrity',
+                                       'surface_tamper_denied',
+                                       'same_surface_denied',
+                                       'declared_symbols',
+                                       'opaque_denied',
+                                       'checkpoint_preview',
+                                       'checkpoint_conflict'),
+                 'SarahMemorySynapes': ('explicit_request_required',
+                                        'human_review_required',
+                                        'target_files_denied',
+                                        'risk_bound',
+                                        'mutation_denied',
+                                        'other_operation_denied',
+                                        'wrong_action_type_denied',
+                                        'implicit_review_denied')})
+            owners = {name: len(cases) for name, cases in expected.items()}
+            expected_pairs = {(name, case) for name, cases in expected.items() for case in cases}
+            states = ("pass", "fail", "error", "not_run")
+            if (snapshot.get("rsi_organ_regression_requested") is not True
+                    or sandbox.get("execution_authority") is not False or sandbox.get("training_started") is not False
+                    or sandbox.get("core_files_changed") != [] or sandbox.get("writes") is not False
+                    or set(evidence) != {"operation", "suite_id", "measurement_kind", "live_improvement_verified",
+                                         "source_file_sha256", "checks", "metrics", "all_checks_passed"}
+                    or suite_id not in ("SM_RSI_ORGAN_REGRESSION_V1", "SM_RSI_ORGAN_REGRESSION_V2")
+                    or evidence.get("measurement_kind") != "fixed_synthetic_regression"
+                    or not isinstance(rows, list) or len(rows) != len(expected_pairs) or not isinstance(counts, dict)
+                    or not isinstance(sources, dict) or not sources or set(sources) - set(owners)
+                    or any(not isinstance(v, str) or not re.fullmatch(r"[0-9a-f]{64}", v) for v in sources.values())
+                    or any(not isinstance(r, dict) or set(r) != {"organ", "case", "outcome"}
+                           or not isinstance(r.get("organ"), str) or r.get("organ") not in owners or not isinstance(r.get("case"), str)
+                           or not re.fullmatch(r"[a-z0-9_]{1,64}", r["case"]) or r.get("outcome") not in states for r in rows)
+                    or {(r["organ"], r["case"]) for r in rows} != expected_pairs
+                    or any(sum(r["organ"] == owner for r in rows) != total for owner, total in owners.items())
+                    or any((r["organ"] in sources) == (r["outcome"] == "not_run") for r in rows)
+                    or any(type(v) is not int for v in counts.values())
+                    or counts != {state: sum(r["outcome"] == state for r in rows) for state in states}
+                    or evidence.get("all_checks_passed") is not (counts["pass"] == len(rows))):
+                report.update(decision="REJECT", reasons=reasons + ["Invalid organ regression evidence."])
+                return report
+        encoded = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
+        if len(encoded) > 16384 or hashlib.sha256(encoded).hexdigest() != evidence_hash:
+            report.update(decision="REJECT", reasons=reasons + ["Measurement evidence integrity check failed."])
+            return report
+        # Persist only measurement data in the existing Evolution report directory.
+        # Stable evidence-derived names deduplicate the same experiment across boots.
+        temporary = None
+        try:
+            import tempfile
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            path = REPORTS_DIR / f"rem_rsi_{evidence_hash}.json"
+            if path.exists() or path.is_symlink():
+                if path.is_symlink() or not path.is_file() or path.stat().st_size > 32768:
+                    raise ValueError("existing_review_artifact_invalid")
+                existing = json.loads(path.read_text(encoding="utf-8"))
+                if (not isinstance(existing, dict) or existing.get("schema") != "SM_REM_RSI_REVIEW_V1"
+                        or existing.get("evidence_hash") != evidence_hash or existing.get("evidence") != evidence
+                        or existing.get("decision") != "STAGE_FOR_REVIEW" or existing.get("execution_authority") is not False
+                        or existing.get("requires_user") is not True or existing.get("live_improvement_verified") is not False):
+                    raise ValueError("existing_review_artifact_invalid")
+                report.update(artifact_persisted=True, artifact_reused=True, artifact_path=str(path), evidence_hash=evidence_hash)
+                return report
+            artifact = {"schema": "SM_REM_RSI_REVIEW_V1", "decision": "STAGE_FOR_REVIEW",
+                        "operation": operation, "evidence": evidence, "evidence_hash": evidence_hash,
+                        "summary": str(sandbox.get("summary") or "")[:1000], "ts": report["ts"],
+                        "requires_user": True, "execution_authority": False, "core_files_changed": [],
+                        "live_improvement_verified": False}
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=REPORTS_DIR,
+                                             prefix=".rem_rsi_", suffix=".tmp", delete=False) as handle:
+                temporary = Path(handle.name)
+                json.dump(artifact, handle, indent=2, ensure_ascii=False)
+            if not getattr(config, "NEOSKYMATRIX", False) or getattr(config, "SAFE_MODE", False):
+                raise PermissionError("policy_revoked")
+            os.replace(temporary, path)
+            temporary = None
+            report.update(artifact_persisted=True, artifact_path=str(path), evidence_hash=evidence_hash)
+        except (OSError, ValueError, TypeError):
+            report.update(decision="REJECT", reasons=reasons + ["RSI review artifact could not be persisted."])
+        finally:
+            if temporary is not None:
+                try: temporary.unlink(missing_ok=True)
+                except OSError: pass
+        return report
+    _ensure_dirs()
     try: _save_json_report("rem_promotion_" + hashlib.sha256(json.dumps(candidate, sort_keys=True, default=str).encode()).hexdigest()[:12], report)
     except Exception: pass
     return report

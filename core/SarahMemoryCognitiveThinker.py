@@ -1342,6 +1342,38 @@ def paired_governance_view(
 # -----------------------------------------------------------------------------
 # Controlled routing surface
 # -----------------------------------------------------------------------------
+def review_answer_knowledge_gap(trace, *, governor=None):
+    """Interpret observed route results, not fabricate a cause or self-authorize acquisition."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryCognitiveThinker")
+    except Exception:
+        pass
+    if not isinstance(trace, dict) or trace.get("knowledge_gap") is not True:
+        return {"ok": False, "status": "NO_OBSERVED_GAP", "execution_authority": False}
+    gov = governor if isinstance(governor, dict) else {}
+    tiers = trace.get("tiers") if isinstance(trace.get("tiers"), list) else []
+    outcomes = {}
+    for entry in tiers[:16]:
+        if isinstance(entry, dict) and entry.get("engine") in {"LogicCalc", "WebSYM", "LocalResearch", "Research", "SarahMemoryAPI"}:
+            outcomes[entry["engine"]] = "hit" if entry.get("ok") is True else "no_usable_result"
+    permitted = (str(gov.get("decision") or "").upper() == "ALLOW"
+                 and gov.get("allow") is not False and not gov.get("require_user"))
+    offline = trace.get("local_only") is True
+    if trace.get("recovery_outcome") == "accepted":
+        status, next_step = "RETAINED_MEMORY_RECALLED", "none"
+    elif not permitted:
+        status, next_step = "GOVERNANCE_HOLD", "review_existing_governance_decision"
+    elif offline:
+        status, next_step = "LOCAL_KNOWLEDGE_GAP", "verify_local_model_and_memory_readiness"
+    else:
+        status, next_step = "GOVERNED_SOURCE_GAP", "inspect_approved_source_readiness_and_evidence"
+    return {"ok": True, "status": status, "next_step": next_step, "observed_outcomes": outcomes,
+            "research_attempted": trace.get("research_attempted") is True or trace.get("local_research_attempted") is True,
+            "local_only": offline, "learning_authority": False, "execution_authority": False,
+            "cause_verified": False}
+
+
 def thinker_route(user_text: str, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     meta = dict(meta or {})
     self_model = build_self_model(meta)
@@ -1375,6 +1407,9 @@ def thinker_route(user_text: str, meta: Optional[Dict[str, Any]] = None) -> Dict
             else:
                 result["neuron"] = {"repr": repr(nr)}
             result["route"] = "thinker->neuron"
+            if result["neuron"].get("ok") is False:
+                result["ok"] = False
+                result["knowledge_gap_review"] = review_answer_knowledge_gap(result["neuron"].get("trace"), governor=governance.get("governance"))
         except Exception as e:
             result["ok"] = False
             result["route"] = "thinker->neuron(exception)"
@@ -1627,6 +1662,45 @@ def derive_rem_observation_candidates(snapshot: Dict[str, Any]) -> List[Dict[str
     return out
 
 
+def derive_rem_rsi_candidates(snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Propose only fixed, read-only experiments on locally observed telemetry."""
+    batch = snapshot.get("rsi_observations")
+    if not isinstance(batch, dict) or batch.get("ok") is not True:
+        return []
+    samples = batch.get("samples")
+    if not isinstance(samples, list) or not 3 <= len(samples) <= 24:
+        return []
+    parallel = 0
+    provider_failures = 0
+    for sample in samples:
+        if not isinstance(sample, dict):
+            continue
+        rows = sample.get("stages") or []
+        if not isinstance(rows, list):
+            continue
+        stages = {row.get("stage"): row for row in rows[:5] if isinstance(row, dict)}
+        if (sample.get("requested_source") in ("any", "auto") and sample.get("answer_returned") is True
+                and not sample.get("restricted") and not sample.get("cache_hit")
+                and all(stages.get(n, {}).get("outcome") in ("candidate", "accepted") for n in ("model", "web", "api"))):
+            parallel += 1
+        provider_failures += sum(a.get("outcome") in ("timeout", "http_error", "transport_error")
+            for a in (stages.get("web", {}).get("web_attempts") or [])[:8] if isinstance(a, dict))
+    plans = []
+    for operation, title, reason, count in (
+        ("rsi_parallel_replay", "Measure parallel acquisition opportunity", "Replay complete successful ANY acquisitions; compare serial stage durations with a hypothetical parallel schedule. No live concurrency is enabled.", parallel),
+        ("rsi_provider_review", "Measure WEB provider reliability", "Count observed provider outcomes and cooldown skips; identify repeated failures for operator investigation without contacting or disabling providers.", provider_failures),
+    ):
+        if count < (3 if operation == "rsi_parallel_replay" else 2):
+            continue
+        plans.append({"category": "performance", "title": title,
+            "rationale": f"{reason} Recent eligible observations: {count}.",
+            "risk_tier": "low", "target_files": [], "requires_user": True,
+            "proposed_action": {"type": "metadata_only", "operation": operation, "writes_core_files": False},
+            "evidence": {"source": "ledger_recent_chat_receipts", "observation_count": count,
+                         "hypothesis_only": True}})
+    return plans
+
+
 def generate_rem_dreams(*, snapshot: Optional[Dict[str, Any]] = None, max_dreams: int = 5) -> List[Dict[str, Any]]:
     snapshot = snapshot or {}
     max_dreams = max(1, min(int(max_dreams or 5), 12))
@@ -1642,12 +1716,19 @@ def generate_rem_dreams(*, snapshot: Optional[Dict[str, Any]] = None, max_dreams
         {"category":"research","title":"Research a missing local capability safely","rationale":"Use allowed research paths to understand how to improve without downloading the internet.","risk_tier":"medium","proposed_action":{"type":"research_only","operation":"bounded_research","writes_core_files":False,"network_budget_required":True},"target_files":[]},
     ]
     rng.shuffle(templates)
-    observations = derive_rem_observation_candidates(snapshot)
+    organ_checks = []
+    if snapshot.get("rsi_organ_regression_requested") is True:
+        organ_checks.append({"category": "self_study", "title": "Run deterministic organ regression checks",
+            "rationale": "Exercise 68 fixed synthetic checks across eight cognitive organs; stage observed failures or baseline results without changing production behavior.",
+            "risk_tier": "low", "target_files": [], "requires_user": True,
+            "proposed_action": {"type": "metadata_only", "operation": "rsi_organ_regression", "writes_core_files": False},
+            "evidence": {"source": "fixed_organ_regression_suite_v2", "hypothesis_only": False}})
+    observations = organ_checks + derive_rem_rsi_candidates(snapshot) + derive_rem_observation_candidates(snapshot)
     dreams: List[Dict[str, Any]] = []
     for i, base in enumerate((observations + templates)[:max_dreams], start=1):
         ticket_id = "remdream-" + uuid.uuid4().hex[:12]
         dream = dict(base)
-        dream.update({"dream_id":ticket_id,"ticket_id":ticket_id,"cycle_id":cycle_id,"ts":datetime.now().isoformat(),"state":"PROPOSED","priority":i,"random_seeded":not bool(base.get("evidence")),"requires_user":dream.get("risk_tier") not in ("low","LOW"),"safeguards":{"sandbox_only":True,"no_globals_patch":True,"no_attachment_opening":True,"no_unknown_execution":True,"rollback_required_before_promotion":True},"evidence":{**base.get("evidence", {}),"snapshot_keys":sorted(list(snapshot.keys()))[:24]}})
+        dream.update({"dream_id":ticket_id,"ticket_id":ticket_id,"cycle_id":cycle_id,"ts":datetime.now().isoformat(),"state":"PROPOSED","priority":i,"random_seeded":not bool(base.get("evidence")),"requires_user":bool(base.get("requires_user")) or dream.get("risk_tier") not in ("low","LOW"),"safeguards":{"sandbox_only":True,"no_globals_patch":True,"no_attachment_opening":True,"no_unknown_execution":True,"rollback_required_before_promotion":True},"evidence":{**base.get("evidence", {}),"snapshot_keys":sorted(list(snapshot.keys()))[:24]}})
         dreams.append(dream)
         try: log_thinker_event("REM_DREAM_PROPOSED", dream.get("title", ""), cycle_id=cycle_id, ticket_id=ticket_id, meta=dream)
         except Exception: pass
@@ -2088,5 +2169,10 @@ def evaluate_synthetic_sha_curriculum(*, user_consented: bool = False, seed: Opt
 
 def get_simulation_learning_context():
     """Shared, scoped evidence retrieval. No prompt injection or action authority."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryCognitiveThinker")
+    except Exception:
+        pass
     from SarahMemorySynapes import get_verified_simulation_knowledge
     return get_verified_simulation_knowledge()

@@ -1763,20 +1763,12 @@ def classify_intent(
 # ============================================================================
 
 def extract_math_expression(text: Any) -> Optional[str]:
-    """Return a standalone numeric expression without reinterpreting identifiers."""
-    t = _normalize_text(text)
-    if not t or len(t) > _ADVCU_MAX_INPUT:
+    """Delegate complete mathematical grammar recognition to LogicCalc."""
+    try:
+        from SarahMemoryLogicCalc import math_expression
+        return math_expression(_normalize_text(text))
+    except Exception:
         return None
-    math = r"-?\d+(?:\.\d+)?(?:\s*[+*/%^\-]\s*-?\d+(?:\.\d+)?)+"
-    # Do not accept expressions embedded in identifiers or version-number chains.
-    for m in re.finditer(r"(?<![\w.])" + math + r"(?![\w.])", t):
-        candidate = m.group(0)
-        if re.search(r"[+*/%^\-]", candidate):
-            return candidate.strip()
-    bare = t.strip().rstrip('?!')
-    if re.fullmatch(r"[\d\s().+*/%^\-]+", bare) and re.search(r"[+*/%^\-]", bare):
-        return bare
-    return None
 
 
 def is_math_query(text: Any) -> bool:
@@ -3021,6 +3013,8 @@ def _advcu_answer_quality_ok(answer: Any) -> bool:
         "unable to answer",
         "answer unavailable",
         "no answer found",
+        "i could not establish an answer",
+        "the knowledge gap remains unresolved",
         "no local match",
         "request denied by policy",
         "user confirmation required",
@@ -3305,6 +3299,26 @@ def resolve_local_fast_answer(
             approved_for_learning=bool(approved_for_learning),
         )
     return out
+
+
+def resolve_verified_exact_memory(text):
+    """Read-only retained memory candidate. Compare must independently re-read it."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryAdvCU")
+    except Exception:
+        pass
+    try:
+        raw = str(text or "").strip()
+        if not raw or len(raw) > 700 or not _advcu_safe_answer_only(raw):
+            return None
+        from SarahMemoryDatabase import get_verified_exact_answer
+        result = get_verified_exact_answer(raw)
+        if isinstance(result, dict) and _advcu_answer_quality_ok(result.get("answer")):
+            return result
+    except Exception:
+        pass
+    return None
 
 
 # Backward-friendly alias for callers that think in terms of lookup rather than resolution.
@@ -5393,3 +5407,55 @@ def verify_advcu_reservation_intermediate_anchors(segments: Any,
             "atomic_reservation_verified": False, "execution_authority": False,
             "recovery_committed": False, "audit_ledger_written": False,
             "requires_caller_audit": True, "requires_caller_state_recheck": True}
+
+
+def recognize_advcu_simulation_word(glyphs, *, approved_for_use=False):
+    """Advisory synthetic OCR: 1–16 already-segmented 5x5 binary glyphs.
+    Revalidates the retained model once per request; never invokes an LLM,
+    camera, microphone, intent classifier or physical execution.
+    """
+    denied={'ok':False,'scope':'synthetic_glyph_ocr_only','execution_authority':False,'intent_weights_modified':False}
+    if approved_for_use is not True: return {**denied,'reason':'explicit_use_approval_required'}
+    if (type(glyphs) not in (list,tuple) or not 1<=len(glyphs)<=16 or
+            any(type(p) not in (list,tuple) or len(p)!=25 or any(type(v) is not int or v not in (0,1) for v in p) for p in glyphs)):
+        return {**denied,'reason':'invalid_glyph'}
+    try:
+        import base64
+        from SarahMemorySynapes import get_verified_simulation_ocr_knowledge
+        knowledge=get_verified_simulation_ocr_knowledge()
+        if knowledge.get('ok') is not True or not knowledge.get('records'): return {**denied,'reason':'verified_weights_unavailable'}
+        item=knowledge['records'][0];raw=base64.b64decode(item['weights']['w'],validate=True)
+        if len(raw)!=650: return {**denied,'reason':'invalid_weights'}
+        letters=[]
+        for pixels in glyphs:
+            distances=[sum((pixels[j]*255-raw[i*25+j])**2 for j in range(25)) for i in range(26)]
+            ranked=sorted(range(26),key=lambda i:(distances[i],i))
+            letters.append({'letter':chr(65+ranked[0]),'distance':distances[ranked[0]],'margin':distances[ranked[1]]-distances[ranked[0]]})
+        return {**denied,'ok':True,'text':''.join(x['letter'] for x in letters),'letters':letters,'weights_sha256':item['sha256'],
+                'benchmark':item['benchmark'],'calibrated_confidence':False}
+    except Exception: return {**denied,'reason':'recognition_unavailable'}
+
+
+def recognize_advcu_simulation_glyph(pixels, *, approved_for_use=False):
+    """Single-glyph convenience wrapper around the scoped word recognizer."""
+    try:
+        _entry = getattr(__import__("sys").modules.get("SarahMemoryDiagnostics"), "record_core_entry", None)
+        if callable(_entry): _entry("SarahMemoryAdvCU")
+    except Exception:
+        pass
+    result=recognize_advcu_simulation_word([pixels],approved_for_use=approved_for_use)
+    if result.get('ok') is not True:return result
+    return {**result,**result['letters'][0]}
+
+
+def get_advcu_practiced_vocabulary(*, approved_for_use=False):
+    """Read validated curriculum references for rehearsal, not general inference."""
+    result={'ok':False,'entries':[],'scope':'curriculum_vocabulary_only','execution_authority':False,'intent_weights_modified':False}
+    if approved_for_use is not True: return result
+    try:
+        from SarahMemorySynapes import get_verified_simulation_vocabulary_knowledge
+        data=get_verified_simulation_vocabulary_knowledge()
+        if data.get('ok') is not True: return result
+        entries={e['word']:e for row in data['records'] for e in row['benchmark']['entries']}
+        return {**result,'ok':True,'entries':[entries[w] for w in sorted(entries)]}
+    except Exception: return result

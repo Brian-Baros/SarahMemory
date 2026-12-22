@@ -1162,6 +1162,38 @@ def build_avatar_rhythm_state(
     }
 
 
+# C05H-Z: presentation-only media rhythm interpretation. The browser observes
+# timing; this organ derives an advisory packet. No training or persistent writes.
+def interpret_media_rhythm(observation: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(observation, dict) or set(observation) != {"gaps_ms", "beat_age_ms", "energy"}:
+        raise ValueError("invalid_rhythm_observation")
+    def number(value, low, high):
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError("invalid_rhythm_value")
+        return float(value)
+    gaps = observation["gaps_ms"]
+    if not isinstance(gaps, list) or len(gaps) > 8:
+        raise ValueError("invalid_rhythm_intervals")
+    intervals = sorted(number(gap, 300, 1200) for gap in gaps)
+    age = number(observation["beat_age_ms"], 0, 5000)
+    energy = number(observation["energy"], 0, 1)
+    bpm = 0
+    confidence = 0.0
+    if len(intervals) >= 4 and age <= 1800 and energy >= 0.015:
+        mid = len(intervals) // 2
+        median = intervals[mid] if len(intervals) % 2 else (intervals[mid - 1] + intervals[mid]) / 2
+        spread = (intervals[-1] - intervals[0]) / median
+        if spread < 0.30:
+            bpm = round(60000 / median)
+            confidence = round(max(0.0, 1 - spread / 0.30) * min(1.0, len(intervals) / 6), 3)
+    return {"ok": True, "schema": "SarahMemory.media.rhythm.v1", "owner": MODULE_NAME,
+            "bpm": bpm, "energy": round(energy, 3), "beat_age_ms": round(age),
+            "confidence": confidence, "status": "tempo_estimated" if bpm else "observing",
+            "motion": MOTION_DANCE if bpm and energy >= 0.25 else MOTION_HEAD_BOB if bpm else MOTION_IDLE_SWAY,
+            "presentation_only": True, "execution_authority": False, "pixel_authority": False,
+            "persistent": False}
+
+
 def avatar_rhythm_self_test() -> Dict[str, Any]:
     sample = build_avatar_rhythm_state({"text": "hello"}, avatar_state={"fatigue": 0.1, "speaking_energy": 0.2, "active_events": {}} , now_monotonic=10.0)
     checks = [

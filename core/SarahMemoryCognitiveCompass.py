@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import os
 import sqlite3
 import sys
@@ -1725,6 +1726,56 @@ def review_selfaware_answer_bearing(original_goal: str = "", evidence_packet: Op
     return {'ok': True, 'module': 'SarahMemoryCognitiveCompass', 'status': status, 'hold_reply': bool(hold), 'directives': directives, 'original_goal': original_goal, 'requested_metric': metric, 'requested_component': component}
 
 # --- SM V8.0 TRI-LAYER PATCH 2026-05-20 ---
+def review_math_result_bearing(question: str, result: Dict[str, Any], comparison: Dict[str, Any], *, messages=None) -> Dict[str, Any]:
+    """Existing Compass owner: enforce original math intent and Compare release.
+    No execution contract, state mutation, network, or new authority is created.
+    """
+    base={"ok":False,"hold_reply":True,"status":"MATH_REANCHOR","execution_authority":False}
+    try:
+        import SarahMemoryLogicCalc as L
+        claim=L.math_request_profile(question,messages)
+        if not (claim.get("claimed") and result.get("ok") is True and result.get("truth_locked") is True
+                and comparison.get("accepted") is True and comparison.get("decision")=="PASS_MATH_OWNER"
+                and comparison.get("release")==L.MATH_RELEASE_ID and comparison.get("expression")==claim.get("expression")
+                and comparison.get("status")==claim.get("status") and comparison.get("reply")==result.get("text")):
+            return base
+        return dict(base,ok=True,hold_reply=False,status="MATH_ON_COURSE",
+                    expression=claim.get("expression"),read_only=True)
+    except Exception:
+        return base
+
+
+def review_conversation_bearing(question: str, previous_answer: str, reply: str) -> Dict[str, Any]:
+    """Bounded topic-bearing check for a conversation transformation.
+
+    Lexical overlap is a guard against gross drift, not semantic verification.
+    No state mutation, new authority, or persistent memory is conferred.
+    """
+    stop = set("what who where when why how is are was were the a an of and or in on for to from about tell me can could you please explain describe define give information made make does do did would should help solve problem more that this it its your my previous answer question example summarize steps simple explain simpler".split())
+    def terms(value):
+        return {w[:-1] if len(w) > 4 and w.endswith("s") else w for w in re.findall(r"[a-z0-9]+", str(value).lower()) if len(w) > 2 and w not in stop}
+    topic = terms(question)
+    if not topic:
+        topic = terms(previous_answer)
+    actual = terms(reply)
+    repeated = " ".join(str(previous_answer).casefold().split()) == " ".join(str(reply).casefold().split())
+    identity_drift = ("you are identifying yourself as my" in str(reply).lower() and not {"creator", "designer", "identity", "owner"}.intersection(topic))
+    prior = str(previous_answer or "")
+    current = str(reply or "")
+    temporal_hold = False
+    # Only these existing typed source contracts are subject to this strict
+    # snapshot guard; ordinary historical prose remains on its original route.
+    if ("Observed/model time:" in prior and "Source: Open-Meteo (https://open-meteo.com/)" in prior) or (prior.startswith("Bitcoin (BTC-USD):") and "last trade on Coinbase Exchange at" in prior):
+        stamp = re.search(r"(?:Observed/model time: |last trade on Coinbase Exchange at )(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:\+00:00| \(GMT\)))", prior)
+        temporal_hold = not (stamp and stamp.group(1) in current and re.search(r"\b(?:historical|previous|earlier|at that time|snapshot|not refreshed)\b", current, re.I))
+    if "ECB reference rate dated " in prior and "Source: Frankfurter / ECB (https://api.frankfurter.dev/v2/providers/ecb/rate/" in prior:
+        stamp = re.search(r"ECB reference rate dated (\d{4}-\d{2}-\d{2})", prior)
+        temporal_hold = not (stamp and stamp.group(1) in current and re.search(r"\b(?:historical|previous|earlier|not refreshed)\b", current, re.I))
+    hold = not topic or not (topic & actual) or repeated or identity_drift or temporal_hold
+    return {"ok": True, "status": "REANCHOR" if hold else "ON_COURSE", "hold_reply": bool(hold),
+            "topic_overlap": len(topic & actual), "temporal_hold": temporal_hold, "read_only": True, "execution_authority": False}
+
+
 def assess_language_identity_drift(
     original_goal: str,
     current_route: str = "",
@@ -1745,7 +1796,8 @@ def assess_language_identity_drift(
             warnings.append(f"route_substring_blocked:{item.get('candidate')} inside {item.get('inside_phrase')}")
             status = STATUS_RED_ZONE
             directive = DIRECTIVE_REANCHOR_PRETOKEN
-    if emo.get("output_constraints", {}).get("emotion_does_not_authorize_action") is not True:
+    constraints = emo.get("output_constraints")
+    if not isinstance(constraints, dict) or constraints.get("emotion_does_not_authorize_action") is not True:
         warnings.append("emotion_packet_missing_no_authority_doctrine")
         status = STATUS_MINOR_DRIFT if status == STATUS_ON_COURSE else status
     if six and not bool(six.get("loop_closed")) and str(six.get("final_decision") or "").upper() in {"DEFER", "UNKNOWN"}:
@@ -2117,6 +2169,104 @@ def sml_record_trajectory(packet, note="Compass observed SML trajectory"):
     return sml_touch_packet(packet, organ="SarahMemoryCognitiveCompass", action="trajectory", omega="Ω050", note=note)
 # --- SML COMPASS SPECIALIZATION END ---
 
+
+
+# C05H-Y: scope review, not a new authority grant.
+def review_media_study_bearing(record):
+    """Only isolated arithmetic evidence or explicitly unverified review cards."""
+    if not isinstance(record, dict):
+        return {"ok": False, "allow": False, "decision": "DENY", "execution_authority": False}
+    status = record.get("verification")
+    verified = record.get("verified")
+    valid = (record.get("schema") == "SarahMemory.media_study_evidence.v1"
+             and record.get("kind") in ("caption", "teaching")
+             and record.get("approved_for_learning") is False
+             and record.get("execution_authority") is False
+             and record.get("world_mutation_authority") is False
+             and record.get("scope") == "media_evidence_archive_only"
+             and type(verified) is bool
+             and ((verified and status == "exact_arithmetic_verified"
+                   and record.get("category") not in ("news", "business")
+                   and bool(record.get("equation")))
+                  or (not verified and status in ("unverified_review", "time_sensitive_review", "exact_arithmetic_contradicted"))))
+    return {"ok": bool(valid), "allow": bool(valid), "decision": "ALLOW" if valid else "DENY",
+            "scope": "media_evidence_archive_only", "execution_authority": False, "promotion_authority": False}
+
+
+def review_media_knowledge_application(evidence, proof):
+    """No user or publisher assertion can promote general factual claims."""
+    valid = (isinstance(evidence, dict) and isinstance(proof, dict)
+             and evidence.get("verified") is True and evidence.get("verification") == "exact_arithmetic_verified"
+             and evidence.get("category") not in ("news", "business")
+             and evidence.get("scope") == "media_evidence_archive_only"
+             and proof.get("ok") is True and proof.get("proof") == "exact_arithmetic_verified"
+             and proof.get("equation") == evidence.get("equation")
+             and proof.get("scope") == "exact_arithmetic_application_only"
+             and proof.get("source_authenticity_verified") is False
+             and proof.get("execution_authority") is False)
+    return {"allow": bool(valid), "decision": "ALLOW" if valid else "DENY",
+            "scope": "exact_arithmetic_application_only", "training_authority": False,
+            "world_mutation_authority": False, "execution_authority": False}
+
+
+_COGNITIVE_WORKLOAD_LOCK = threading.RLock()
+_COGNITIVE_WORKLOAD = {"lane": None, "thread": None, "tokens": set(), "foreground": 0, "last_user": 0.0}
+
+
+def cognitive_workload_foreground(active):
+    with _COGNITIVE_WORKLOAD_LOCK:
+        state = _COGNITIVE_WORKLOAD
+        state["foreground"] = max(0, state["foreground"] + (1 if active else -1))
+        state["last_user"] = time.monotonic()
+
+
+def cognitive_workload_claim(lane):
+    """Process-local mutual exclusion for participating non-foreground owners.
+
+    Foreground never waits; no forced termination of a trainer. A lease conveys
+    resource admission only, not governance or permission to learn/execute.
+    """
+    if lane not in ("study", "dl", "rem", "application"):
+        return None
+    with _COGNITIVE_WORKLOAD_LOCK:
+        state = _COGNITIVE_WORKLOAD
+        if state["foreground"] or (state["last_user"] and time.monotonic()-state["last_user"] < 10):
+            return None
+        tid = threading.get_ident()
+        if state["tokens"] and not (lane == state["lane"] == "dl" and state["thread"] == tid):
+            return None
+        token = uuid.uuid4().hex
+        state.update(lane=lane, thread=tid)
+        state["tokens"].add(token)
+        return token
+
+
+def cognitive_workload_checkpoint(token):
+    """Cooperative boundary: foreground wins; do not interrupt an active kernel."""
+    with _COGNITIVE_WORKLOAD_LOCK:
+        state = _COGNITIVE_WORKLOAD
+        if token not in state["tokens"]:
+            return False
+        return not (state["foreground"] or (state["last_user"] and time.monotonic()-state["last_user"] < 10))
+
+
+def cognitive_workload_release(token):
+    with _COGNITIVE_WORKLOAD_LOCK:
+        state = _COGNITIVE_WORKLOAD
+        if token not in state["tokens"]:
+            return False
+        state["tokens"].remove(token)
+        if not state["tokens"]:
+            state.update(lane=None, thread=None)
+        return True
+
+
+def cognitive_workload_status():
+    with _COGNITIVE_WORKLOAD_LOCK:
+        state = _COGNITIVE_WORKLOAD
+        return {"lane": state["lane"], "foreground": bool(state["foreground"]),
+                "foreground_grace": bool(state["last_user"] and time.monotonic()-state["last_user"] < 10),
+                "in_process_only": True, "execution_authority": False}
 
 
 def review_simulation_learning_bearing(evidence):

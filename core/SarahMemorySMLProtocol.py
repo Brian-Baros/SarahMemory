@@ -3754,6 +3754,11 @@ class SarahMemorySMLProtocol:
         t = self._sml_normalize_user_text(text)
         if not t:
             return False
+        try:
+            from SarahMemoryLogicCalc import math_request_profile
+            profile=math_request_profile(text)
+            if profile.get("claimed") and profile.get("status")!="legacy_numeric" and not re.fullmatch(r"0(?:b[01_]+|x[0-9a-f_]+|o[0-7_]+)",t):return False
+        except Exception:pass
         if re.search(r"\b0b[01_]+\b|\b0x[0-9a-f_]+\b|\b0o[0-7_]+\b", t):
             return True
         if re.search(r"\b(binary|bin|hex|hexadecimal|octal|oct|radix|base\s*(?:2|8|10|16)|two'?s complement|signed|unsigned|int(?:8|16|32|64|128|256)|uint(?:8|16|32|64|128|256))\b", t) and re.search(r"\d", t):
@@ -3822,6 +3827,11 @@ class SarahMemorySMLProtocol:
             return MissionType.CAPABILITY.value, [MissionType.SELF_STATE.value, MissionType.DIAGNOSTICS.value], 0.90
         if self._looks_like_numeric_format_request(normalized):
             return MissionType.NUMERIC_FORMAT.value, [MissionType.KNOWLEDGE.value, MissionType.GENERAL_KNOWLEDGE.value], 0.94
+        try:
+            from SarahMemoryLogicCalc import is_mathematical_request
+            if is_mathematical_request(text):
+                return MissionType.KNOWLEDGE.value,[MissionType.GENERAL_KNOWLEDGE.value],0.95
+        except Exception:pass
         if self._looks_like_disambiguation_request(normalized):
             return MissionType.LANGUAGE_DISAMBIGUATION.value, [MissionType.GENERAL_KNOWLEDGE.value], 0.84
         if self._looks_like_definition_request(normalized):
@@ -5173,6 +5183,575 @@ def _sml_question_operator(text: str) -> str:
     return "UNKNOWN"
 
 
+# C05H-O: curated publisher feed bindings from the user-provided Public_Sources catalogs.
+# URLs are source metadata, not proof of freshness, permission, or independent corroboration.
+_SM_CATALOG_NEWS = {'pbs_news': ('PBS News Hour', 'https://www.pbs.org/newshour/feeds/rss/headlines', ('www.pbs.org', 'pbs.org')), 'npr_news': ('NPR News', 'https://feeds.npr.org/1001/rss.xml', ('www.npr.org', 'npr.org')), 'sky_world': ('Sky News World', 'https://feeds.skynews.com/feeds/rss/world.xml', ('news.sky.com',)), 'un_news': ('UN News', 'https://news.un.org/feed/subscribe/en/news/all/rss.xml', ('news.un.org',)), 'sky_money': ('Sky News Money', 'https://feeds.skynews.com/feeds/rss/business.xml', ('news.sky.com',)), 'mit_ai': ('MIT News AI', 'https://news.mit.edu/rss/topic/artificial-intelligence2', ('news.mit.edu',)), 'nasa_news': ('NASA News', 'https://www.nasa.gov/feed/', ('www.nasa.gov', 'nasa.gov')), 'nist_news': ('NIST News', 'https://www.nist.gov/news-events/news/rss.xml', ('www.nist.gov', 'nist.gov')), 'texas_tribune': ('The Texas Tribune', 'https://www.texastribune.org/feeds/main/', ('www.texastribune.org', 'texastribune.org')), 'texas_standard': ('Texas Standard', 'https://www.texasstandard.org/feed/', ('www.texasstandard.org', 'texasstandard.org')), 'fed_news': ('Federal Reserve', 'https://www.federalreserve.gov/feeds/press_all.xml', ('www.federalreserve.gov', 'federalreserve.gov')), 'sec_news': ('SEC newsroom', 'https://www.sec.gov/news/pressreleases.rss', ('www.sec.gov', 'sec.gov')), 'fda_news': ('FDA', 'https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls/rss.xml', ('www.fda.gov', 'fda.gov')), 'ftc_news': ('FTC', 'https://www.ftc.gov/feeds/press-release.xml', ('www.ftc.gov', 'ftc.gov')), 'espn_news': ('ESPN', 'https://www.espn.com/espn/rss/news', ('www.espn.com', 'espn.com')), 'github_blog': ('GitHub Blog', 'https://github.blog/feed/', ('github.blog',)), 'ms_blog': ('Microsoft Blog', 'https://blogs.microsoft.com/feed/', ('blogs.microsoft.com',)), 'openai_news': ('OpenAI News', 'https://openai.com/news/rss.xml', ('openai.com', 'www.openai.com')), 'eia_news': ('EIA Today in Energy', 'https://www.eia.gov/rss/todayinenergy.xml', ('www.eia.gov', 'eia.gov')), 'sciencedaily': ('ScienceDaily', 'https://www.sciencedaily.com/rss/top/science.xml', ('www.sciencedaily.com', 'sciencedaily.com'))}
+_SM_CATALOG_NEWS_SCOPES = {'general': ('pbs_news', 'npr_news'), 'world': ('sky_world', 'un_news'), 'science': ('nasa_news', 'sciencedaily'), 'technology': ('mit_ai', 'github_blog'), 'business': ('sky_money', 'fed_news'), 'texas': ('texas_tribune', 'texas_standard'), 'government': ('sec_news', 'ftc_news'), 'sports': ('espn_news',), 'energy': ('eia_news',), 'ai': ('mit_ai', 'openai_news')}
+
+def sml_catalog_news_specs(scope: str):
+    """Return bounded, configured publisher tuples (provider, label, feed URL, article hosts)."""
+    primary = sml_live_news_feed_url(scope)
+    result = [("bbc_news", "BBC News", primary, ("bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk"))] if primary else []
+    ids = (scope[7:],) if scope.startswith("source:") else _SM_CATALOG_NEWS_SCOPES.get(scope, ())
+    for key in ids:
+        if key in _SM_CATALOG_NEWS:
+            label, url, hosts = _SM_CATALOG_NEWS[key]
+            result.append((key, label, url, hosts))
+    return result[:3]
+
+
+def sml_live_news_scope(text: str) -> str:
+    """Recognize bounded general/category headline requests, not arbitrary topics."""
+    q = re.sub(r"\s+", " ", str(text or "").lower().strip().rstrip("?.!"))
+    q = q.replace("what’s", "what is").replace("what's", "what is")
+    q = re.sub(r"^(?:please |give me |show me |tell me |what is |what are |what is in the )+", "", q)
+    q = re.sub(r"\b(?:the|latest|current|top|breaking|today|today's|right now|now|recent)\b", " ", q)
+    q = re.sub(r"\s+", " ", q).strip()
+    if q in {"news", "headlines", "news headlines", "in news", "in the news", "news update"}:
+        return "general"
+    if q in {"world news", "world headlines", "world news headlines", "world events", "international news", "global news", "international events"}:
+        return "world"
+    if q in {"science news", "scientific news", "science headlines", "scientific discoveries", "science discoveries", "science and environment news", "environment news"}:
+        return "science"
+    if q in {"technology news", "tech news", "technology headlines", "tech headlines", "technology news headlines", "tech news headlines"}:
+        return "technology"
+    if q in {"business news", "business headlines", "business news headlines", "financial news", "finance news", "market news"}:
+        return "business"
+    extra = {"texas news": "texas", "texas headlines": "texas", "government news": "government",
+             "sports news": "sports", "energy news": "energy", "ai news": "ai", "artificial intelligence news": "ai"}
+    if q in extra:
+        return extra[q]
+    # Exact publisher names only; do not convert arbitrary query text into a URL.
+    for key, (name, _, _) in _SM_CATALOG_NEWS.items():
+        normalized_name = re.sub(r"\bthe\b", " ", name.casefold())
+        normalized_name = " ".join(normalized_name.split())
+        if q in {"news from " + normalized_name, "headlines from " + normalized_name, normalized_name + " news"}:
+            return "source:" + key
+    return ""
+
+
+def sml_live_news_feed_url(scope: str) -> str:
+    return {"general": "https://feeds.bbci.co.uk/news/rss.xml", "technology": "https://feeds.bbci.co.uk/news/technology/rss.xml", "business": "https://feeds.bbci.co.uk/news/business/rss.xml", "world": "https://feeds.bbci.co.uk/news/world/rss.xml", "science": "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml"}.get(scope, "")
+
+
+def sml_live_news_rows_valid(rows: Any, *, now: datetime, provider: str = "bbc_news") -> bool:
+    """Strict, bounded publisher headline records. Publication time is not event time."""
+    from urllib.parse import urlsplit
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 5:
+        return False
+    seen = set()
+    for row in rows:
+        if not isinstance(row, Mapping) or set(row) != {"title", "url", "published_at"}:
+            return False
+        title, url, published = row["title"], row["url"], row["published_at"]
+        if not isinstance(title, str) or not 1 <= len(title) <= 200 or re.search(r"[\x00-\x1f<>|]", title):
+            return False
+        if not isinstance(url, str) or not 1 <= len(url) <= 300 or re.search(r"[\s<>|]", url):
+            return False
+        try:
+            p = urlsplit(url)
+            hosts = ("bbc.com", "www.bbc.com", "bbc.co.uk", "www.bbc.co.uk") if provider == "bbc_news" else _SM_CATALOG_NEWS.get(provider, ("", "", ()))[2]
+            if p.scheme != "https" or p.hostname not in hosts or p.username or p.password or p.port not in (None, 443) or not p.path.startswith("/") or (provider == "bbc_news" and not p.path.startswith("/news/")):
+                return False
+            if not isinstance(published, str) or len(published) > 40:
+                return False
+            dt = datetime.fromisoformat(published.replace("Z", "+00:00"))
+            if dt.tzinfo is None or not -60 <= (now - dt.astimezone(timezone.utc)).total_seconds() <= 86400:
+                return False
+        except (ValueError, TypeError, OverflowError):
+            return False
+        key = (title.casefold(), url.split("?")[0])
+        if any(key[0] == x[0] or key[1] == x[1] for x in seen):
+            return False
+        seen.add(key)
+    return True
+
+
+def sml_render_live_news_rows(scope: str, rows: List[Dict[str, Any]], *, provider: str = "bbc_news") -> str:
+    spec = next((v for v in sml_catalog_news_specs(scope) if v[0] == provider), None)
+    if not spec:
+        return ""
+    _, label, feed, _ = spec
+    display_scope = "publisher" if scope.startswith("source:") else scope
+    return (f"{label} — {display_scope} headlines (publisher-reported; publication time, not event time; not independently fact-checked):\n" + "\n".join(f"- {r['title']} | Published: {r['published_at']} | {r['url']}" for r in rows) + "\nSource: " + feed)
+
+
+def sml_fx_request(text: str) -> Optional[Tuple[str, str, float]]:
+    """Bounded two-currency conversion grammar; no provider URLs from input."""
+    import math
+    aliases = {"usd": "USD", "us dollar": "USD", "us dollars": "USD", "dollar": "USD", "dollars": "USD",
+               "jpy": "JPY", "yen": "JPY", "japanese yen": "JPY", "eur": "EUR", "euro": "EUR", "euros": "EUR",
+               "gbp": "GBP", "british pound": "GBP", "british pounds": "GBP", "pound sterling": "GBP",
+               "cad": "CAD", "canadian dollar": "CAD", "canadian dollars": "CAD",
+               "aud": "AUD", "australian dollar": "AUD", "australian dollars": "AUD",
+               "chf": "CHF", "swiss franc": "CHF", "swiss francs": "CHF", "mxn": "MXN", "mexican peso": "MXN", "mexican pesos": "MXN",
+               "cny": "CNY", "chinese yuan": "CNY", "yuan": "CNY", "inr": "INR", "indian rupee": "INR", "indian rupees": "INR"}
+    q = re.sub(r"\s+", " ", str(text or "").casefold()).strip().rstrip("?!.")
+    cc = "(?:" + "|".join(re.escape(x) for x in sorted(aliases, key=len, reverse=True)) + ")"
+    amount = r"(?:one|[0-9]{1,9}(?:\.[0-9]{1,4})?)"
+    m = re.fullmatch(rf"how many ({cc}) (?:do i get|can i get|is it|are there) (?:for|per|in) ({amount}) ({cc})", q)
+    if m:
+        quote, qty, base = m.groups()
+    else:
+        m = re.fullmatch(rf"(?:(?:convert|how much is|what is|what's) )?({amount}) ({cc}) (?:to|in|into) ({cc})", q)
+        if m:
+            qty, base, quote = m.groups()
+        else:
+            m = re.fullmatch(rf"(?:(?:what is |what's )?(?:the )?(?:current |latest )?(?:exchange rate (?:of |for |from )?|rate (?:of |for |from )?))?({cc}) (?:to|in|against|/) ({cc})", q)
+            if not m:
+                return None
+            base, quote = m.groups(); qty = "one"
+    n = 1.0 if qty == "one" else float(qty)
+    if not math.isfinite(n) or not 0 < n <= 100000000 or aliases[base] == aliases[quote]:
+        return None
+    return aliases[base], aliases[quote], n
+
+
+def sml_render_fx_reference(base: str, quote: str, amount: float, rate: float, date: str, url: str) -> str:
+    return (f"{amount:,.4f}".rstrip("0").rstrip(".") + f" {base} = {amount * rate:,.2f} {quote} "
+            f"(1 {base} = {rate:.8g} {quote}). ECB reference rate dated {date}; not a live trading quote. "
+            f"Actual bank/exchange conversion may differ. Source: Frankfurter / ECB ({url})")
+
+
+def sml_fx_reference_valid(meta: Mapping[str, Any], query: str, *, now: datetime) -> bool:
+    import math
+    pair = sml_fx_request(query)
+    if pair is None:
+        return False
+    base, quote, amount = pair
+    url = f"https://api.frankfurter.dev/v2/providers/ecb/rate/{base.lower()}/{quote.lower()}"
+    rate = meta.get("value")
+    if (meta.get("base") != base or meta.get("quote") != quote or meta.get("unit") != quote
+            or type(meta.get("amount")) not in (int, float) or meta.get("amount") != amount
+            or meta.get("source_url") != url or type(rate) not in (int, float)
+            or not math.isfinite(rate) or not 0 < rate <= 10000000
+            or meta.get("observation_type") != "daily_reference_rate"):
+        return False
+    try:
+        day = str(meta.get("reference_date") or "")
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+            return False
+        observed = datetime.strptime(day, "%Y-%m-%d").date()
+        # Date precision only. Do not manufacture an intraday provider timestamp.
+        return (0 <= (now.astimezone(timezone.utc).date() - observed).days <= 4
+                and meta.get("observed_at_utc") == day and meta.get("observed_at") == day
+                and observed.weekday() < 5)
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def sml_us_president_request(text: str) -> Optional[int]:
+    """0 = current US presidency; positive = requested US presidential ordinal.
+
+    Bare ordinal presidency questions follow the existing US English context;
+    an explicitly different country or role is not silently mapped to the US.
+    """
+    low = re.sub(r"\s+", " ", str(text or "").casefold()).strip().rstrip("?.!")
+    ordinal = re.fullmatch(r"who (?:is|was) the (\d{1,3})(?:st|nd|rd|th) president(?: of the (?:united states|u\.?s\.?a?\.?))?", low)
+    if ordinal and 1 <= int(ordinal[1]) <= 999:
+        return int(ordinal[1])
+    if re.fullmatch(r"who(?: is|['’]s) (?:the )?(?:current )?president of (?:the )?(?:united states(?: of america)?|u\.?s\.?a?\.?)(?: (?:right now|now|today|currently))?", low):
+        return 0
+    return None
+
+
+def sml_parse_us_president_statement(text: str) -> Optional[Tuple[int, str]]:
+    """Extract one explicit current-officeholder assertion from official text."""
+    if not isinstance(text, str) or len(text) > 120000:
+        return None
+    match = re.fullmatch(r"The (\d{1,3})(?:st|nd|rd|th) and current president of the United States is ([A-Z][A-Za-z.'’ -]{1,95})\.", text.strip())
+    if match is None:
+        return None
+    n, name = match.groups()
+    name = name.strip()
+    if not 1 <= int(n) <= 999 or len(name.split()) < 2 or not re.fullmatch(r"[A-Z][A-Za-z.'’ -]+", name):
+        return None
+    return int(n), name
+
+
+def sml_render_us_president(ordinal: int, name: str, checked_at: str) -> str:
+    suffix = "th" if 11 <= ordinal % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(ordinal % 10, "th")
+    return f"According to USAGov, {name} is the current U.S. president ({ordinal}{suffix}). Source checked: {checked_at}. Source: https://www.usa.gov/presidents. The check time is not the page publication date."
+
+
+def sml_congress_bill_request(text: str, *, now: Optional[datetime] = None) -> Optional[Tuple[int, str, int]]:
+    """Resolve a numbered US federal measure; no inferred bill title or supplied URL."""
+    q = re.sub(r"\s+", " ", str(text or "").casefold()).strip()
+    if len(q) > 600 or not re.match(r"^(?:please )?(?:what (?:is|does|did|happened to)|tell me about|summari[sz]e|explain|describe|show me|give me (?:the )?(?:status|summary) of|status of|(?:h\s*\.?\s*r|s)\.?\s*\d)", q):
+        return None
+    hits = list(re.finditer(r"(?<![a-z0-9])(?:h\.?\s*r\.?|s\.?\s*j\.?\s*res\.?|h\.?\s*j\.?\s*res\.?|s\.?\s*con\.?\s*res\.?|h\.?\s*con\.?\s*res\.?|s\.?\s*res\.?|h\.?\s*res\.?|s\.?)\s*(\d{1,6})(?![a-z0-9])", q))
+    if len(hits) != 1:
+        return None
+    hit = hits[0]
+    kind = re.sub(r"[.\s\d]", "", hit.group())
+    number = int(hit[1])
+    congresses = re.findall(r"\b(\d{1,3})(?:st|nd|rd|th)?\s+congress\b", q)
+    if len(congresses) > 1 or re.search(r"\b(?:state legislature|state senate|state house|last congress|previous congress)\b", q):
+        return None
+    current = now or datetime.now(timezone.utc)
+    # On the congressional transition date, an unspecified session is ambiguous.
+    if not congresses and current.year % 2 and current.month == 1 and current.day <= 3:
+        return None
+    year = current.year - (1 if current.year % 2 == 0 else 0)
+    if current.year % 2 and current.month == 1 and current.day <= 3:
+        year -= 2
+    latest = (year - 1789) // 2 + 1
+    congress = int(congresses[0]) if congresses else latest
+    if not 113 <= congress <= latest or not 1 <= number <= 999999:
+        return None
+    return congress, kind, number
+
+
+def sml_congress_bill_url(key: Tuple[int, str, int]) -> str:
+    congress, kind, number = key
+    return f"https://www.govinfo.gov/bulkdata/BILLSTATUS/{congress}/{kind}/BILLSTATUS-{congress}{kind}{number}.xml"
+
+
+def sml_congress_bill_record(xml: str, key: Tuple[int, str, int], *, now: datetime) -> Optional[Dict[str, Any]]:
+    """Parse bounded official bill status; latest action and summary version stay separate."""
+    import xml.etree.ElementTree as ET
+    from html import unescape
+    if not isinstance(xml, str) or not xml or len(xml) > 1048576 or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml, re.I):
+        return None
+    try:
+        root = ET.fromstring(xml)
+        bills = root.findall("bill") if root.tag == "billStatus" else []
+        if len(bills) != 1:
+            return None
+        bill = bills[0]
+        def clean(value: str) -> str:
+            return " ".join(unescape(re.sub(r"<[^>]{1,500}>", " ", value or "")).split())
+        def date_value(value: str) -> str:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value or ""):
+                raise ValueError("invalid date")
+            parsed = datetime.strptime(value, "%Y-%m-%d").date()
+            if parsed > now.date():
+                raise ValueError("future date")
+            return value
+        # GPO's older and newer Bill Status schemas use different element names.
+        types = {re.sub(r"[.\s]", "", value.lower()) for value in
+                 (bill.findtext("type", ""), bill.findtext("billType", "")) if value}
+        types = {"hr" if value == "h" else value for value in types}
+        numbers = {int(value) for value in (bill.findtext("number", ""), bill.findtext("billNumber", "")) if value}
+        if int(bill.findtext("congress", "")) != key[0] or types != {key[1]} or numbers != {key[2]}:
+            return None
+        title = clean(bill.findtext("title", ""))
+        actions = {(date_value(node.findtext("actionDate", "")), clean(node.findtext("text", "")))
+                   for node in (bill.find("latestAction"), bill.find("lastAction")) if node is not None}
+        if len(actions) != 1:
+            return None
+        action_date, action = next(iter(actions))
+        if not title or not action or len(title) > 800 or len(action) > 800:
+            return None
+        candidates = []
+        for node in (bill.findall("summaries/summary") + bill.findall("summaries/billSummaries/item"))[:64]:
+            try:
+                summary = clean(node.findtext("text", ""))
+                version_date = date_value(node.findtext("actionDate", ""))
+                version = clean(node.findtext("actionDesc", "") or node.findtext("name", ""))
+                if summary and version and len(version) <= 180 and version_date <= action_date:
+                    candidates.append((version_date, version, summary))
+            except (ValueError, TypeError):
+                continue
+        # Same-date differing versions cannot be ordered safely without a version contract.
+        newest = max((x[0] for x in candidates), default="")
+        latest = set(x for x in candidates if x[0] == newest)
+        summary_date, summary_version, summary = next(iter(latest)) if len(latest) == 1 else ("", "", "")
+        return {"congress": key[0], "bill_type": key[1], "number": key[2], "title": title,
+                "action": action, "action_date": action_date, "summary_date": summary_date,
+                "summary_version": summary_version, "summary": summary[:1400], "summary_truncated": len(summary) > 1400}
+    except (ET.ParseError, ValueError, TypeError, OverflowError):
+        return None
+
+
+def sml_render_congress_bill(row: Mapping[str, Any], url: str, checked: str) -> str:
+    summary = (f"CRS summary ({row['summary_version']}, {row['summary_date']}): {row['summary']}" +
+               (" [Excerpt truncated; see source for full summary.]" if row['summary_truncated'] else "")) if row['summary'] else "No unambiguous dated CRS summary was available in the retrieved record."
+    return (f"{row['bill_type'].upper()} {row['number']} — U.S. Congress {row['congress']}: {row['title']}\n"
+            f"Latest recorded action ({row['action_date']}): {row['action']}\n{summary}\n"
+            f"Source: {url}\nRetrieved: {checked}. Bill status and summary version may differ; a bill is not necessarily enacted law.")
+
+
+def sml_congress_bill_metadata_valid(meta: Mapping[str, Any], query: str, *, now: datetime) -> bool:
+    key = sml_congress_bill_request(query, now=now)
+    row = meta.get("bill_record")
+    if key is None or not isinstance(row, Mapping) or meta.get("source_url") != sml_congress_bill_url(key):
+        return False
+    if (row.get("congress"), row.get("bill_type"), row.get("number")) != key:
+        return False
+    for field, limit in (("title",800),("action",800),("summary",1400),("summary_version",180)):
+        value = row.get(field)
+        if not isinstance(value,str) or len(value)>limit or (field in {"title","action"} and not value) or re.search(r"[\x00-\x1f]", value):
+            return False
+    try:
+        checked = datetime.fromisoformat(meta["retrieved_at"])
+        action = datetime.strptime(row["action_date"], "%Y-%m-%d").date()
+        if checked.tzinfo is None or not -60 <= (now-checked).total_seconds() <= 300 or action > now.date():
+            return False
+        if row["summary"]:
+            if not row["summary_version"] or datetime.strptime(row["summary_date"], "%Y-%m-%d").date() > action:
+                return False
+        elif row["summary_date"] or row["summary_version"] or row["summary_truncated"]:
+            return False
+        return isinstance(row["summary_truncated"], bool) and (not row["summary_truncated"] or len(row["summary"]) == 1400)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+# S03. Only fixed public terms cross the WEB boundary. Retrieval is never
+# authorization to perform an experiment or to learn a claim as fact.
+_FIELD_QUERIES = {
+    "focus": 'TITLE:"point focusing" AND TITLE:loudspeaker',
+    "display": 'TITLE:"acoustic trapping" AND TITLE:display',
+    "optics": 'TITLE:"sound field" AND (TITLE:optical OR TITLE:interferometry OR TITLE:interferometer)',
+}
+_FIELD_PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search"
+_FIELD_CROSSREF = "https://api.crossref.org/works"
+_FIELD_DOI = re.compile(r"10\.[0-9]{4,9}/[a-z0-9][a-z0-9._-]{1,94}\Z")
+_FIELD_TERMS = ("loudspeaker", "beamforming", "particle", "levitat", "laser", "interferom",
+                "optical", "projection", "hydrophone", "water", "ultrasound", "white light")
+
+
+def sml_field_paper_request(text):
+    cmd = re.fullmatch(r"field\s+papers\s+(focus|display|optics)", str(text or "").strip(), re.I)
+    return _FIELD_QUERIES.get(cmd[1].lower()) if cmd else None
+
+
+def _field_title(text):
+    if not isinstance(text, str) or not 12 <= len(text) <= 240:
+        return ""
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def _field_relevant_title(text, topic):
+    title = _field_title(text)
+    if not title or re.search(r"\b(?:retracted|retraction|correction|erratum|withdrawn)\b", title):
+        return False
+    required = {"display": ("display", "acoustic trapping"), "focus": ("point focusing", "loudspeaker"),
+                "optics": ("sound field",)}[topic]
+    if topic == "optics" and not ("interferom" in title or "optical" in title):
+        return False
+    return all(term in title for term in required)
+
+
+def sml_field_index_rows(text, raw):
+    """Reduce untrusted index records to bounded fields. No instructions, links or abstracts."""
+    if not sml_field_paper_request(text) or not isinstance(raw, dict):
+        return []
+    topic = text.split()[-1].lower()
+    result = raw.get("resultList")
+    entries = result.get("result") if isinstance(result, dict) else None
+    if not isinstance(entries, list) or len(entries) > 6:
+        return []
+    rows = []
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        doi = str(item.get("doi") or "").lower()
+        title, year = item.get("title"), str(item.get("pubYear") or "")
+        abstract = item.get("abstractText")
+        if (not _FIELD_DOI.fullmatch(doi) or not re.fullmatch(r"(?:19|20)\d{2}", year)
+                or not _field_relevant_title(title, topic) or not isinstance(abstract, str)
+                or not 40 <= len(abstract) <= 16000 or str(item.get("isRetracted", "N")).lower() not in ("n", "false")
+                or re.search(r"retract|withdrawn|erratum", str(item.get("pubTypeList", "")), re.I)):
+            continue
+        terms = [term for term in _FIELD_TERMS if term in abstract.lower()]
+        if not terms:
+            continue
+        rows.append({"doi": doi, "year": int(year), "title": _field_title(title), "terms": terms})
+    return rows[:3]
+
+
+def sml_field_register_rows(raw):
+    if not isinstance(raw, dict) or raw.get("status") != "ok" or raw.get("message-type") != "work-list":
+        return []
+    block = raw.get("message")
+    items = block.get("items") if isinstance(block, dict) else None
+    if not isinstance(items, list) or len(items) > 3:
+        return []
+    rows = []
+    for item in items:
+        try:
+            doi = item["DOI"].lower()
+            title = item["title"][0]
+            year = item["issued"]["date-parts"][0][0]
+            if (item.get("type") == "journal-article" and _FIELD_DOI.fullmatch(doi)
+                    and _field_title(title) and type(year) is int):
+                rows.append({"doi": doi, "year": year, "title": _field_title(title)})
+        except (KeyError, TypeError, AttributeError, IndexError):
+            continue
+    return rows
+
+
+def sml_field_index_report(query, meta, now):
+    """Replay metadata agreement and render from closed vocabulary plus DOI only."""
+    if not sml_field_paper_request(query) or not isinstance(meta, Mapping):
+        return ""
+    topic = query.split()[-1].lower()
+    try:
+        checked = meta["retrieved_at"]
+        age = (now - datetime.fromisoformat(checked)).total_seconds()
+        if (not 0 <= age <= 300 or meta["topic"] != topic or meta["source_url"] != _FIELD_PMC
+                or meta["registry_url"] != _FIELD_CROSSREF or meta["provider"] != "europepmc_crossref"):
+            return ""
+        a, b = meta["index_rows"], meta["registry_rows"]
+        for records in (a, b):
+            if not isinstance(records, list) or not 1 <= len(records) <= 3:
+                return ""
+            if len({r["doi"] for r in records}) != len(records):
+                return ""
+            for r in records:
+                if (not _FIELD_DOI.fullmatch(r["doi"]) or not _field_relevant_title(r["title"], topic)
+                        or type(r["year"]) is not int or not 1900 <= r["year"] <= now.year):
+                    return ""
+        if {r["doi"] for r in b} != {r["doi"] for r in a}:
+            return ""
+        items, clues = [], set()
+        for r in a:
+            if {key: r[key] for key in ("doi", "year", "title")} not in b:
+                return ""
+            terms = r["terms"]
+            if not isinstance(terms, list) or not terms or terms != [t for t in _FIELD_TERMS if t in terms]:
+                return ""
+            labels = {"interferom": "interferometry", "levitat": "levitation"}
+            clues.update(terms)
+            items.append(f'{r["year"]} https://doi.org/{r["doi"]} | abstract keywords include '
+                         + ", ".join(labels.get(t, t) for t in terms))
+        if clues & {"particle", "levitat"}:
+            caution = "Check whether the visible point requires a particle."
+        elif clues & {"interferom", "laser", "projection"}:
+            caution = "Check whether instruments or a directed beam are required to see the effect."
+        else:
+            caution = "Check for light measurements separate from acoustic focusing."
+        return (f"Field papers | {topic} | checked {checked}\nEurope PMC and Crossref agree on DOI, title and year.\n"
+                + "\n".join(items) + "\n" + caution + " Index agreement does not verify a visible point in ambient light.")
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError):
+        return ""
+
+
+
+def sml_live_data_kind(text: str) -> str:
+    """Bounded public-data intent, not a permission or an execution grant."""
+    low = re.sub(r"\s+", " ", str(text or "").lower()).strip()
+    if re.search(r"\b(?:define|definition of|what is a|what are|how does|how do)\b", low) and not re.search(r"\b(?:current|today|now|latest)\b", low):
+        return ""
+    if re.match(r"^field papers\b", low):
+        return "field_papers"
+    if sml_us_president_request(low) is not None:
+        return "us_president"
+    if sml_congress_bill_request(low) is not None:
+        return "congress_bill"
+    if re.search(r"\b(?:stock|shares?|ticker)\b", low) and re.search(r"\b(?:close|closed|closing|closing price)\b", low):
+        return "stock_close"  # requires a dated exchange-session observation, not a current quote
+    if re.search(r"\b(?:yesterday|historical|last year|last week|in 20\d{2})\b", low):
+        return ""
+    if sml_fx_request(low):
+        return "fx_reference"
+    if re.search(r"\b(?:exchange rate|currency conversion)\b", low) or (re.search(r"\b(?:usd|jpy|yen|eur|gbp|cad|aud|chf|mxn|cny|inr)\b", low) and re.search(r"\b(?:convert|how many|how much|per|exchange rate)\b", low) and not re.search(r"\b(?:bitcoin|btc|crypto|stock|shares)\b", low)):
+        return "fx_reference"  # unsupported pair/grammar is held, never guessed
+    if not re.search(r"\b(?:cpu|gpu|processor|motherboard|drive|disk|device|server|oven|engine)\b", low) and re.search(r"\b(?:weather|forecast|temperature|humidity|precipitation)\b", low) and (re.search(r"\b(?:in|at|for|outside|today|now|current|forecast|tomorrow|tonight)\b", low) or low in {"weather", "forecast"}):
+        if re.search(r"\b(?:forecast|tomorrow|tonight|next|weekend|will|later)\b", low):
+            return "weather_forecast"
+        return "weather_current"
+    if re.search(r"\b(?:bitcoin|btc)\b", low) and re.search(r"\b(?:price|prices|worth|trading at|quote|how much)\b", low):
+        return "crypto_quote"
+    if sml_live_news_scope(low):
+        return "news_headlines"
+    if re.search(r"\b(?:news|headlines)\b", low) and re.search(r"\b(?:current|latest|today|breaking|right now)\b", low):
+        return "news_headlines"  # unsupported topic fails closed, no generic substitution
+    if re.search(r"\b(?:stock|shares?|ticker)\b", low) and re.search(r"\b(?:current|latest|today|now|what is|how much|price|quote|trading at|worth)\b", low) and not re.search(r"\b(?:how much (?:stock|shares?)|what is stock|stock market|stock options)\b", low):
+        return "stock_quote"  # no authorized consolidated stock feed installed
+    return ""
+
+
+def _sml_live_data_evidence_valid(artifact: Mapping[str, Any], vector: Mapping[str, Any]) -> bool:
+    """Require provider observation time and matching typed source, never retrieval time."""
+    import math
+    kind = str(vector.get("live_data_kind") or "")
+    if not kind:
+        return True
+    envelope = artifact.get("metadata")
+    meta = envelope.get("source_metadata") if isinstance(envelope, Mapping) else None
+    if not isinstance(meta, Mapping) or meta.get("live_data_kind") != kind:
+        return False
+    if artifact.get("query") != vector.get("raw_text"):
+        return False
+    if kind == "field_papers":
+        if (artifact.get("source") != "web_scholarly" or artifact.get("provider") != "europepmc_crossref"
+                or artifact.get("source_family") != "web_research"):
+            return False
+        report = sml_field_index_report(vector.get("raw_text", ""), meta, datetime.now(timezone.utc))
+        return bool(report and artifact.get("content") == report)
+    if kind == "congress_bill":
+        if (artifact.get("source") != "web_government" or artifact.get("source_family") != "web_research"
+                or artifact.get("provider") != "govinfo" or not sml_congress_bill_metadata_valid(meta, vector.get("raw_text", ""), now=datetime.now(timezone.utc))):
+            return False
+        return artifact.get("content") == sml_render_congress_bill(meta["bill_record"], meta["source_url"], meta["retrieved_at"])
+    if kind == "us_president":
+        requested = sml_us_president_request(vector.get("raw_text", ""))
+        claim = sml_parse_us_president_statement(meta.get("official_statement"))
+        if (requested is None or claim is None or requested not in (0, claim[0])
+                or artifact.get("source") != "web_government" or artifact.get("source_family") != "web_research"
+                or artifact.get("provider") != "usagov" or meta.get("source_url") != "https://www.usa.gov/presidents"
+                or meta.get("ordinal") != claim[0] or meta.get("officeholder") != claim[1]):
+            return False
+        try:
+            checked = meta.get("retrieved_at")
+            at = datetime.fromisoformat(checked)
+            if at.tzinfo is None or not -60 <= (datetime.now(timezone.utc) - at).total_seconds() <= 300:
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return artifact.get("content") == sml_render_us_president(claim[0], claim[1], checked)
+    if kind == "news_headlines":
+        scope = sml_live_news_scope(vector.get("raw_text", ""))
+        rows = meta.get("headlines")
+        provider = artifact.get("provider")
+        spec = next((v for v in sml_catalog_news_specs(scope) if v[0] == provider), None)
+        if (not scope or not spec or artifact.get("source") != "web_rss" or artifact.get("source_family") != "rss_feed"
+                or meta.get("source_url") != spec[2] or meta.get("scope") != scope
+                or not sml_live_news_rows_valid(rows, now=datetime.now(timezone.utc), provider=provider)):
+            return False
+        if meta.get("observed_at_utc") != max(r["published_at"] for r in rows):
+            return False
+        return artifact.get("content") == sml_render_live_news_rows(scope, rows, provider=provider)
+    if kind == "fx_reference":
+        if (artifact.get("source") != "web_market" or artifact.get("source_family") != "market_data_api"
+                or artifact.get("provider") != "frankfurter_ecb" or not sml_fx_reference_valid(meta, vector.get("raw_text", ""), now=datetime.now(timezone.utc))):
+            return False
+        return artifact.get("content") == sml_render_fx_reference(meta["base"], meta["quote"], meta["amount"], meta["value"], meta["reference_date"], meta["source_url"])
+    contracts = {"weather_current": ("web_weather", "weather_api", "open_meteo", "https://api.open-meteo.com/v1/forecast", "degF", 7200),
+                 "crypto_quote": ("web_market", "market_data_api", "coinbase_exchange", "https://api.exchange.coinbase.com/products/BTC-USD/ticker", "USD", 120)}
+    contract = contracts.get(kind)
+    if contract is None:
+        return False
+    source, family, provider, url, unit, max_age = contract
+    if (artifact.get("source") != source or artifact.get("source_family") != family
+            or artifact.get("provider") != provider or meta.get("source_url") != url
+            or meta.get("unit") != unit):
+        return False
+    value = meta.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return False
+    if kind == "crypto_quote" and (value <= 0 or meta.get("instrument") != "BTC-USD"):
+        return False
+    if kind == "weather_current" and (not isinstance(meta.get("location"), str) or not meta.get("location") or not -150 <= value <= 150):
+        return False
+    content = str(artifact.get("content") or "")
+    if kind == "weather_current" and not content.startswith(f"{meta['location']}: {value}°F,"):
+        return False
+    if kind == "crypto_quote" and not content.startswith(f"Bitcoin (BTC-USD): ${value:,.2f} USD,"):
+        return False
+    try:
+        observed = datetime.fromisoformat(str(meta.get("observed_at_utc") or "").replace("Z", "+00:00"))
+        if observed.tzinfo is None:
+            return False
+        age = (datetime.now(timezone.utc) - observed.astimezone(timezone.utc)).total_seconds()
+        return -60 <= age <= max_age
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
 def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Build a dynamic claim vector for Court routing.
 
@@ -5214,7 +5793,7 @@ def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, 
     if any(x in low for x in historical_terms) and not _has_bounded_term(explicit_current_terms):
         temporal_scope = "HISTORICAL"
 
-    is_software_creation = any(x in low for x in creation_terms) and any(x in low for x in software_build_terms)
+    is_software_creation = bool(re.match(r"^(?:please |(?:can|could|would) you )*(?:make|create|build|generate|code|write)\b", low)) and _has_bounded_term(software_build_terms)
 
     domain = "general"
     if any(x in low for x in self_terms):
@@ -5235,6 +5814,27 @@ def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, 
         domain = "active_role_holder"
     elif _has_bounded_term(("capslock", "caps lock", "num lock", "keyboard", "rgb")) or (_has_bounded_term(("light", "lights")) and _has_bounded_term(execution_terms + ("my", "your", "device", "hardware"))):
         domain = "local_device_control"
+
+    live_data_kind = sml_live_data_kind(raw)
+    if live_data_kind.startswith("weather_"):
+        domain = "weather"
+    elif live_data_kind in {"crypto_quote", "stock_quote", "stock_close", "fx_reference"}:
+        domain = "finance_market"
+    elif live_data_kind == "news_headlines":
+        domain = "public_events"
+    elif live_data_kind == "field_papers":
+        domain = "general"
+        temporal_scope = "CURRENT_IMPLICIT"
+    elif live_data_kind == "congress_bill":
+        domain = "public_events"
+        temporal_scope = "CURRENT_IMPLICIT"
+    elif live_data_kind == "us_president":
+        domain = "active_role_holder"
+        temporal_scope = "CURRENT_IMPLICIT"
+    if live_data_kind == "stock_close" and not _has_bounded_term(explicit_current_terms) and re.search(r"\b(?:did|yesterday|last|20\d{2})\b", low):
+        temporal_scope = "HISTORICAL"
+    if live_data_kind and temporal_scope == "TIMELESS_OR_UNKNOWN":
+        temporal_scope = "CURRENT_IMPLICIT"
 
     claim_type = "GENERAL_CLAIM"
     if domain == "temporal_locality":
@@ -5291,6 +5891,7 @@ def sml_build_dynamic_claim_vector(text: str, *, context: Optional[Mapping[str, 
         "role_or_target": "dynamic_extracted_from_text",
         "temporal_scope": temporal_scope,
         "claim_type": claim_type,
+        "live_data_kind": live_data_kind,
         "freshness_required": bool(freshness_required),
         "execution_required": bool(execution_required),
         "requires_user_confirmation": bool(requires_user_confirmation),
@@ -5566,6 +6167,8 @@ def _sml_score_evidence_for_claim(artifact: Mapping[str, Any], vector: Mapping[s
     content = str(artifact.get("content") or "").strip()
     if not content:
         return 0.0, ["empty_content"], True
+    if vector.get("live_data_kind") and not _sml_live_data_evidence_valid(artifact, vector):
+        return 0.0, ["live_data_kind_source_or_observation_not_verified"], True
     family = str(artifact.get("source_family") or "unknown")
     authority = _sml_float01(artifact.get("authority_score", 0.0), 0.0)
     confidence = _sml_float01(artifact.get("confidence", 0.0), 0.0)

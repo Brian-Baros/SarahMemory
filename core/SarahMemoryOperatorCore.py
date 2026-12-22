@@ -986,9 +986,139 @@ class SimulationLearningExecutor(BaseExecutor):
         return _rollback_simulation_ttt_evidence(execution_result.get('inserted',[]))
 
 
+# C05H-Y: the evidence archive has a dedicated, non-generic executor. No
+# external-domain success claim, unrestricted SQL, model or World mutation.
+class MediaStudyEvidenceExecutor(BaseExecutor):
+    name = "media_study_evidence_executor"
+    capability = "media_study_evidence_retention"
+
+    def preflight_check(self, contract):
+        try:
+            from SarahMemorySynapes import evaluate_media_study_evidence
+            packet = contract.metadata.get("media_evidence_candidate", {})
+            if (contract.execution_mode != MODE_APPLY or contract.action_type != "retain_media_study_evidence"
+                    or contract.origin != "api.server.appmedia.study" or contract.target_ref != "sm_media_study_evidence_v1"
+                    or contract.requires_confirmation or _flag("SAFE_MODE", True) or packet.get("consent") is not True):
+                return False, {"ok": False, "reason": "scope_or_consent_denied"}
+            checked = evaluate_media_study_evidence(packet.get("candidate"), user_consented=True)
+            return checked.get("ok") is True, {"ok": checked.get("ok") is True, "reason": "compare_and_compass_scope"}
+        except Exception:
+            return False, {"ok": False, "reason": "verification_unavailable"}
+
+    def execute(self, contract):
+        from SarahMemorySynapes import _commit_media_study_evidence
+        ok, _ = self.preflight_check(contract)
+        if not ok or contract.deadline_status().get("expired"):
+            return {"ok": False, "executed": False, "reason": "candidate_denied"}
+        return _commit_media_study_evidence(contract.metadata["media_evidence_candidate"]["candidate"], contract.contract_id)
+
+    def verify(self, contract, execution_result):
+        try:
+            from SarahMemorySynapes import evaluate_media_study_evidence, read_media_study_evidence
+            from SarahMemoryLedger import record_governance_receipt
+            packet = contract.metadata["media_evidence_candidate"]
+            checked = evaluate_media_study_evidence(packet["candidate"], user_consented=packet["consent"])
+            if checked.get("ok") is not True or execution_result.get("ok") is not True or execution_result.get("sha256") != checked.get("sha256"):
+                return False, {"reason": "retention_failed"}
+            read = read_media_study_evidence(digest=checked["sha256"])
+            if read.get("ok") is not True or len(read.get("records", [])) != 1:
+                return False, {"reason": "readback_failed"}
+            row = read["records"][0]
+            if row.get("sha256") != checked["sha256"] or any(row.get(key) != value for key, value in checked["record"].items()):
+                return False, {"reason": "readback_mismatch"}
+            if execution_result.get("inserted"):
+                receipt = record_governance_receipt("media_learning", "MEDIA_EVIDENCE_READBACK_VERIFIED", subject_id=contract.contract_id,
+                    verdict="VERIFIED", payload={"sha256": checked["sha256"], "precommit_receipt": execution_result.get("receipt_id"), "claim_verified": row["verified"]},
+                    summary="Verified archive integrity, not source authenticity or general factual truth.")
+                if receipt.get("ok") is not True or not receipt.get("receipt_id"):
+                    return False, {"reason": "audit_failed"}
+            return True, {"ok": True, "verified": True, "sha256": checked["sha256"], "claim_verified": row["verified"], "execution_authority": False}
+        except Exception:
+            return False, {"reason": "verification_unavailable"}
+
+    def rollback(self, contract, execution_result):
+        from SarahMemorySynapes import _rollback_media_study_evidence
+        return _rollback_media_study_evidence(execution_result.get("inserted"), contract.contract_id)
+
+
+class MediaKnowledgeLifecycleExecutor(BaseExecutor):
+    name = "media_knowledge_lifecycle_executor"
+    capability = "media_knowledge_lifecycle"
+
+    def __init__(self):
+        self._undo = {}
+        self._lock = threading.Lock()
+
+    def preflight_check(self, contract):
+        try:
+            import re
+            from SarahMemorySynapes import read_media_knowledge_state
+            from SarahMemoryAgentFirewall import inspect_payload
+            packet = contract.metadata.get("media_knowledge", {})
+            action, digest = packet.get("action"), packet.get("digest")
+            if (set(packet) != {"action","digest","consent"} or packet["consent"] is not True
+                    or action not in ("promote","delete","revoke") or not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest)
+                    or contract.execution_mode != MODE_APPLY or contract.action_type != action+"_media_knowledge"
+                    or contract.origin != "api.server.appmedia.study" or contract.target_ref != "sm_media_application_knowledge_v1"
+                    or contract.target != "synapses.db" or contract.capability_name != self.capability or contract.executor_name != self.name
+                    or contract.required_permissions != ["FilesystemWrite"] or contract.risk_level != RISK_TIER_2
+                    or contract.requires_confirmation or _flag("SAFE_MODE",True)):
+                return False,{"reason":"scope_or_consent_denied"}
+            firewall = inspect_payload({"media_knowledge":packet},source="operator.media_knowledge",remote_addr="127.0.0.1")
+            if firewall.get("verdict") != "ALLOW":
+                return False,{"reason":"firewall_denied"}
+            state = read_media_knowledge_state(digest)
+            ok = state.get("ok") is True and not state.get("missing") and (action == "delete" or (action == "revoke" and state.get("promoted") is True) or (action == "promote" and state.get("eligible") is True))
+            return ok,{"ok":ok,"reason":"revalidated_knowledge_scope"}
+        except Exception:
+            return False,{"reason":"knowledge_preflight_unavailable"}
+
+    def execute(self, contract):
+        from SarahMemorySynapes import _commit_media_knowledge_action
+        ok,_ = self.preflight_check(contract)
+        if not ok or contract.deadline_status().get("expired"):
+            return {"ok":False,"executed":False,"reason":"knowledge_denied"}
+        packet = contract.metadata["media_knowledge"]
+        if packet["action"] in ("delete","revoke"):
+            from SarahMemorySecurityGovernor import _consume_local_media_delete_confirmation
+            if not _consume_local_media_delete_confirmation(contract.to_dict()):
+                return {"ok":False,"executed":False,"reason":"independent_confirmation_required"}
+        result,undo = _commit_media_knowledge_action(packet["action"],packet["digest"],contract.contract_id)
+        if undo is not None:
+            self._undo[contract.contract_id] = undo
+        return result
+
+    def verify(self, contract, execution_result):
+        try:
+            from SarahMemorySynapes import read_media_knowledge_state
+            from SarahMemoryLedger import record_governance_receipt
+            packet = contract.metadata["media_knowledge"]
+            action,digest = packet["action"],packet["digest"]
+            if execution_result.get("ok") is not True or execution_result.get("digest") != digest or execution_result.get("action") != action:
+                return False,{"reason":"knowledge_execution_failed"}
+            state = read_media_knowledge_state(digest)
+            if state.get("ok") is not True or (action == "delete" and state.get("missing") is not True) or (action == "promote" and state.get("promoted") is not True) or (action == "revoke" and (state.get("missing") is True or state.get("promoted") is not False)):
+                return False,{"reason":"knowledge_readback_failed"}
+            receipt = record_governance_receipt("media_learning","MEDIA_KNOWLEDGE_READBACK_VERIFIED",subject_id=contract.contract_id,
+                verdict="VERIFIED",payload={"action":action,"evidence_sha256":digest},
+                metadata={"action":action,"evidence_sha256":digest,"scope":"archive_lifecycle_only"},
+                summary="Archive lifecycle readback; not source identity verification.")
+            if receipt.get("ok") is not True or not receipt.get("receipt_id"):
+                return False,{"reason":"knowledge_audit_failed"}
+            return True,{"ok":True,"verified":True,"action":action,"digest":digest,"execution_authority":False}
+        except Exception:
+            return False,{"reason":"knowledge_verification_unavailable"}
+
+    def rollback(self, contract, execution_result):
+        from SarahMemorySynapes import _rollback_media_knowledge_action
+        return _rollback_media_knowledge_action(contract.metadata["media_knowledge"]["digest"],self._undo.get(contract.contract_id),contract.contract_id)
+
+
 _EXECUTORS: Dict[str, BaseExecutor] = {
     NoOpExecutor.name: NoOpExecutor(),
     SimulationLearningExecutor.name: SimulationLearningExecutor(),
+    MediaStudyEvidenceExecutor.name: MediaStudyEvidenceExecutor(),
+    MediaKnowledgeLifecycleExecutor.name: MediaKnowledgeLifecycleExecutor(),
     SoftwareControlExecutor.name: SoftwareControlExecutor(),
     EmergencyInstinctExecutor.name: EmergencyInstinctExecutor(),
     RoboticBodyStagingExecutor.name: RoboticBodyStagingExecutor(),
@@ -1454,10 +1584,14 @@ class SarahMemoryOperatorCore:
                         "target": contract.target,
                         "execution_mode": contract.execution_mode,
                         **({"paths": [os.path.join(str(config.DATASETS_DIR), "synapses.db")],
-                            "mode": "ingest_learning", "touches_filesystem": True,
+                            "mode": "delete" if contract.action_type in ("delete_media_knowledge","revoke_media_knowledge") else "ingest_learning", "touches_filesystem": True,
                             "touches_network": False}
-                           if contract.action_type == "retain_simulation_evidence" and
-                           contract.executor_name == "simulation_learning_executor" else {}),
+                           if (contract.action_type, contract.executor_name) in {
+                               ("retain_simulation_evidence", "simulation_learning_executor"),
+                               ("retain_media_study_evidence", "media_study_evidence_executor"),
+                               ("promote_media_knowledge", "media_knowledge_lifecycle_executor"),
+                               ("delete_media_knowledge", "media_knowledge_lifecycle_executor"),
+                               ("revoke_media_knowledge", "media_knowledge_lifecycle_executor")} else {}),
                     },
                 )
         except Exception as exc:
@@ -2519,6 +2653,85 @@ def sml_execution_gate(packet):
     allowed = decision == GovernanceDecision.APPROVED.value and required.issubset(granted | {Authority.READ.value})
     return {"ok": bool(allowed), "decision": decision, "required": sorted(required), "granted": sorted(granted), "packet_id": pkt.packet_id}
 # --- SML OPERATORCORE SPECIALIZATION END ---
+
+
+def retain_media_study_evidence(candidate, *, user_consented=False):
+    """Explicit operator selection; governance/security/assurance remain owners."""
+    from SarahMemorySynapes import evaluate_media_study_evidence
+    denied = {"ok": False, "execution_authority": False, "training_authority": False, "world_mutation_authority": False}
+    if user_consented is not True or _flag("SAFE_MODE", True):
+        return {**denied, "reason": "consent_or_safe_mode"}
+    checked = evaluate_media_study_evidence(candidate, user_consented=True)
+    if checked.get("ok") is not True:
+        return {**denied, "reason": "compare_or_compass_denied"}
+    core = get_operator_core()
+    contract = core.build_action_contract("Retain selected media study evidence for review", origin="api.server.appmedia.study", execution_mode=MODE_APPLY,
+        proposed_action={"action_type": "retain_media_study_evidence", "target": "synapses.db media evidence archive", "deadline_seconds": 30})
+    contract.action_type = "retain_media_study_evidence"
+    contract.target = "synapses.db"
+    contract.target_ref = "sm_media_study_evidence_v1"
+    contract.capability_name = MediaStudyEvidenceExecutor.capability
+    contract.executor_name = MediaStudyEvidenceExecutor.name
+    contract.risk_level = RISK_TIER_2
+    # Existing Synapes domain-evidence permission, not general memory or model writes.
+    contract.required_permissions = ["FilesystemWrite"]
+    contract.requires_confirmation = False
+    contract.preconditions = ["Explicit local selection", "Compare exact arithmetic or unverified classification", "Compass evidence-only scope", "Existing Synapes database"]
+    contract.expected_result = "Selected evidence row committed and independently read back without model promotion"
+    contract.verification_checks = [VerificationCheck("media_evidence_readback", "Canonical payload, SHA-256 and proof readback")]
+    contract.rollback_plan = [RollbackStep("media_evidence_rollback", "Remove only this operation's newly inserted row", True)]
+    # Candidate is bounded; raw caption transcripts are never part of the contract.
+    contract.metadata["media_evidence_candidate"] = {"candidate": dict(candidate), "consent": True}
+    # Deterministic schema/hash/proof validation of the archive operation only.
+    # This supplemental confidence signal cannot establish factual truth or grant approval.
+    contract.metadata["verification_confidence"] = 1.0
+    result = core.process_contract(contract)
+    return {**denied, "ok": result.success, "reason": result.summary, "decision": result.decision,
+            "audit_id": result.audit_id, "verification": result.verification_result, "rollback": result.rollback_result}
+
+
+def manage_media_knowledge(action, digest, *, user_consented=False):
+    """Explicit local application knowledge promotion, revocation or deletion through every gate."""
+    import re
+    denied = {"ok":False,"execution_authority":False,"training_authority":False,"world_mutation_authority":False}
+    if user_consented is not True or _flag("SAFE_MODE",True) or action not in ("promote","delete","revoke") or not isinstance(digest,str) or not re.fullmatch(r"[0-9a-f]{64}",digest):
+        return {**denied,"reason":"consent_or_scope_denied"}
+    executor = get_executor(MediaKnowledgeLifecycleExecutor.name)
+    if not isinstance(executor,MediaKnowledgeLifecycleExecutor) or not executor._lock.acquire(blocking=False):
+        return {**denied,"reason":"knowledge_executor_busy_or_unavailable"}
+    contract = None
+    try:
+        core = get_operator_core()
+        name = action+"_media_knowledge"
+        contract = core.build_action_contract("Manage selected media application knowledge",origin="api.server.appmedia.study",execution_mode=MODE_APPLY,
+            proposed_action={"action_type":name,"target":"synapses.db media application knowledge","deadline_seconds":30})
+        contract.action_type = name
+        contract.target = "synapses.db"
+        contract.target_ref = "sm_media_application_knowledge_v1"
+        contract.capability_name = executor.capability
+        contract.executor_name = executor.name
+        contract.risk_level = RISK_TIER_2
+        contract.required_permissions = ["FilesystemWrite"]
+        contract.requires_confirmation = False
+        contract.preconditions = ["Explicit local consent", "Revalidated evidence and Compare/Compass scope", "Existing Synapes database"]
+        contract.expected_result = "Exact selected record state independently verified"
+        contract.verification_checks = [VerificationCheck("media_knowledge_readback","Parent and child integrity or confirmed absence")]
+        contract.rollback_plan = [RollbackStep("media_knowledge_rollback","Restore exact preceding selected record state",True)]
+        contract.metadata["media_knowledge"] = {"action":action,"digest":digest,"consent":True}
+        contract.metadata["verification_confidence"] = 1.0  # exact operation scope, not general factual confidence
+        result = core.process_contract(contract)
+        return {**denied,"ok":result.success,"reason":result.summary,"decision":result.decision,"audit_id":result.audit_id,
+                "verification":result.verification_result,"rollback":result.rollback_result}
+    except Exception:
+        # Unexpected failure after dispatch must not strand a private undo record.
+        rollback = None
+        if contract is not None and contract.contract_id in executor._undo:
+            rollback = executor.rollback(contract,{})
+        return {**denied,"reason":"knowledge_lifecycle_failed","rollback":rollback}
+    finally:
+        if contract is not None:
+            executor._undo.pop(contract.contract_id,None)
+        executor._lock.release()
 
 
 def retain_verified_simulation_ttt(summary, actions, *, user_consented=False):

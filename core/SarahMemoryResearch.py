@@ -132,7 +132,6 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 from typing import Dict, List, Optional, Tuple, Any, Union, Set
 from dataclasses import dataclass, field, asdict
 from enum import Enum
@@ -348,6 +347,9 @@ class ResearchSource(Enum):
     WEB_QUORA = "web_quora"
     WEB_ARCHIVE = "web_archive"
     WEB_WEATHER = "web_weather"
+    WEB_MARKET = "web_market"
+    WEB_GOVERNMENT = "web_government"
+    WEB_SCHOLARLY = "web_scholarly"
     API_OPENAI = "api_openai"
     API_META = "api_meta"
     API_CLAUDE = "api_claude"
@@ -1609,7 +1611,7 @@ class LocalResearch:
             logger.info("[Class 1] Attempting WebSYM Fallback")
             synthesized = WebSemanticSynthesizer.synthesize_response("", query)
             
-            if synthesized and "couldn't find reliable information" not in synthesized.lower():
+            if synthesized and "couldn't find reliable information" not in synthesized.lower() and "mathematical computation not established" not in synthesized.lower():
                 research_debug_logger.debug(f"[WEBSYM SUCCESS] Result: {synthesized[:100]}")
                 
                 return ResearchResult(
@@ -1658,6 +1660,50 @@ _sm_web_transport_attempts = ContextVar("sm_web_transport_attempts", default=Non
 # Stable, truthful application identity per Wikimedia API User-Agent policy.
 _SM_WEB_USER_AGENT = "SarahMemory/9.1.0a (https://www.sarahmemory.com)"
 
+# Process-local, bounded provider cooldown. No credentials, queries or response
+# bodies are retained. Cooldowns are availability hints, never authorization.
+_sm_web_health_lock = threading.Lock()
+_sm_web_health = {}
+
+
+def _sm_web_cooldown(url):
+    host = str(urllib.parse.urlsplit(url).hostname or "").lower()
+    with _sm_web_health_lock:
+        until, status = _sm_web_health.get(host, (0.0, None))
+        if until > time.monotonic():
+            return True, status
+        _sm_web_health.pop(host, None)
+    return False, None
+
+
+def _sm_web_record_health(url, outcome, status=None, retry_after=None):
+    host = str(urllib.parse.urlsplit(url).hostname or "").lower()
+    if not host:
+        return
+    delay = 120.0 if status in (401, 403, 451) else 30.0 if outcome == "timeout" or status in (502, 503, 504) else 0.0
+    if status == 429:
+        delay = 300.0
+    if status in (429, 503) and retry_after:
+        try:
+            delay = max(delay, float(int(retry_after)))
+        except (ValueError, TypeError, OverflowError):
+            try:
+                from email.utils import parsedate_to_datetime
+                delay = max(delay, parsedate_to_datetime(retry_after).timestamp() - time.time())
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+    if not delay:
+        return
+    with _sm_web_health_lock:
+        now = time.monotonic()
+        for old in list(_sm_web_health):
+            if _sm_web_health[old][0] <= now:
+                _sm_web_health.pop(old, None)
+        if host in _sm_web_health or len(_sm_web_health) < 64:
+            if now + delay > _sm_web_health.get(host, (0.0, None))[0]:
+                _sm_web_health[host] = (now + delay, status)
+
+
 def _sm_record_web_transport(url, outcome, status=None):
     host = str(urllib.parse.urlsplit(url).hostname or "unknown")[:100]
     if outcome not in {"json_received", "html_received"}:
@@ -1665,6 +1711,485 @@ def _sm_record_web_transport(url, outcome, status=None):
     rows = _sm_web_transport_attempts.get()
     if isinstance(rows, list) and len(rows) < 16:
         rows.append({"host": host, "outcome": outcome, "http_status": status})
+
+def _live_data_kind(query: str) -> str:
+    from SarahMemorySMLProtocol import sml_live_data_kind
+    return sml_live_data_kind(query)
+
+
+# C05H-P: passive publisher media discovery. Never execute page scripts, proxy
+# media bytes, retrieve keys, or infer a private player endpoint.
+def _sm_media_https(raw: str, base: str = "") -> str:
+    import ipaddress
+    if not isinstance(raw, str) or not raw or len(raw) > 2048 or re.search(r"[\x00-\x20\x7f\\]", raw):
+        return ""
+    try:
+        u = urllib.parse.urlsplit(urllib.parse.urljoin(base, raw))
+        host = (u.hostname or "").lower()
+        if u.scheme != "https" or u.username is not None or u.password is not None or u.port not in (None, 443):
+            return ""
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z][a-z0-9-]*", host) or host.endswith((".local", ".localhost", ".internal", ".test", ".invalid", ".onion")):
+            return ""
+        try:
+            ipaddress.ip_address(host)
+            return ""
+        except ValueError:
+            pass
+        if len(u.geturl()) > 2048:
+            return ""
+        return urllib.parse.urlunsplit(("https", host, u.path or "/", u.query, ""))
+    except (ValueError, UnicodeError):
+        return ""
+
+
+def _sm_media_kind(url: str, mime: str = "", tag: str = "") -> str:
+    path = urllib.parse.urlsplit(url).path.lower()
+    mime = str(mime or "").split(";", 1)[0].strip().lower()
+    if mime in {"application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl"} or path.endswith(".m3u8"):
+        return "hls"
+    if mime.startswith("video/") or path.endswith((".mp4", ".webm", ".m4v", ".ogv")):
+        return "video"
+    if mime.startswith("audio/") or path.endswith((".mp3", ".m4a", ".aac", ".wav", ".oga", ".ogg", ".opus", ".flac")):
+        return "audio"
+    if mime in {"image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"} or path.endswith((".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif")):
+        return "image"
+    # A declared HTML media element may use an extensionless URL.
+    return tag if tag in {"video", "audio"} and not mime and not path.endswith((".html", ".htm", ".php", ".aspx")) else ""
+
+
+def _sm_media_embed(url: str) -> str:
+    u = urllib.parse.urlsplit(url)
+    if u.hostname in {"www.youtube.com", "www.youtube-nocookie.com", "youtube.com"} and re.fullmatch(r"/embed/[A-Za-z0-9_-]{11}", u.path):
+        return url
+    if u.hostname == "player.vimeo.com" and re.fullmatch(r"/video/[0-9]{1,20}", u.path):
+        return url
+    return ""
+
+
+def _sm_media_extract(document: str, page_url: str, *, is_feed: bool = False) -> List[Dict[str, str]]:
+    """Only declarative publisher media metadata. Return candidates, not playback proof."""
+    from html.parser import HTMLParser
+    import xml.etree.ElementTree as ET
+    rows = []
+    seen = set()
+
+    def add(raw, mime="", tag="", title=""):
+        if len(rows) >= 12:
+            return
+        url = _sm_media_https(raw, page_url)
+        if not url or url in seen:
+            return
+        kind = "embed" if tag == "embed" and _sm_media_embed(url) else ("" if tag == "embed" else _sm_media_kind(url, mime, tag))
+        if not kind:
+            return
+        seen.add(url)
+        rows.append({"url": url, "kind": kind, "title": str(title or "")[:160], "discovery": "publisher_metadata"})
+
+    if is_feed:
+        if re.search(r"<!\s*(DOCTYPE|ENTITY)", document, re.I):
+            return []
+        try:
+            root = ET.fromstring(document)
+            for item in [e for e in root.iter() if e.tag.rsplit("}", 1)[-1] in {"item", "entry"}][:20]:
+                title = next((e.text or "" for e in item if e.tag.rsplit("}", 1)[-1] == "title"), "")
+                for el in item.iter():
+                    if el.tag.rsplit("}", 1)[-1] == "enclosure":
+                        add(el.get("url", ""), el.get("type", ""), title=title)
+                    elif el.tag.rsplit("}", 1)[-1] == "link" and el.get("rel") == "enclosure":
+                        add(el.get("href", ""), el.get("type", ""), title=title)
+                    elif el.tag == "{http://search.yahoo.com/mrss/}content":
+                        add(el.get("url", ""), el.get("type", ""), title=title)
+        except (ET.ParseError, ValueError):
+            return []
+    else:
+        class Parser(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=True)
+                self.media = ""
+                self.og = []
+                self.og_type = ""
+                self.ld = False
+                self.ld_parts = []
+                self.ld_size = 0
+                self.protected = False
+
+            def handle_starttag(self, tag, attrs):
+                a = dict(attrs)
+                if tag in {"video", "audio"}:
+                    self.media = tag
+                    if a.get("src"):
+                        add(a["src"], a.get("type") or "", tag)
+                elif tag == "source" and self.media and a.get("src"):
+                    add(a["src"], a.get("type") or "", self.media)
+                elif tag == "iframe" and a.get("src"):
+                    add(a["src"], tag="embed")
+                elif tag == "meta":
+                    prop = (a.get("property") or a.get("name") or "").lower()
+                    value = a.get("content") or ""
+                    if prop in {"og:video", "og:video:url", "og:video:secure_url", "og:audio", "og:audio:url", "og:audio:secure_url"}:
+                        if len(self.og) < 12:
+                            self.og.append(value)
+                    elif prop in {"og:video:type", "og:audio:type"}:
+                        self.og_type = value
+                    elif prop == "isaccessibleforfree" and value.lower() == "false":
+                        self.protected = True
+                elif tag == "link" and a.get("rel") == "enclosure":
+                    add(a.get("href") or "", a.get("type") or "")
+                elif tag == "script" and (a.get("type") or "").lower() == "application/ld+json":
+                    self.ld, self.ld_parts, self.ld_size = True, [], 0
+
+            def handle_data(self, data):
+                if self.ld and self.ld_size + len(data) <= 131072:
+                    self.ld_parts.append(data)
+                    self.ld_size += len(data)
+                elif self.ld:
+                    self.ld = False
+                    self.ld_parts = []
+
+            def handle_endtag(self, tag):
+                if tag == self.media:
+                    self.media = ""
+                if tag == "script" and self.ld:
+                    self.ld = False
+                    try:
+                        obj = json.loads("".join(self.ld_parts))
+                        pending = [obj]
+                        count = 0
+                        while pending and count < 128:
+                            item = pending.pop()
+                            count += 1
+                            if isinstance(item, list):
+                                pending.extend(item[:32])
+                            elif isinstance(item, dict):
+                                typ = item.get("@type", "")
+                                kinds = typ if isinstance(typ, list) else [typ]
+                                if item.get("isAccessibleForFree") is False or str(item.get("isAccessibleForFree", "")).lower() == "false":
+                                    self.protected = True
+                                    continue
+                                if any(t in {"VideoObject", "AudioObject"} for t in kinds if isinstance(t, str)):
+                                    name = item.get("name", "")
+                                    add(item.get("contentUrl", ""), item.get("encodingFormat", ""), "video" if "VideoObject" in kinds else "audio", name)
+                                    add(item.get("embedUrl", ""), tag="embed", title=name)
+                                pending.extend(v for v in list(item.values())[:32] if isinstance(v, (dict, list)))
+                    except (ValueError, TypeError, RecursionError):
+                        pass
+        p = Parser()
+        try:
+            p.feed(document)
+            p.close()
+        except (ValueError, TypeError, RecursionError):
+            return []
+        if p.protected:
+            return []
+        for raw in p.og:
+            if p.og_type.lower().startswith("text/html"):
+                add(raw, tag="embed")
+            else:
+                add(raw, p.og_type)
+    # Direct playable media first, then explicit publisher embeds, then images.
+    return sorted(rows, key=lambda row: {"video": 0, "hls": 0, "audio": 0, "embed": 1, "image": 2}[row["kind"]])[:8]
+
+
+# C05H-Q: IPTV-org master directory. This is metadata, not a media proxy.
+_SM_IPTV_MASTER = "https://iptv-org.github.io/iptv/index.m3u"
+_SM_IPTV_MAX_BYTES = 16 * 1024 * 1024
+_SM_IPTV_MAX_CHANNELS = 30000
+
+
+def _sm_parse_iptv_playlist(document: str) -> Dict[str, Any]:
+    """Parse extended M3U only. Never execute playlist directives or fetch channel URLs."""
+    if not isinstance(document, str) or len(document) > _SM_IPTV_MAX_BYTES:
+        return {"status": "playlist_size_limit", "channels": []}
+    lines = document.lstrip("\ufeff").splitlines()
+    if not lines or not re.match(r"^#EXTM3U(?:\s|$)", lines[0].strip()):
+        return {"status": "invalid_playlist", "channels": []}
+    rows, seen = [], set()
+    pending = None
+    skipped = 0
+    truncated = False
+    def clean(value, limit):
+        return re.sub(r"[\x00-\x1f\x7f]", " ", str(value or "")).strip()[:limit]
+    for raw in lines[1:]:
+        line = raw.strip()
+        if line.startswith("#EXT-X-"):
+            # An HLS manifest is not a channel directory.
+            return {"status": "not_channel_directory", "channels": []}
+        if line.startswith("#EXTINF:"):
+            pending = None
+            if len(line) > 8192:
+                skipped += 1
+                continue
+            # A comma inside a quoted attribute is not the title separator.
+            match = re.match(r'^#EXTINF:([^,\"]*(?:"[^"\r\n]*"[^,\"]*)*),(.*)$', line)
+            if not match:
+                skipped += 1
+                continue
+            attrs = dict(re.findall(r'([\w-]+)="([^"\r\n]*)"', match.group(1)))
+            name = clean(match.group(2), 180) or clean(attrs.get("tvg-name"), 180)
+            if name:
+                pending = {"name": name, "group": clean(attrs.get("group-title"), 160) or "Uncategorized",
+                           "tvg_id": clean(attrs.get("tvg-id"), 180)}
+            continue
+        if not line or line.startswith("#"):
+            # Header overrides, cookies, DRM and VLC options are not consumed.
+            if pending and line.upper().startswith(("#EXTVLCOPT", "#KODIPROP", "#EXTHTTP")):
+                pending = None
+                skipped += 1
+            continue
+        if pending is None:
+            continue
+        url = _sm_media_https(line)
+        row, pending = pending, None
+        if not url or url in seen:
+            skipped += 1
+            continue
+        kind = _sm_media_kind(url)
+        path = urllib.parse.urlsplit(url).path.lower()
+        if kind in {"image"} or path.endswith((".m3u", ".html", ".htm", ".xml", ".json")):
+            skipped += 1
+            continue
+        if len(rows) >= _SM_IPTV_MAX_CHANNELS:
+            truncated = True
+            break
+        # Unknown stream formats are attempted as HLS, not represented as verified.
+        row.update(url=url, kind=kind if kind in {"hls", "video", "audio"} else "hls")
+        rows.append(row)
+        seen.add(url)
+    return {"status": "loaded" if rows else "no_eligible_channels", "channels": rows,
+            "skipped": skipped, "truncated": truncated}
+
+
+# C05H-W: bounded caption intake and related-video discovery.  No memory writes.
+def parse_study_captions(text: str, *, strict: bool = False) -> list:
+    """Parse timestamped SRT/WebVTT cues as untrusted observations, not facts."""
+    from html import unescape
+    if not isinstance(text, str) or not text or len(text.encode("utf-8")) > 65536 or "\x00" in text:
+        raise ValueError("caption_size_or_encoding")
+    pattern = re.compile(r"(?m)^\s*((?:\d{1,3}:)?\d{2}:\d{2}[.,]\d{3})[ \t]+-->[ \t]+((?:\d{1,3}:)?\d{2}:\d{2}[.,]\d{3})(?:[ \t]+[^\n]*)?$")
+    def seconds(value):
+        parts = value.replace(",", ".").split(":")
+        if int(parts[-2]) >= 60 or float(parts[-1]) >= 60:
+            raise ValueError("invalid_caption_time")
+        return round(sum(float(part) * 60 ** i for i, part in enumerate(reversed(parts))), 3)
+    text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    cues = []
+    for block in re.split(r"\n[ \t]*\n", text):
+        match = pattern.search(block)
+        header = block.lstrip()
+        if header.startswith(("NOTE", "STYLE", "REGION")) or (not match and header.startswith("WEBVTT")) or not header:
+            continue
+        if not match:
+            if strict:
+                raise ValueError("invalid_caption_block")
+            continue
+        if strict and block.count("-->") != 1:
+            raise ValueError("invalid_caption_block")
+        start, end = seconds(match[1]), seconds(match[2])
+        if not 0 <= start < end <= 86400:
+            raise ValueError("invalid_caption_interval")
+        content = " ".join(unescape(re.sub(r"<[^>]{0,256}>", "", block[match.end():])).split())
+        if strict and (not content or len(content) > 500):
+            raise ValueError("empty_or_oversize_caption_cue")
+        if content:
+            if len(cues) >= 1000:
+                raise ValueError("caption_cue_limit")
+            cues.append({"start_s": start, "end_s": end, "text": content[:500]})
+    if not cues:
+        raise ValueError("no_timestamped_cues")
+    return cues
+
+
+def media_study_observation(cue: dict, category: str) -> dict:
+    """Bounded lexical indexing of untrusted observations; no model or network calls.
+
+    The keywords support review/search, not semantic truth or automatic promotion.
+    """
+    import sys
+    text = str(cue.get("text") or "")[:500]
+    terms = re.findall(r"[^\W\d_]{3,32}", text.casefold(), re.UNICODE)
+    stop = {"the", "and", "for", "that", "this", "with", "from", "have", "are", "was", "were", "will", "you", "your", "not", "into", "can", "but", "they", "their"}
+    counts = {}
+    for term in terms:
+        if term not in stop:
+            counts[term] = counts.get(term, 0) + 1
+    result = {"start_s": cue.get("start_s"), "end_s": cue.get("end_s"),
+              "excerpt": text, "keywords": sorted(counts, key=lambda x: (-counts[x], x))[:8],
+              "status": "unverified_observation", "temporal": "time_sensitive" if category == "news" else "undetermined",
+              "verification": {"status": "unverified"}, "promotion_authority": False,
+              "source_authenticity_verified":False,"learning_quarantined":True}
+    # Use the existing deterministic pre-token owner, never an inference or action lane.
+    try:
+        from SarahMemoryPreTokenAnalyzer import analyze_educational_observation
+        result["semantic"] = analyze_educational_observation(text)
+    except Exception:
+        result["semantic"] = {"ok": False, "status": "semantic_owner_unavailable", "execution_authority": False}
+    # Observe an already-loaded Compare owner only; never initialize it from the worker.
+    compare = getattr(sys.modules.get("SarahMemoryCompare"), "compare_media_exact_equation", None)
+    if callable(compare):
+        try:
+            result["verification"] = compare(text)
+        except Exception:
+            pass
+    return result
+
+
+def related_video_candidates(document: str, topic: str) -> list:
+    """Search result links are candidates; no authenticity/playback/fact claim."""
+    if not isinstance(document, str) or len(document) > 1048576:
+        return []
+    terms = set(re.findall(r"[a-z0-9]{2,}", topic.lower())) - {"what","which","who","how","when","where","the","is","are","of","a","an","in","for","to","me","tell","about","much","price","current","today","does","did","please","stock"}
+    if not terms:
+        return []
+    rows = []
+    for anchor in BeautifulSoup(document, "html.parser").select("a.result__a")[:40]:
+        href = str(anchor.get("href") or "")
+        try:
+            u = urllib.parse.urlsplit(urllib.parse.urljoin("https://duckduckgo.com/", href))
+            if u.hostname in {"duckduckgo.com", "html.duckduckgo.com"} and u.path.rstrip("/") == "/l":
+                href = urllib.parse.parse_qs(u.query).get("uddg", [""])[0]
+            url = _sm_media_https(href)
+            if not url:
+                continue
+            u = urllib.parse.urlsplit(url)
+            if u.hostname in {"www.youtube.com", "youtube.com", "m.youtube.com"} and u.path == "/watch":
+                ids = urllib.parse.parse_qs(u.query).get("v", [])
+                ident = ids[0] if len(ids) == 1 else ""
+            elif u.hostname == "youtu.be":
+                ident = u.path.strip("/")
+            else:
+                continue
+            title = " ".join(anchor.get_text(" ", strip=True).split())[:180]
+            title_terms = set(re.findall(r"[a-z0-9]{2,}", title.lower()))
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", ident) or not terms.intersection(title_terms):
+                continue
+            if any(row["id"] == ident for row in rows):
+                continue
+            rows.append({"id": ident, "url": "https://www.youtube.com/watch?v="+ident, "title": title, "score": len(terms.intersection(title_terms))})
+        except (ValueError, TypeError):
+            continue
+    return sorted(rows, key=lambda row: -row["score"])[:5]
+
+
+async def discover_related_videos(topic: str) -> list:
+    if not _external_research_allowed("web") or not bool(getattr(config, "DUCKDUCKGO_RESEARCH_ENABLED", False)):
+        return []
+    if not isinstance(topic, str) or not 1 <= len(topic) <= 240 or re.search(r"[\x00-\x1f\x7f]", topic):
+        return []
+    # Use the existing search transport, never scrape a YouTube player or guess a video id.
+    query = "site:youtube.com/watch " + re.sub(r"[^\w .'-]", " ", topic) + " educational information"
+    html = await WebResearch.fetch_html(DUCKDUCKGO_HTML + urllib.parse.quote_plus(query), timeout=HTTP_TIMEOUT_SHORT)
+    if not html or WebResearch._is_ddg_blocked(html) or not _external_research_allowed("web"):
+        return []
+    return related_video_candidates(html, topic)
+
+
+async def resolve_public_media_source(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Read one selected catalog record under the existing web gate. Bounded DNS,
+    TLS, publisher metadata only. No stream bytes or third-party scripts executed.
+    Caller must authenticate and resolve the record from the trusted catalog.
+    """
+    import ipaddress
+    import socket
+    if not _external_research_allowed("web"):
+        return {"status": "policy_restricted", "candidates": []}
+    if aiohttp is None:
+        return {"status": "transport_unavailable", "candidates": []}
+    fmt = str(record.get("Feed format") or "").strip().lower()
+    page = _sm_media_https(record.get("Web page") or "")
+    feed = _sm_media_https(record.get("Feed URL") or "")
+    iptv = fmt == "m3u" and feed == _SM_IPTV_MASTER and page == _SM_IPTV_MASTER
+    if fmt == "m3u" and not iptv:
+        return {"status": "playlist_source_denied", "candidates": []}
+    iptv_channel = fmt == "m3u_channel"
+    direct = feed if iptv_channel or fmt in {"jpeg", "gif", "png", "webp", "mp4", "mp3", "hls", "m3u8"} else ""
+    if iptv_channel and (not direct or record.get("kind") not in {"video", "audio", "hls"}):
+        return {"status": "invalid_channel", "candidates": []}
+    # Non-media structured feeds are research data, not player content.
+    if fmt and not iptv and not iptv_channel and fmt not in {"rss", "atom", "jpeg", "gif", "png", "webp", "mp4", "mp3", "hls", "m3u8"}:
+        return {"status": "data_source_not_media", "candidates": []}
+
+    class PublicResolver(aiohttp.abc.AbstractResolver):
+        async def resolve(self, host, port=443, family=socket.AF_UNSPEC):
+            infos = await asyncio.get_running_loop().getaddrinfo(host, port, family=family, type=socket.SOCK_STREAM)
+            results = []
+            for fam, _, proto, _, sockaddr in infos:
+                ip = ipaddress.ip_address(sockaddr[0])
+                if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
+                    raise OSError("non_public_address")
+                results.append({"hostname": host, "host": str(ip), "port": port, "family": fam, "proto": proto, "flags": socket.AI_NUMERICHOST})
+            if not results:
+                raise OSError("no_public_address")
+            return results
+        async def close(self):
+            pass
+
+    resolver = PublicResolver()
+
+    async def run():
+        if direct:
+            kind = record["kind"] if iptv_channel else _sm_media_kind(direct)
+            rows = [{"url": direct, "kind": kind, "title": str(record.get("Source") or "")[:160], "discovery": "catalog_direct"}] if kind else []
+            source_url = direct
+        else:
+            rows = []
+            source_url = feed if (iptv or fmt in {"rss", "atom"}) and feed else page
+            if not source_url:
+                return {"status": "no_source_url", "candidates": []}
+            cooling, _ = _sm_web_cooldown(source_url)
+            if cooling:
+                return {"status": "provider_cooldown", "candidates": []}
+            async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=resolver, use_dns_cache=False, limit=2), timeout=aiohttp.ClientTimeout(total=20 if iptv else 7), trust_env=False, cookie_jar=aiohttp.DummyCookieJar(), auto_decompress=False, headers={"User-Agent": _SM_WEB_USER_AGENT, "Accept-Encoding": "identity", "Accept": "application/vnd.apple.mpegurl, audio/x-mpegurl, text/plain, application/octet-stream" if iptv else "text/html, application/rss+xml, application/atom+xml, application/xml;q=0.8, text/xml;q=0.8"}) as session:
+                # No redirects: avoid changing the publisher or following access/login gates.
+                async with session.get(source_url, allow_redirects=False) as response:
+                    if response.status != 200:
+                        _sm_web_record_health(source_url, "http_error", response.status, response.headers.get("Retry-After"))
+                        _sm_record_web_transport(source_url, "media_http_error", response.status)
+                        return {"status": "publisher_http_" + str(response.status), "candidates": []}
+                    if response.headers.get("Content-Encoding", "identity").lower() not in {"", "identity"}:
+                        return {"status": "unsupported_encoding", "candidates": []}
+                    content_type = response.headers.get("Content-Type", "").lower().split(";", 1)[0]
+                    if iptv and content_type not in {"text/plain", "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/mpegurl", "audio/mpegurl", "audio/x-mpegurl", "application/octet-stream"}:
+                        return {"status": "not_playlist_metadata", "channels": []}
+                    if not iptv and content_type not in {"text/html", "application/xhtml+xml", "application/rss+xml", "application/atom+xml", "application/xml", "text/xml"}:
+                        return {"status": "not_publisher_metadata", "candidates": []}
+                    raw = bytearray()
+                    async for chunk in response.content.iter_chunked(16384):
+                        if not _external_research_allowed("web"):
+                            return {"status": "policy_revoked", "candidates": []}
+                        if len(raw) + len(chunk) > (_SM_IPTV_MAX_BYTES if iptv else 1048576):
+                            return {"status": "metadata_size_limit", "candidates": []}
+                        raw.extend(chunk)
+                    if iptv:
+                        result = _sm_parse_iptv_playlist(raw.decode("utf-8-sig", errors="replace"))
+                        _sm_record_web_transport(source_url, "playlist_received", response.status)
+                        if not _external_research_allowed("web"):
+                            return {"status": "policy_revoked", "channels": []}
+                        return {**result, "source_url": source_url}
+                    rows = _sm_media_extract(raw.decode("utf-8", errors="replace"), source_url, is_feed=fmt in {"rss", "atom"})
+                    _sm_record_web_transport(source_url, "html_received", response.status)
+        # Check public DNS for each advertised destination. Never GET the media here.
+        async def validate(row):
+            try:
+                await asyncio.wait_for(resolver.resolve(urllib.parse.urlsplit(row["url"]).hostname), timeout=2)
+                return row
+            except Exception:
+                return None
+        if not _external_research_allowed("web"):
+            return {"status": "policy_revoked", "candidates": []}
+        verified = [row for row in await asyncio.gather(*(validate(r) for r in rows[:8])) if row]
+        if not _external_research_allowed("web"):
+            return {"status": "policy_revoked", "candidates": []}
+        return {"status": "discovered" if verified else "no_advertised_media", "source_url": source_url, "candidates": verified}
+
+    try:
+        return await asyncio.wait_for(run(), timeout=25 if iptv else 10)
+    except asyncio.TimeoutError:
+        return {"status": "discovery_timeout", "candidates": []}
+    except Exception:
+        return {"status": "discovery_unavailable", "candidates": []}
+    finally:
+        await resolver.close()
+
 
 class WebResearch:
     """
@@ -1691,10 +2216,15 @@ class WebResearch:
         if aiohttp is None:
             _sm_record_web_transport(url, "aiohttp_unavailable")
             return None
+        cooling, last_status = _sm_web_cooldown(url)
+        if cooling:
+            _sm_record_web_transport(url, "provider_cooldown", last_status)
+            return None
         try:
             async with aiohttp.ClientSession(headers={"User-Agent": _SM_WEB_USER_AGENT, "Accept": "application/json"}) as session:
                 async with session.get(url, params=params, timeout=timeout, allow_redirects=False) as response:
                     if response.status != 200:
+                        _sm_web_record_health(url, "http_error", response.status, response.headers.get("Retry-After"))
                         _sm_record_web_transport(url, "http_error", response.status)
                         return None
                     # StreamReader.read(n) may return only the first available chunk.
@@ -1712,6 +2242,7 @@ class WebResearch:
                     _sm_record_web_transport(url, "json_received" if isinstance(parsed, dict) else "unexpected_json", response.status)
                     return parsed if isinstance(parsed, dict) else None
         except asyncio.TimeoutError:
+            _sm_web_record_health(url, "timeout")
             _sm_record_web_transport(url, "timeout")
         except (ValueError, UnicodeError):
             _sm_record_web_transport(url, "invalid_json")
@@ -1728,10 +2259,17 @@ class WebResearch:
         if aiohttp is None:
             _sm_record_web_transport(url, "aiohttp_unavailable")
             return None
+        cooling, last_status = _sm_web_cooldown(url)
+        if cooling:
+            _sm_record_web_transport(url, "provider_cooldown", last_status)
+            return None
         try:
             async with aiohttp.ClientSession(headers={"User-Agent": _SM_WEB_USER_AGENT}) as session:
-                async with session.get(url, timeout=timeout) as response:
+                from SarahMemorySMLProtocol import _SM_CATALOG_NEWS
+                catalog_feed = any(url == item[1] for item in _SM_CATALOG_NEWS.values())
+                async with session.get(url, timeout=timeout, allow_redirects=not (catalog_feed or url.startswith("https://feeds.bbci.co.uk/news/") or url == "https://www.usa.gov/presidents" or url.startswith("https://www.govinfo.gov/bulkdata/BILLSTATUS/"))) as response:
                     if response.status != 200:
+                        _sm_web_record_health(url, "http_error", response.status, response.headers.get("Retry-After"))
                         _sm_record_web_transport(url, "http_error", response.status)
                         return None
                     raw = bytearray()
@@ -1747,6 +2285,7 @@ class WebResearch:
                     _sm_record_web_transport(url, "html_received", response.status)
                     return text
         except asyncio.TimeoutError:
+            _sm_web_record_health(url, "timeout")
             _sm_record_web_transport(url, "timeout")
         except Exception:
             _sm_record_web_transport(url, "transport_error")
@@ -1791,21 +2330,37 @@ class WebResearch:
         # Match every supplied geographic qualifier against provider identity.
         # Never assume a country or guess between same-named locations.
         qualifiers = [part.casefold() for part in parts[1:]]
-        geo = await WebResearch.fetch_json(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": city, "count": 100, "language": "en", "format": "json"},
-            timeout=HTTP_TIMEOUT_SHORT,
-        )
-        places = geo.get("results") if isinstance(geo, dict) else None
-        if not isinstance(places, list) or not places:
-            return None
-        candidates = [x for x in places if isinstance(x, dict) and
-                      str(x.get("name") or "").strip().lower() == city.lower()]
-        if qualifiers:
-            candidates = [x for x in candidates if all(q in {
-                str(x.get(field) or "").strip().casefold()
-                for field in ("admin1", "admin2", "admin3", "admin4", "country", "country_code")
-            } for q in qualifiers)]
+        # Try the literal city first; a failed unpunctuated multiword lookup
+        # can be a city plus region. Only accept exact provider-qualified names.
+        async def resolve(name, regions):
+            geo = await WebResearch.fetch_json(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": name, "count": 100, "language": "en", "format": "json"},
+                timeout=HTTP_TIMEOUT_SHORT,
+            )
+            if not isinstance(geo, dict):
+                return None  # transport error, not evidence of a missing place
+            places = geo.get("results", [])
+            if not isinstance(places, list):
+                return None
+            return [x for x in places if isinstance(x, dict)
+                    and str(x.get("name") or "").strip().casefold() == name.casefold()
+                    and all(q in {str(x.get(field) or "").strip().casefold()
+                                  for field in ("admin1", "admin2", "admin3", "admin4", "country", "country_code")}
+                            for q in regions)]
+        candidates = await resolve(city, qualifiers)
+        if candidates == [] and not qualifiers:
+            words = city.split()
+            # At most two alternative lookups, with explicit region matching.
+            matches = []
+            for tail in range(1, min(2, len(words)-1)+1):
+                if not _external_research_allowed("web"):
+                    return None
+                found = await resolve(" ".join(words[:-tail]), [" ".join(words[-tail:]).casefold()])
+                if found is None:
+                    return None
+                matches.extend(found)
+            candidates = matches
         if not candidates:
             return None
         # Do not silently select between several different candidate locations.
@@ -1830,10 +2385,13 @@ class WebResearch:
                 "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
                 "hourly": "precipitation_probability",
                 "forecast_days": 2,
-                "temperature_unit": "fahrenheit", "wind_speed_unit": "mph", "timezone": "auto",
+                "temperature_unit": "fahrenheit", "wind_speed_unit": "mph", "timezone": "GMT",
             },
             timeout=HTTP_TIMEOUT_SHORT,
         )
+        units = weather.get("current_units") if isinstance(weather, dict) else None
+        if not isinstance(units, dict) or units.get("temperature_2m") != "°F":
+            return None
         reading = weather.get("current") if isinstance(weather, dict) else None
         if not isinstance(reading, dict):
             return None
@@ -1843,13 +2401,18 @@ class WebResearch:
                 or not isinstance(value, (float, int)) or not math.isfinite(value)):
             return None
         try:
+            # Explicit UTC request avoids a Windows IANA timezone database dependency.
             provider_timezone = str(weather.get("timezone") or "")
+            if weather.get("utc_offset_seconds") != 0 or provider_timezone not in {"GMT", "UTC", "Etc/GMT", "Etc/UTC"}:
+                return None
             observed_local = datetime.fromisoformat(observed_at)
             if observed_local.tzinfo is None:
-                observed_local = observed_local.replace(tzinfo=ZoneInfo(provider_timezone))
+                observed_local = observed_local.replace(tzinfo=timezone.utc)
+            elif observed_local.utcoffset() != timedelta(0):
+                return None
             observed_utc = observed_local.astimezone(timezone.utc)
             age_seconds = (datetime.now(timezone.utc) - observed_utc).total_seconds()
-            if not (-900 <= age_seconds <= 7200):
+            if not (-60 <= age_seconds <= 7200):
                 logger.warning("[WEB WEATHER] Provider current reading outside freshness window")
                 return None
         except (ValueError, TypeError, KeyError):
@@ -1872,7 +2435,7 @@ class WebResearch:
                                    ("relative_humidity_2m", "Humidity", "%"),
                                    ("wind_speed_10m", "Wind", "mph")):
             v = reading.get(field)
-            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and units.get(field) == unit:
                 extra.append(f"{label}: {v}{unit}")
         if extra:
             text += " " + "; ".join(extra) + "."
@@ -1882,7 +2445,8 @@ class WebResearch:
         next_hour_probability = None
         next_hour_at = None
         hourly = weather.get("hourly") if isinstance(weather, dict) else None
-        if isinstance(hourly, dict):
+        hourly_units = weather.get("hourly_units") or {}
+        if isinstance(hourly, dict) and isinstance(hourly_units, dict) and hourly_units.get("precipitation_probability") == "%":
             times = hourly.get("time")
             probabilities = hourly.get("precipitation_probability")
             if isinstance(times, list) and isinstance(probabilities, list):
@@ -1898,7 +2462,9 @@ class WebResearch:
                     try:
                         local_at = datetime.fromisoformat(forecast_time)
                         if local_at.tzinfo is None:
-                            local_at = local_at.replace(tzinfo=ZoneInfo(provider_timezone))
+                            local_at = local_at.replace(tzinfo=timezone.utc)
+                        if local_at.utcoffset() != timedelta(0):
+                            continue
                         forecast_utc = local_at.astimezone(timezone.utc)
                     except (ValueError, TypeError, KeyError):
                         continue
@@ -1917,6 +2483,7 @@ class WebResearch:
             query=query,
             intent="weather_current",
             metadata={"source_family": "weather_api", "provider": "open_meteo",
+                      "live_data_kind": "weather_current", "value": value, "unit": "degF",
                       "source_url": source_url, "geocoding_url": "https://geocoding-api.open-meteo.com/v1/search",
                       "observed_at": observed_at, "observed_at_utc": observed_utc.isoformat(),
                       "age_minutes_at_retrieval": round(age_seconds / 60, 1),
@@ -1927,6 +2494,223 @@ class WebResearch:
                       "next_hour_precipitation_probability": next_hour_probability,
                       "next_hour_forecast_at": next_hour_at},
         )
+
+    @staticmethod
+    async def _fetch_bitcoin_quote(query: str) -> Optional[ResearchResult]:
+        """On-demand last trade; one fixed public read-only endpoint, never a trade."""
+        low = str(query or "").lower()
+        if (re.search(r"\b(?:eur|euro|gbp|pound|cad|aud|jpy|yen|eth|ethereum|sol|solana|xrp|compare|predict|forecast|tomorrow|trend|history|high|low|change|buy|sell|and|versus)\b", low)
+                or re.search(r"\b(?:in|to|against)\s+(?!usd\b|us dollars?\b|dollars?\b)[a-z]+", low)):
+            return None
+        url = "https://api.exchange.coinbase.com/products/BTC-USD/ticker"
+        data = await WebResearch.fetch_json(url, timeout=HTTP_TIMEOUT_SHORT)
+        if not isinstance(data, dict):
+            return None
+        try:
+            if not isinstance(data.get("price"), str) or not isinstance(data.get("time"), str):
+                return None
+            price = float(data["price"])
+            at = datetime.fromisoformat(data["time"].replace("Z", "+00:00"))
+            if at.tzinfo is None or not math.isfinite(price) or price <= 0:
+                return None
+            at = at.astimezone(timezone.utc)
+            if not -60 <= (datetime.now(timezone.utc) - at).total_seconds() <= 120:
+                return None
+        except (ValueError, TypeError, OverflowError):
+            return None
+        return ResearchResult(source=ResearchSource.WEB_MARKET,
+            content=f"Bitcoin (BTC-USD): ${price:,.2f} USD, last trade on Coinbase Exchange at {at.isoformat()}. This is an exchange-specific snapshot, not a guaranteed execution price or global average. Source: {url}",
+            confidence=0.86, query=query, intent="market_quote",
+            metadata={"source_family": "market_data_api", "provider": "coinbase_exchange", "source_url": url,
+                      "live_data_kind": "crypto_quote", "instrument": "BTC-USD", "value": price, "unit": "USD",
+                      "observed_at_utc": at.isoformat(), "observed_at": at.isoformat(),
+                      "retrieved_at": datetime.now(timezone.utc).isoformat(), "method": "web_market_live"})
+
+    @staticmethod
+    async def _fetch_fx_reference(query: str) -> Optional[ResearchResult]:
+        """Latest daily ECB reference rate, not an intraday quote."""
+        from SarahMemorySMLProtocol import sml_fx_request, sml_fx_reference_valid, sml_render_fx_reference
+        pair = sml_fx_request(query)
+        if pair is None or not _external_research_allowed("web"):
+            return None
+        base, quote, amount = pair
+        url = f"https://api.frankfurter.dev/v2/providers/ecb/rate/{base.lower()}/{quote.lower()}"
+        data = await WebResearch.fetch_json(url, timeout=HTTP_TIMEOUT_SHORT)
+        if not isinstance(data, dict) or data.get("base") != base or data.get("quote") != quote:
+            return None
+        day, rate = data.get("date"), data.get("rate")
+        now = datetime.now(timezone.utc)
+        meta = {"source_family": "market_data_api", "provider": "frankfurter_ecb", "source_url": url,
+                "live_data_kind": "fx_reference", "base": base, "quote": quote, "amount": amount,
+                "value": rate, "unit": quote, "reference_date": day, "observed_at_utc": day,
+                "observed_at": day, "retrieved_at": now.isoformat(), "method": "web_market_reference",
+                "observation_type": "daily_reference_rate"}
+        if not sml_fx_reference_valid(meta, query, now=now) or not _external_research_allowed("web"):
+            return None
+        return ResearchResult(source=ResearchSource.WEB_MARKET,
+                              content=sml_render_fx_reference(base, quote, amount, rate, day, url),
+                              confidence=0.86, query=query, intent="fx_reference", metadata=meta)
+
+    @staticmethod
+    def _parse_live_news_xml(xml_text: str, *, now: datetime, provider: str = "bbc_news") -> List[Dict[str, Any]]:
+        """Bounded RSS 2.0 and Atom headline extraction; no entity resolution."""
+        import xml.etree.ElementTree as ET
+        from email.utils import parsedate_to_datetime
+        from SarahMemorySMLProtocol import sml_live_news_rows_valid
+        if not isinstance(xml_text, str) or not xml_text or len(xml_text) > 1048576 or re.search(r"<!\s*(?:DOCTYPE|ENTITY)", xml_text, re.I):
+            return []
+        try:
+            root = ET.fromstring(xml_text)
+        except (ET.ParseError, ValueError):
+            return []
+        rows = []
+        channel = root.find("channel") if root.tag == "rss" else None
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        atom = root.tag == "{http://www.w3.org/2005/Atom}feed"
+        entries = channel.findall("item") if channel is not None else root.findall("a:entry", ns) if atom else []
+        for node in entries[:64]:
+            if atom:
+                title = node.findtext("a:title", default="", namespaces=ns)
+                pub = node.findtext("a:published", default="", namespaces=ns)
+                link = next((x.get("href", "") for x in node.findall("a:link", ns) if x.get("rel", "alternate") == "alternate"), "")
+            else:
+                title, pub, link = node.findtext("title", ""), node.findtext("pubDate", ""), node.findtext("link", "")
+            try:
+                at = datetime.fromisoformat(pub.replace("Z", "+00:00")) if atom else parsedate_to_datetime(pub)
+                if at.tzinfo is None:
+                    continue
+                row = {"title": " ".join(title.split()), "url": link.strip(), "published_at": at.astimezone(timezone.utc).isoformat(timespec="seconds")}
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if sml_live_news_rows_valid([row], now=now, provider=provider):
+                rows.append(row)
+        out = []
+        for row in sorted(rows, key=lambda x: x["published_at"], reverse=True):
+            if len(out) >= 5:
+                break
+            if sml_live_news_rows_valid(out + [row], now=now, provider=provider):
+                out.append(row)
+        return out
+
+    @staticmethod
+    async def _fetch_news_headlines(query: str) -> Optional[ResearchResult]:
+        from SarahMemorySMLProtocol import sml_live_news_scope, sml_catalog_news_specs, sml_render_live_news_rows
+        scope = sml_live_news_scope(query)
+        specs = sml_catalog_news_specs(scope)
+        if not specs or not _external_research_allowed("web"):
+            return None
+        # Try the existing primary source first. Bounded fallback: at most two
+        # additional publishers, no catalog crawling or automatic background polling.
+        for provider, label, url, _ in specs:
+            if not _external_research_allowed("web"):
+                return None
+            xml = await WebResearch.fetch_html(url, timeout=min(HTTP_TIMEOUT_SHORT, 6))
+            now = datetime.now(timezone.utc)
+            rows = WebResearch._parse_live_news_xml(xml, now=now, provider=provider)
+            if not _external_research_allowed("web"):
+                return None
+            if not rows:
+                continue
+            newest = max(r["published_at"] for r in rows)
+            return ResearchResult(source=ResearchSource.WEB_RSS, content=sml_render_live_news_rows(scope, rows, provider=provider),
+                                  confidence=0.82, query=query, intent="news_headlines", metadata={
+                                      "source_family": "rss_feed", "provider": provider, "source_url": url,
+                                      "scope": scope, "headlines": rows, "live_data_kind": "news_headlines",
+                                      "observed_at": newest, "observed_at_utc": newest, "retrieved_at": now.isoformat(),
+                                      "method": "web_rss_live", "observation_type": "publisher_reported_headlines"})
+        return None
+
+    @staticmethod
+    async def _fetch_field_papers(query: str) -> Optional[ResearchResult]:
+        """Read two public indexes through the existing bounded WEB transport."""
+        from SarahMemorySMLProtocol import (
+            _FIELD_PMC, _FIELD_CROSSREF, sml_field_paper_request,
+            sml_field_index_rows, sml_field_register_rows, sml_field_index_report,
+        )
+        terms = sml_field_paper_request(query)
+        if not terms or not _external_research_allowed("web"):
+            return None
+        raw = await WebResearch.fetch_json(_FIELD_PMC, params={"query": terms, "format": "json",
+                                          "pageSize": 6, "resultType": "core"}, timeout=11)
+        index = sml_field_index_rows(query, raw)
+        if not index or not _external_research_allowed("web"):
+            return None
+        # Only validated public article identifiers, never the chat or its data.
+        filters = ",".join("doi:"+row["doi"] for row in index)
+        register = await WebResearch.fetch_json(_FIELD_CROSSREF, params={"filter": filters,
+                            "select": "DOI,title,issued,type", "rows": 3}, timeout=9)
+        if not _external_research_allowed("web"):
+            return None
+        now = datetime.now(timezone.utc)
+        metadata = {"topic": query.split()[-1].lower(), "provider": "europepmc_crossref",
+                    "source_url": _FIELD_PMC, "registry_url": _FIELD_CROSSREF, "source_family": "web_research",
+                    "live_data_kind": "field_papers", "retrieved_at": now.isoformat(timespec="seconds"),
+                    "index_rows": index, "registry_rows": sml_field_register_rows(register),
+                    "physical_verification": False, "do_not_learn": True, "execution_authority": False}
+        content = sml_field_index_report(query, metadata, now)
+        if not content or not _external_research_allowed("web"):
+            return None
+        return ResearchResult(source=ResearchSource.WEB_SCHOLARLY, query=query, intent="field_papers",
+                              content=content, confidence=.8, metadata=metadata)
+
+
+
+    @staticmethod
+    async def _fetch_congress_bill(query: str) -> Optional[ResearchResult]:
+        from SarahMemorySMLProtocol import sml_congress_bill_request, sml_congress_bill_url, sml_congress_bill_record, sml_render_congress_bill
+        key = sml_congress_bill_request(query)
+        if key is None or not _external_research_allowed("web"):
+            return None
+        url = sml_congress_bill_url(key)
+        xml = await WebResearch.fetch_html(url, timeout=HTTP_TIMEOUT_SHORT)
+        now = datetime.now(timezone.utc)
+        row = sml_congress_bill_record(xml, key, now=now)
+        if not row or not _external_research_allowed("web"):
+            return None
+        checked = now.isoformat(timespec="seconds")
+        return ResearchResult(source=ResearchSource.WEB_GOVERNMENT,
+                              content=sml_render_congress_bill(row, url, checked), confidence=0.90,
+                              query=query, intent="congress_bill", metadata={"source_family": "web_research",
+                                  "provider": "govinfo", "source_url": url, "bill_record": row,
+                                  "live_data_kind": "congress_bill", "retrieved_at": checked,
+                                  "method": "govinfo_bill_status_xml", "observation_type": "official_legislative_record"})
+
+    @staticmethod
+    async def _fetch_us_president(query: str) -> Optional[ResearchResult]:
+        """Read the official source; do not infer a name from unrelated search hits."""
+        from SarahMemorySMLProtocol import sml_us_president_request, sml_parse_us_president_statement, sml_render_us_president
+        requested = sml_us_president_request(query)
+        if requested is None or not _external_research_allowed("web"):
+            return None
+        url = "https://www.usa.gov/presidents"
+        html = await WebResearch.fetch_html(url, timeout=HTTP_TIMEOUT_SHORT)
+        if not isinstance(html, str) or not html or len(html) > 1048576 or not _external_research_allowed("web"):
+            return None
+        from bs4 import BeautifulSoup
+        main = BeautifulSoup(html, "html.parser").find("main")
+        if main is None:
+            return None
+        statements = []
+        # The official page places the complete assertion in a link. Restrict
+        # extraction to a single statement rather than incidental page prose.
+        for element in main.find_all("a", limit=250):
+            text = " ".join(element.get_text(" ", strip=True).split())
+            claim = sml_parse_us_president_statement(text)
+            if claim:
+                statements.append((claim, text))
+        if len(statements) != 1:
+            return None
+        (ordinal, name), statement = statements[0]
+        if requested not in (0, ordinal) or not _external_research_allowed("web"):
+            return None
+        checked = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        return ResearchResult(source=ResearchSource.WEB_GOVERNMENT,
+                              content=sml_render_us_president(ordinal, name, checked),
+                              confidence=0.90, query=query, intent="us_president", metadata={
+                                  "source_family": "web_research", "provider": "usagov", "source_url": url,
+                                  "live_data_kind": "us_president", "ordinal": ordinal, "officeholder": name,
+                                  "official_statement": statement, "retrieved_at": checked,
+                                  "method": "official_current_role_statement", "observation_type": "official_page_assertion"})
 
     @staticmethod
     async def fetch_sources(query: str, *, raw_only: bool = False) -> Optional[ResearchResult]:
@@ -1946,19 +2730,23 @@ class WebResearch:
             logger.info("[WEB RESEARCH] Retrieval denied by active WEB policy")
             return None
 
-        # Current weather is a structured public-data retrieval, not an LLM
-        # synthesis problem. The caller's WEB gate has already been checked.
-        if re.search(r"\b(weather|temperature|conditions|forecast|rain|precipitation)\b", query, re.I):
+        # Typed live data never falls back to unrelated encyclopedia/model text.
+        kind = _live_data_kind(query)
+        if kind:
             try:
-                live_weather = await WebResearch._fetch_current_weather(query)
-                # Authorization may be revoked while the weather provider awaits.
-                if not _external_research_allowed("web"):
-                    return None
-                if live_weather is not None:
-                    live_weather.latency_ms = int((time.time() - start_time) * 1000)
-                    return live_weather
+                live = (await WebResearch._fetch_field_papers(query) if kind == "field_papers" else
+                        await WebResearch._fetch_current_weather(query) if kind == "weather_current" else
+                        await WebResearch._fetch_bitcoin_quote(query) if kind == "crypto_quote" else
+                        await WebResearch._fetch_news_headlines(query) if kind == "news_headlines" else
+                        await WebResearch._fetch_fx_reference(query) if kind == "fx_reference" else
+                        await WebResearch._fetch_us_president(query) if kind == "us_president" else
+                        await WebResearch._fetch_congress_bill(query) if kind == "congress_bill" else None)
+                if live is not None and _external_research_allowed("web"):
+                    live.latency_ms = int((time.time() - start_time) * 1000)
+                    return live
             except Exception as exc:
-                logger.warning("[WEB WEATHER] Live source failed: %s", exc)
+                logger.warning("[LIVE DATA] Retrieval failed: %s", type(exc).__name__)
+            return None
 
         # Cache reads must honor the active WEB gate and source lane. Use the
         # locked TTL/freshness helper rather than accessing the shared cache
@@ -2144,7 +2932,7 @@ class WebResearch:
                 return None
             if isinstance(data, dict) and data.get("type") != "disambiguation" and data.get("extract"):
                 return ("Wikipedia", str(data["extract"])[:4096])
-            if any(row.get("http_status") in (401, 403, 429, 451) for row in lookup_rows):
+            if any(row.get("outcome") == "provider_cooldown" or row.get("http_status") in (401, 403, 429, 451) for row in lookup_rows):
                 return None
             # Only a missing/noncanonical/disambiguated title merits another
             # lookup. Timeouts, oversized bodies and transport failures do not.
@@ -2600,6 +3388,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
     if mode not in {"any", "local", "web", "api"}:
         mode = "any"
     cache_query = f"{mode}\x00{query}"
+    live_kind = _live_data_kind(query)
     from dataclasses import replace as _replace_result
     def cached_observation(cached):
         metadata = dict(cached.metadata or {})
@@ -2609,7 +3398,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
     provider_attempts = []
     
     # Check cache first
-    cached = get_cached_result(cache_query)
+    cached = None if live_kind else get_cached_result(cache_query)
     if cached:
         source = cached.source.value if isinstance(cached.source, ResearchSource) else str(cached.source)
         source_allowed = (
@@ -2635,7 +3424,7 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
         logger.info(f"[RESEARCH] Duplicate query in progress: '{query}'")
         # Preserve the existing bounded cache retry without holding the lock.
         await asyncio.sleep(0.5)
-        cached = get_cached_result(cache_query)
+        cached = None if live_kind else get_cached_result(cache_query)
         if cached:
             source = cached.source.value if isinstance(cached.source, ResearchSource) else str(cached.source)
             if ((source.startswith("web_") and mode in {"any", "web"} and _external_research_allowed("web"))
@@ -2661,6 +3450,19 @@ async def parallel_research(query: str, mode: str = "any") -> ResearchResult:
         intent = classify_intent(query)
         research_debug_logger.debug(f"[PARALLEL START] Query: '{query}', Intent: {intent}")
         
+        if live_kind:
+            # Same single-flight slot and transport permissions as ordinary Research.
+            live = await WebResearch.fetch_sources(query) if mode in {"any", "web"} and _external_research_allowed("web") else None
+            if isinstance(live, ResearchResult) and _external_research_allowed("web"):
+                court = _sml_evidence_court_for_results(query, [live])
+                if isinstance(court, dict) and court.get("ok") is True and _external_research_allowed("web"):
+                    live.metadata["evidence_court"] = court
+                    live.latency_ms = int((time.time() - start_time) * 1000)
+                    metrics.record_success(live.source, live.latency_ms)
+                    return _research_source_label(live, "web_live_data")
+            return ResearchResult(source=ResearchSource.NONE, content="Current data could not be verified for this request under the available source permissions.", confidence=0.0, query=query, intent=live_kind, latency_ms=int((time.time()-start_time)*1000), metadata={"method": "live_data_unavailable", "live_data_kind": live_kind,
+                    "reason": "stock_market_provider_not_installed" if live_kind in {"stock_close", "stock_quote"} and mode in {"any", "web"} and _external_research_allowed("web") else "no_verified_observation"})
+
         # Define parallel tasks
         async def local_task():
             """Local research task."""
@@ -3076,6 +3878,13 @@ def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question"
     q = str(query or "").strip()
     if not q or len(q) > 2000:
         return {}
+    try:
+        from SarahMemoryLogicCalc import math_request_profile
+        if math_request_profile(q).get("claimed"):
+            return {"ok":False,"data":"","source":"logiccalc_owner_required","confidence":0.0,
+                    "metadata":{"math_owner_required":True,"do_not_learn":True,"execution_authority":False}}
+    except Exception:
+        pass
     if stage in {"memory", "model", "dataset"}:
         if not bool(getattr(config, "LOCAL_DATA_ENABLED", False)) and stage != "model":
             return {}
@@ -3130,12 +3939,27 @@ def get_research_data(query: str, *, mode: str = "any") -> Dict[str, Any]:
         if callable(_entry): _entry("SarahMemoryResearch")
     except Exception:
         pass
+    try:
+        from SarahMemoryLogicCalc import math_request_profile
+        if math_request_profile(query).get("claimed"):
+            return {"ok":False,"data":"","snippet":"","source":"logiccalc_owner_required","confidence":0.0,
+                    "intent":"math","metadata":{"math_owner_required":True,"do_not_learn":True,
+                                               "web_attempts":[],"external_api_allowed":False,"execution_authority":False}}
+    except Exception:
+        pass
     logger.info(f"[RESEARCH] Query: '{query}'")
     research_debug_logger.debug(f"[ENTRY POINT] get_research_data called with: {query}")
     
     try:
-        # Run parallel research
-        result = asyncio.run(parallel_research(query, mode=mode))
+        # Run parallel research with the same transport observation used by Neuron.
+        web_attempts = []
+        token = _sm_web_transport_attempts.set(web_attempts)
+        try:
+            result = asyncio.run(parallel_research(query, mode=mode))
+        finally:
+            _sm_web_transport_attempts.reset(token)
+        if isinstance(result.metadata, dict):
+            result.metadata["web_attempts"] = web_attempts[:16]
         
         # Convert to legacy dictionary format
         out = result.to_dict()
@@ -3155,7 +3979,7 @@ def get_research_data(query: str, *, mode: str = "any") -> Dict[str, Any]:
                 and out["metadata"].get("method") == "duplicate_query_in_progress"):
             return out
         online_policy = str(getattr(config, "LOCAL_ONLY_MODE", True)).strip().lower() in {"false", "0", "no", "off"}
-        if str(mode or "any").strip().lower() == "any" and online_policy and _query_needs_cloud_research(query, out) and not _runtime_is_cloud():
+        if not _live_data_kind(query) and str(mode or "any").strip().lower() == "any" and online_policy and _query_needs_cloud_research(query, out) and not _runtime_is_cloud():
             cloud = get_cloud_research_data(query)
             if bool(cloud.get("ok")) and str(cloud.get("data") or "").strip():
                 return cloud

@@ -915,6 +915,15 @@ def observe_face_positions(frame):
         if scale < 1.0:
             gray = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
         boxes = _FACE_OBSERVATION_CASCADE.detectMultiScale(gray, 1.2, 5, minSize=(30, 30))
+        if len(boxes) == 0:
+            # A distant webcam face can be below the first-pass 30px minimum.
+            # Retry once at bounded higher resolution with contrast normalization.
+            scale = min(1.0, 960.0 / w, 720.0 / h)
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            if scale < 1.0:
+                gray = cv2.resize(gray, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+            gray = cv2.equalizeHist(gray)
+            boxes = _FACE_OBSERVATION_CASCADE.detectMultiScale(gray, 1.1, 5, minSize=(24, 24))
         result = []
         # OpenCV normally returns an ndarray, not a list or tuple.
         for x, y, bw, bh in sorted(boxes, key=lambda b: int(b[2]) * int(b[3]), reverse=True)[:8]:
@@ -1160,6 +1169,99 @@ def _collect_structured_detections(frame: np.ndarray, requested_subject: Optiona
     else:
         detections.sort(key=lambda d: float(d.get("confidence") or 0.0), reverse=True)
     return detections
+
+
+def observe_virtual_world_frame(frame: np.ndarray, *, allow_model: bool = False) -> Dict[str, Any]:
+    """Bounded, deterministic SOBJE observation of synthetic pixels only.
+
+    No webcam cache, identities, recognition training, network, or physical
+    action. Rendered regions are visual evidence, not authenticated objects.
+    At most one hash-approved local detector may be used on an explicit scan;
+    otherwise deterministic pixel regions are returned without identity claims.
+    """
+    if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
+            or frame.ndim != 3 or frame.shape[2] != 3
+            or not 1 <= frame.shape[0] <= 360 or not 1 <= frame.shape[1] <= 640):
+        raise ValueError("invalid virtual frame")
+    h, w = frame.shape[:2]
+    output = {"ok": True, "schema": "SMWORLD_SOBJE_V1",
+              "source": "SarahMemorySOBJE.virtual_world_frame", "simulation_only": True,
+              "physical_action_authority": False, "execution_authority": False,
+              "learning_allowed": False, "identity_verified": False, "width": w, "height": h}
+    # Explicitly use the existing approved detector loader, not an external
+    # provider, face recognition, physical-motion inference or training pipeline.
+    if allow_model and OBJECT_DETECTION_ENABLED:
+        try:
+            enabled = _yolo_priority_order()
+            model = _load_yolo_model(enabled[0]) if enabled else None
+            targets = []
+            if model is not None:
+                for result in model.predict(frame, imgsz=320, conf=0.25, max_det=8, verbose=False, save=False, save_txt=False, show=False, stream=False):
+                    names = getattr(result, "names", None) or getattr(model, "names", {}) or {}
+                    for box in getattr(result, "boxes", []) or []:
+                        if len(targets) >= 8:
+                            break
+                        try:
+                            import math
+                            raw_label = str(names.get(int(box.cls[0]), "")).strip().lower()
+                            _, label = _domain_of(raw_label)
+                            label = str(label).strip()
+                            if not label or len(label) > 64 or not all(c.isascii() and (c.isalnum() or c in " /-") for c in label):
+                                continue
+                            confidence = float(box.conf[0])
+                            if not math.isfinite(confidence) or not 0 <= confidence <= 1:
+                                continue
+                            x1, y1, x2, y2 = map(int, box.xyxy[0].tolist())
+                            x1, x2 = max(0, x1), min(w, x2)
+                            y1, y2 = max(0, y1), min(h, y2)
+                            if x1 >= x2 or y1 >= y2:
+                                continue
+                            color = _bgr_to_color_name(np.median(frame[y1:y2, x1:x2].reshape(-1, 3), axis=0))
+                            targets.append({"id": len(targets)+1, "label": label, "bbox": [x1/w, y1/h, x2/w, y2/h],
+                                            "color": color, "confidence": confidence})
+                        except (ValueError, TypeError, AttributeError, OverflowError, IndexError):
+                            continue
+            if targets:
+                return {**output, "method": "model", "targets": targets}
+        except Exception:
+            # No fallback to the physical scene or a network model.
+            pass
+    step = 4
+    pixels = frame[::step, ::step]
+    quant = (pixels.astype(np.uint16) // 48)
+    codes = quant[:, :, 0] + 6 * quant[:, :, 1] + 36 * quant[:, :, 2]
+    rows, cols = codes.shape
+    visited = np.zeros((rows, cols), dtype=bool)
+    regions = []
+    for y in range(rows):
+        for x in range(cols):
+            if visited[y, x]:
+                continue
+            code = codes[y, x]
+            stack = [(y, x)]
+            visited[y, x] = True
+            points = []
+            while stack:
+                cy, cx = stack.pop()
+                points.append((cy, cx))
+                for ny, nx in ((cy-1, cx), (cy+1, cx), (cy, cx-1), (cy, cx+1)):
+                    if 0 <= ny < rows and 0 <= nx < cols and not visited[ny, nx] and codes[ny, nx] == code:
+                        visited[ny, nx] = True
+                        stack.append((ny, nx))
+            if not 5 <= len(points) <= rows * cols * .65:
+                continue
+            ys, xs = zip(*points)
+            left, top = min(xs)*step, min(ys)*step
+            right, bottom = min(w, (max(xs)+1)*step), min(h, (max(ys)+1)*step)
+            if right-left < 8 or bottom-top < 8:
+                continue
+            color = _bgr_to_color_name(np.median(pixels[list(ys), list(xs)], axis=0))
+            regions.append((len(points), [left/w, top/h, right/w, bottom/h], color))
+    regions.sort(key=lambda r: (-r[0], r[1]))
+    return {**output, "method": "pixel_regions",
+            "targets": [{"id": i+1, "label": "Unclassified color region",
+                         "bbox": bbox, "color": color, "confidence": None}
+                        for i, (_, bbox, color) in enumerate(regions[:8])]}
 
 
 def _estimate_subject_roi(frame: np.ndarray, requested_subject: Optional[str], detections: Optional[List[Dict[str, Any]]] = None) -> Tuple[Optional[np.ndarray], Dict[str, Any]]:
@@ -1477,6 +1579,8 @@ def _build_visual_findings(question_or_payload: Any, frame: Optional[np.ndarray]
     face = faces[0] if faces else None
     findings["faces"]["count"] = len(faces)
     findings["faces"]["detector_available"] = face_observation.get("ok") is True
+    if face_observation.get("ok") is not True:
+        findings["errors"].append(str(face_observation.get("error") or "face_detector_unavailable")[:100])
     if face:
         findings["resolved_subject"] = findings["resolved_subject"] or "face"
         findings["faces"]["glasses"] = _detect_eyeglasses(frame, face)
@@ -1506,7 +1610,7 @@ def _build_visual_findings(question_or_payload: Any, frame: Optional[np.ndarray]
         findings["confidence"] = float(ocr.get("confidence") or 0.0)
 
     elif query_type == "detect_faces":
-        findings["confidence"] = 0.72 if face_count else 0.30
+        findings["confidence"] = 0.72 if findings["faces"]["count"] else 0.30
 
     elif query_type == "track_motion":
         findings["motion"] = _motion_findings(frame)
@@ -1570,7 +1674,7 @@ def _build_visual_findings(question_or_payload: Any, frame: Optional[np.ndarray]
         findings["confidence"] = conf
 
     elif query_type in ("scene_summary", "detect_objects"):
-        findings["confidence"] = 0.66 if detections else 0.35
+        findings["confidence"] = 0.66 if detections or faces else 0.35
 
     if not findings["confidence"]:
         findings["confidence"] = 0.45 if detections else 0.30
@@ -1647,12 +1751,15 @@ def _answer_from_visual_findings(findings: Dict[str, Any]) -> str:
         faces = findings.get("faces") or {}
         count = int(faces.get("count") or 0)
         glasses = faces.get("glasses")
+        if faces.get("detector_available") is False:
+            return "No available face detection result for this frame."
         if count <= 0:
             return "I can't see your face clearly right now."
-        if subject in ("glasses", "face", "eyes", "eye") and glasses is True:
-            return "You're wearing glasses."
-        if subject in ("glasses", "face", "eyes", "eye") and glasses is False:
-            return "I don't detect glasses."
+        face_detail = subject in ("glasses", "face", "eyes", "eye") or bool(_re.search(r"\b(?:face|glasses|eyes)\b", str(request.get("text") or ""), _re.I))
+        if face_detail and glasses is True:
+            return "Eyeglasses appear to be visible in the camera frame."
+        if face_detail and glasses is False:
+            return "I don't detect glasses in this frame."
         return f"I detect {count} face{'s' if count != 1 else ''}."
 
     if query_type == "track_motion":
@@ -1723,7 +1830,10 @@ def _answer_from_visual_findings(findings: Dict[str, Any]) -> str:
             observed.insert(0, f"{count} visible face" + ("s" if count != 1 else ""))
         if observed:
             return "In the current camera image, I detect " + ", ".join(dict.fromkeys(observed[:8])) + "."
-        return "I can't see anything clearly right now."
+        faces = findings.get("faces") or {}
+        if faces.get("detector_available") is False:
+            return "A camera frame is available, but face detection is unavailable and no objects were verified."
+        return "A camera frame is available, but I did not detect a face or identifiable object in it."
 
     return "I understood the visual request, but I need a clearer frame or more specific target."
 

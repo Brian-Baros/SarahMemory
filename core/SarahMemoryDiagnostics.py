@@ -3284,6 +3284,32 @@ def _log_full_diagnostics_summary(reports: dict) -> None:
         logger.error(f"Failed to summarize full diagnostics: {e}")
 
 
+def run_cognitive_fault_regressions() -> dict:
+    """Bounded synthetic production-fault reproduction; no providers or devices.
+
+    Use only already-loaded organs; unavailable checks are NOT_RUN, not PASS.
+    Fixtures are not retained, trained on, or sent to a provider.
+    """
+    cases = []
+    def check(organ, function, name, args, predicate):
+        fn = getattr(sys.modules.get(organ), function, None)
+        if not callable(fn):
+            cases.append({"name": name, "status": "NOT_RUN", "reason": "organ_unavailable"})
+            return
+        try:
+            cases.append({"name": name, "status": "PASS" if predicate(fn(*args)) else "FAIL"})
+        except Exception as exc:
+            cases.append({"name": name, "status": "FAIL", "reason": type(exc).__name__})
+    check("SarahMemorySMLProtocol", "sml_live_data_kind", "weather_intent", ("What is the current weather in Nacogdoches, Texas?",), lambda x: x == "weather_current")
+    check("SarahMemorySMLProtocol", "sml_live_data_kind", "bitcoin_intent", ("What is the current price of Bitcoin?",), lambda x: x == "crypto_quote")
+    check("SarahMemoryCompare", "_height_claim_comparison", "equivalent_height_units", ("How tall is the BellSouth Building?", "BellSouth Building is 617 feet tall.", "BellSouth Building is 188 m tall."), lambda x: isinstance(x, dict) and x.get("possible_conflict") is False)
+    check("SarahMemoryReply", "_sm_render_vision_reply", "nested_face_count", ({"vision_findings": {"vision_request": {"query_type": "detect_faces"}, "faces": {"count": 1, "detector_available": True}}},), lambda x: x == "I can see one face.")
+    check("SarahMemoryReply", "_sm_render_vision_reply", "nested_scene_labels", ({"vision_findings": {"vision_request": {"query_type": "scene_summary"}, "faces": {"count": 1}, "observed_subjects": ["chair"]}},), lambda x: "chair" in x and "face" in x)
+    check("SarahMemoryAgentFirewall", "smagentx_review_simulation_summary", "simulation_authority_denied", ({"game": "CHESS", "rounds": 1, "clears": 1, "best": 1, "level": 1, "execution_authority": True},), lambda x: x.get("ok") is False and x.get("execution_authority") is False)
+    counts = {key: sum(c["status"] == key for c in cases) for key in ("PASS", "FAIL", "NOT_RUN")}
+    return {"schema": "SM_COGNITIVE_FAULT_REGRESSION_V1", "status": "FAIL" if counts["FAIL"] else "NOT_RUN" if counts["NOT_RUN"] else "PASS", "counts": counts, "cases": cases, "synthetic": True, "execution_authority": False, "production_learning_authority": False}
+
+
 def run_full_diagnostics_suite(write_aggregate_log: bool = False) -> dict:
     """
     Run the FULL diagnostics suite (Phases 1–10).
@@ -3351,6 +3377,7 @@ def run_full_diagnostics_suite(write_aggregate_log: bool = False) -> dict:
     reports["ui"] = ui_report
 
     reports["cognitive_runtime"] = get_cognitive_diagnostics_snapshot()
+    reports["cognitive_fault_regressions"] = run_cognitive_fault_regressions()
     logger.info("Full diagnostics suite completed.")
 
     if write_aggregate_log:

@@ -66,21 +66,21 @@ def _cfg_true(name: str, default: Any = False) -> bool:
 
 
 def _verify_arithmetic(question: str, candidate: str) -> Optional[bool]:
-    """Verify only small, unambiguous elementary expressions with exact arithmetic.
-
-    None = out of scope, not an approval. No eval, arbitrary functions, or code.
-    """
+    """Independent bounded rational check; None means outside verification scope."""
+    from fractions import Fraction
     q=_normalize_text(question).strip().lower().rstrip(' ?.!=')
-    m=re.fullmatch(r'(?:what\s+is|calculate|compute|evaluate)\s+(-?\d+(?:\.\d+)?(?:\s*[-+*/×÷]\s*-?\d+(?:\.\d+)?){1,4})',q)
-    if not m:return None
-    expression=m.group(1).replace('×','*').replace('÷','/')
-    if len(expression)>100:return None
-    try:
-        parsed=_compare_ast.parse(expression,mode='eval')
-        def calc(node, depth=0):
+    expression=re.sub(r'^(?:what\s+is|calculate|compute|evaluate)\s+', '', q)
+    expression=expression.replace('×','*').replace('÷','/')
+    atom=r'-?\d+(?:\.\d+)?'
+    if len(expression)>100 or not re.fullmatch(atom+r'(?:\s*[-+*/]\s*'+atom+r'){1,4}',expression):
+        return None
+    def evaluate(source):
+        parsed=_compare_ast.parse(source,mode='eval')
+        def calc(node,depth=0):
             if depth>12:raise ValueError('depth')
             if isinstance(node,_compare_ast.Expression):return calc(node.body,depth+1)
-            if isinstance(node,_compare_ast.Constant) and type(node.value) in (int,float):return float(node.value)
+            if isinstance(node,_compare_ast.Constant) and type(node.value) in (int,float):
+                return Fraction(_compare_ast.get_source_segment(source,node))
             if isinstance(node,_compare_ast.UnaryOp) and isinstance(node.op,(_compare_ast.USub,_compare_ast.UAdd)):
                 v=calc(node.operand,depth+1);return -v if isinstance(node.op,_compare_ast.USub) else v
             if isinstance(node,_compare_ast.BinOp) and isinstance(node.op,(_compare_ast.Add,_compare_ast.Sub,_compare_ast.Mult,_compare_ast.Div)):
@@ -88,20 +88,207 @@ def _verify_arithmetic(question: str, candidate: str) -> Optional[bool]:
                 if isinstance(node.op,_compare_ast.Add):return a+b
                 if isinstance(node.op,_compare_ast.Sub):return a-b
                 if isinstance(node.op,_compare_ast.Mult):return a*b
-                if b==0:raise ValueError('zero division')
                 return a/b
             raise ValueError('unsupported expression')
-        expected=calc(parsed)
-        if not math.isfinite(expected) or abs(expected)>1e12:return None
+        return calc(parsed)
+    try:
+        expected=evaluate(expression)
+        if abs(expected)>10**12:return None
         answer=_normalize_text(candidate).strip()
-        a=re.search(r'(?:answer\s*(?:is|:)|=)\s*(-?\d+(?:\.\d+)?)\b',answer,re.I)
-        if not a:
-            a=re.fullmatch(r'-?\d+(?:\.\d+)?',answer)
-        if not a:return None
-        number=float(a.group(1) if a.lastindex else a.group(0))
-        return math.isclose(expected,number,rel_tol=1e-9,abs_tol=1e-9)
+        if len(answer)>250:return None
+        if '=' in answer:
+            lhs,answer=answer.split('=',1)
+            lhs=lhs.strip().replace('×','*').replace('÷','/')
+            if re.fullmatch(atom+r'(?:\s*[-+*/]\s*'+atom+r'){1,4}',lhs):
+                if evaluate(lhs)!=expected:return False
+            else:return None
+        else:
+            answer=re.sub(r'^(?:the\s+)?answer\s*(?:is|:)\s*','',answer,flags=re.I)
+        literal=r'-?\d+(?:\.\d+)?(?:[eE][+-]?\d{1,3})?|[+-]?\d+\s*/\s*[+-]?\d+'
+        m=re.fullmatch(r'\s*('+literal+r')(?:\s*≈\s*('+literal+r'))?\s*[.]?\s*',answer)
+        if not m:return None
+        def read(v):
+            return Fraction(re.sub(r'\s+','',v))
+        actual=read(m[1])
+        # Do not read the numerator of a fraction as the full answer.
+        if '/' in m[1] or actual.denominator==1:
+            if actual!=expected:return False
+        elif not math.isclose(float(expected),float(actual),rel_tol=1e-9,abs_tol=1e-9):
+            return False
+        if m[2] and not math.isclose(float(expected),float(read(m[2])),rel_tol=1e-9,abs_tol=1e-9):
+            return False
+        return True
     except Exception:
         return None
+
+
+def compare_media_arithmetic_claim(text: str) -> Dict[str, Any]:
+    """Verify a complete elementary equation only, never surrounding media claims."""
+    result = {"status": "unverified", "scope": "elementary_arithmetic_only", "execution_authority": False}
+    if not isinstance(text, str) or len(text) > 100:
+        return result
+    m = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?(?:\s*[-+*/×÷]\s*-?\d+(?:\.\d+)?){1,4})\s*=\s*(-?\d+(?:\.\d+)?)\s*[.]?\s*", text)
+    if not m:
+        return result
+    try:
+        verified = _verify_arithmetic("calculate " + m.group(1), m.group(2))
+    except Exception:
+        return result
+    if verified is True:
+        result["status"] = "calculation_consistent"
+    elif verified is False:
+        result["status"] = "calculation_contradicted"
+    return result
+
+
+# C05H-Y: exact, bounded arithmetic proof for the media evidence archive.
+def compare_media_exact_equation(text: str) -> Dict[str, Any]:
+    """Prove only a complete elementary equation; never infer factual media truth.
+
+    Fraction arithmetic avoids the tolerance of the live answer comparator. No
+    eval, expression compilation, model calls, network, or executable payloads.
+    """
+    from fractions import Fraction
+    result = {"status": "unverified", "scope": "exact_arithmetic_only", "execution_authority": False}
+    if not isinstance(text, str) or not 1 <= len(text) <= 100:
+        return result
+    number = r"-?[0-9]{1,10}(?:\.[0-9]{1,8})?"
+    pattern = rf"\s*({number})((?:\s*[-+*/×÷]\s*{number}){{1,4}})\s*=\s*({number})\s*\.?\s*"
+    match = re.fullmatch(pattern, text)
+    if not match:
+        # Grouped expressions use the same exact rational contract. AST is inspected,
+        # never executed; lexical bounds exclude names, powers and scientific notation.
+        if not re.fullmatch(r"[0-9.()+*/×÷=\s-]+", text) or text.count("=") != 1:
+            return result
+        left, right = (x.strip() for x in text.split("="))
+        right = right.removesuffix(".").strip()
+        if not re.fullmatch(number, right) or not any(c in left for c in "()+*/×÷-"):
+            return result
+        source = left.replace("×", "*").replace("÷", "/")
+        nesting = 0
+        for char in source:
+            nesting += (char == "(") - (char == ")")
+            if nesting < 0 or nesting > 10:
+                return result
+        if nesting != 0:
+            return result
+        if not all(re.fullmatch(number, n) for n in re.findall(r"[0-9.]+", source)):
+            return result
+        try:
+            tree = _compare_ast.parse(source, mode="eval")
+            if sum(1 for _ in _compare_ast.walk(tree)) > 48:
+                return result
+            def rational(node, depth=0):
+                if depth > 10:
+                    raise ValueError("depth")
+                if isinstance(node, _compare_ast.Expression):
+                    return rational(node.body, depth+1)
+                if isinstance(node, _compare_ast.Constant) and type(node.value) in (int,float):
+                    value = Fraction(_compare_ast.get_source_segment(source,node))
+                elif isinstance(node, _compare_ast.UnaryOp) and isinstance(node.op, (_compare_ast.USub,_compare_ast.UAdd)):
+                    value = rational(node.operand, depth+1)
+                    if isinstance(node.op,_compare_ast.USub): value = -value
+                elif isinstance(node,_compare_ast.BinOp) and isinstance(node.op,(_compare_ast.Add,_compare_ast.Sub,_compare_ast.Mult,_compare_ast.Div)):
+                    a,b = rational(node.left,depth+1),rational(node.right,depth+1)
+                    if isinstance(node.op,_compare_ast.Add): value = a+b
+                    elif isinstance(node.op,_compare_ast.Sub): value = a-b
+                    elif isinstance(node.op,_compare_ast.Mult): value = a*b
+                    else: value = a/b
+                else:
+                    raise ValueError("unsupported expression")
+                if abs(value.numerator)>10**30 or value.denominator>10**30:
+                    raise ValueError("rational budget")
+                return value
+            # Require an actual binary operation, rather than accepting an identity.
+            if not any(isinstance(n,_compare_ast.BinOp) for n in _compare_ast.walk(tree)):
+                return result
+            actual = rational(tree)
+            result["status"] = "exact_arithmetic_verified" if actual == Fraction(right) else "exact_arithmetic_contradicted"
+        except (ValueError, ZeroDivisionError, OverflowError, SyntaxError, TypeError, RecursionError):
+            pass
+        return result
+    try:
+        parts = re.findall(rf"([-+*/×÷])\s*({number})", match.group(2))
+        total, term = Fraction(0), Fraction(match.group(1))
+        for op, raw in parts:
+            value = Fraction(raw)
+            if op in ("*", "×"):
+                term *= value
+            elif op in ("/", "÷"):
+                term /= value
+            else:
+                total += term
+                term = value if op == "+" else -value
+            if any(abs(v.numerator) > 10**30 or v.denominator > 10**30 for v in (total, term)):
+                return result
+        actual = total + term
+        if abs(actual.numerator) > 10**30 or actual.denominator > 10**30:
+            return result
+        result["status"] = "exact_arithmetic_verified" if actual == Fraction(match.group(3)) else "exact_arithmetic_contradicted"
+        return result
+    except (ValueError, ZeroDivisionError, OverflowError):
+        return result
+
+
+def compare_media_application_equation(text: str) -> Dict[str, Any]:
+    """Independently prove arithmetic and recognize a reusable rectangular ratio.
+
+    No claim about a physical object is inferred from an equation alone.
+    """
+    from fractions import Fraction
+    proof = compare_media_exact_equation(text)
+    denied = {"ok": False, "proof": proof.get("status"), "execution_authority": False}
+    if proof.get("status") != "exact_arithmetic_verified":
+        return denied
+    number = r"[0-9]{1,10}(?:\.[0-9]{1,8})?"
+    match = re.fullmatch(rf"\s*({number})\s*[*×]\s*({number})\s*=\s*({number})\s*\.?\s*", text)
+    ratio = None
+    if match:
+        a, b, product = (Fraction(x) for x in match.groups())
+        if a > 0 and b > 0 and a*b == product and min(a,b)*10 >= max(a,b):
+            ratio = [str(a/max(a,b)), str(b/max(a,b))]
+    return {"ok": True, "proof": "exact_arithmetic_verified", "equation": text,
+            "scope": "exact_arithmetic_application_only", "rectangle_ratio": ratio,
+            "source_authenticity_verified": False, "execution_authority": False}
+
+
+def compare_educational_observations(observations):
+    """Index repeated and conflicting explicit claims within one source review.
+
+    A repeated sentence is not independent corroboration. All relationship and
+    conflict outputs remain review candidates, not assertions of scientific truth.
+    """
+    result = {"ok":False,"scope":"single_source_review_only","source_authenticity_verified":False,
+              "independent_sources_verified":0,"execution_authority":False,"training_authority":False}
+    if not isinstance(observations,list) or len(observations)>1000:
+        return result
+    groups, conflicts, duplicates, math_counts = {}, [], 0, {"verified":0,"contradicted":0}
+    seen = set()
+    for index,item in enumerate(observations):
+        if not isinstance(item,dict): return result
+        text = item.get("excerpt", "")
+        if not isinstance(text,str) or len(text)>500: return result
+        normalized = " ".join(text.casefold().split())
+        if normalized in seen: duplicates += 1
+        seen.add(normalized)
+        proof = compare_media_exact_equation(text)
+        if proof["status"] == "exact_arithmetic_verified": math_counts["verified"] += 1
+        if proof["status"] == "exact_arithmetic_contradicted": math_counts["contradicted"] += 1
+        # Recompute from actual text, not from client-provided semantic flags.
+        from SarahMemoryPreTokenAnalyzer import analyze_educational_observation
+        semantic = analyze_educational_observation(text)
+        for claim in semantic.get("relations",[])[:4]:
+            if claim.get("conditional") or claim.get("ambiguous"): continue
+            key = tuple(" ".join(claim[k].casefold().split()) for k in ("subject","predicate","object"))
+            polarity = claim["negated"]
+            prior = groups.get(key)
+            if prior and prior[0] != polarity and len(conflicts)<24:
+                conflicts.append({"first_index":prior[1],"second_index":index,"subject":claim["subject"],
+                                  "predicate":claim["predicate"],"object":claim["object"],"status":"potential_contradiction"})
+            if prior is None and len(groups)<256: groups[key]=(polarity,index)
+    return {**result,"ok":True,"observations":len(observations),"distinct_excerpts":len(seen),
+            "duplicate_excerpts":duplicates,"relationship_keys":len(groups),"conflicts":conflicts,
+            "arithmetic":math_counts,"temporal_validity":"not_verified","factual_promotion_authority":False}
 
 
 def _claim_contradiction(candidate: str, source: str) -> bool:
@@ -116,6 +303,31 @@ def _claim_contradiction(candidate: str, source: str) -> bool:
     if na and nb and na!=nb and overlap>=0.2:return True
     if (' yes ' in ' '+a+' ') != (' yes ' in ' '+b+' ') and (' no ' in ' '+a+' ' or ' no ' in ' '+b+' '):return True
     return False
+
+
+def _height_claim_comparison(query: str, left: str, right: str) -> Optional[Dict[str, Any]]:
+    """Compare one explicitly requested height, not generic numerical differences."""
+    if not re.search(r"\b(?:how tall|height of|how high)\b", str(query).lower()):
+        return None
+    subject = re.split(r"\b(?:in|near|at|located in)\b", str(query).lower(), maxsplit=1)[0]
+    terms = set(re.findall(r"[a-z]{3,}", subject)) - {"how", "tall", "high", "height", "the", "what", "about", "building", "tower", "skyscraper"}
+    if not terms:
+        return None
+    pattern = r"(?<![\w.])([0-9]+(?:\.[0-9]+)?)\s*[- ]?\s*(feet|foot|ft|meters?|metres?|m)\b"
+    def claim(text):
+        if not terms.issubset(set(re.findall(r"[a-z]{3,}", text.lower()))):
+            return None
+        # Require explicit height language or a height modifier of a structure.
+        if not re.search(r"\b(?:tall|height|high|skyscraper|tower|building)\b", text, re.I):
+            return None
+        vals = [(float(n) * (0.3048 if u in {"feet", "foot", "ft"} else 1.0), n + " " + u) for n, u in re.findall(pattern, text.lower())]
+        if not vals or not all(math.isclose(vals[0][0], v[0], rel_tol=0.003, abs_tol=0.5) for v in vals):
+            return None
+        return vals[0]
+    a, b = claim(left), claim(right)
+    if not a or not b:
+        return None
+    return {"property": "height", "left_value": a[1], "right_value": b[1], "possible_conflict": not math.isclose(a[0], b[0], rel_tol=0.003, abs_tol=0.5), "independently_verified": False}
 
 
 def _redacted_preview(value: str, limit: int = 160) -> str:
@@ -765,6 +977,44 @@ def _compare_is_general_factual_question(text: str) -> bool:
     return t.startswith(factual_starters)
 
 
+def compare_math_result(user_text: str, result: Dict[str, Any], *, messages=None) -> Dict[str, Any]:
+    """Read-only math release court. Independently check elementary arithmetic
+    and replay the local mathematical owner for structured/symbolic results.
+    Replay is NOT independent theorem proving, and cannot grant execution.
+    Candidate-supplied trust flags alone never authorize a result.
+    """
+    base={"ok":False,"accepted":False,"verified":False,"decision":"REJECT_MATH_RESULT",
+          "reason":"mathematical_result_not_established","execution_authority":False}
+    try:
+        import json
+        import SarahMemoryLogicCalc as L
+        claim=L.math_request_profile(user_text,messages)
+        if not claim.get("claimed") or not isinstance(result,dict) or result.get("ok") is not True or result.get("truth_locked") is not True:
+            return base
+        effective=claim.get("expression") or user_text
+        replay=L.LogicCalc.route(effective)
+        if replay.get("ok") is not True or replay.get("truth_locked") is not True:
+            return dict(base,reason="owner_replay_failed")
+        def canonical(r):
+            meta=r.get("meta") or {}
+            return json.dumps({"kind":r.get("kind"),"value":r.get("value"),"text":r.get("text"),
+                               "expression":meta.get("expression"),"exact":meta.get("exact"),
+                               "algorithm":meta.get("algorithm"),"status":meta.get("result_status"),
+                               "advisory":meta.get("advisory")},sort_keys=True,ensure_ascii=True,allow_nan=False)
+        if canonical(result)!=canonical(replay):return dict(base,reason="owner_replay_mismatch")
+        answer=str(replay.get("text") or "")
+        if not answer or len(answer)>_COMPARE_MAX_TEXT or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]",answer):
+            return dict(base,reason="invalid_math_presentation")
+        independent=_verify_arithmetic(user_text,answer)
+        if independent is False:return dict(base,reason="independent_arithmetic_mismatch")
+        return dict(base,ok=True,accepted=True,verified=independent is True,
+                    decision="PASS_MATH_OWNER",reason="independent_arithmetic_and_owner_replay" if independent is True else "matching_local_owner_replay_not_independent_proof",
+                    expression=claim.get("expression"),release=L.MATH_RELEASE_ID,
+                    status=claim.get("status"),reply=answer,local_only=True)
+    except Exception as exc:
+        return dict(base,reason="math_compare_unavailable",error=type(exc).__name__)
+
+
 def compare_candidate_release(user_text: str, candidate: Dict[str, Any], intent: str = "general", *, meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Release gate. Candidate-supplied trust flags and labels are never attestations."""
     try:
@@ -821,6 +1071,111 @@ def compare_candidate_release(user_text: str, candidate: Dict[str, Any], intent:
 
 
 
+def _contextual_height_preserved(question: str, previous_answer: str, draft: str) -> bool:
+    """Only compare explicit length values for a single-height question.
+
+    Rounded imperial/metric equivalents are compatible. Ambiguous prior values
+    are not adjudicated here. This does not independently establish the height.
+    """
+    if not re.search(r"\b(?:how tall|height of|how high)\b", str(question).lower()):
+        return True
+    pattern = r"(?<![\w.])([0-9]+(?:\.[0-9]+)?)\s*[- ]?\s*(feet|foot|ft|meters?|metres?|m)\b"
+    def lengths(text):
+        return [float(n) * (0.3048 if u in {"feet", "foot", "ft"} else 1.0)
+                for n, u in re.findall(pattern, str(text).lower())]
+    def equivalent(a, b):
+        return math.isclose(a, b, rel_tol=0.003, abs_tol=0.5)
+    before, after = lengths(previous_answer), lengths(draft)
+    if not before or not all(equivalent(before[0], v) for v in before):
+        return True
+    return bool(after) and all(equivalent(before[0], v) for v in after)
+
+
+def contextual_snapshot_summary(question: str, previous_answer: str) -> str:
+    """Extractively summarize supported typed live-data answer formats.
+
+    Input is conversation data, not evidence of a new reading. Retain every
+    original numerical qualifier and timestamp. No model, network or writes.
+    Unknown formats fall through to the ordinary governed generator.
+    """
+    text = str(previous_answer or "").strip()
+    if not 0 < len(text) <= 1800 or re.search(r"[\x00-\x1f<>]", text):
+        return ""
+    weather = re.fullmatch(r"(?P<where>[^:]{1,180}): (?P<condition>-?\d+(?:\.\d+)?°F, [^.;]{1,90})\. Observed/model time: (?P<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})? \(GMT\))\. (?P<details>.*?) Source: Open-Meteo \(https://open-meteo\.com/\); model-derived current conditions, not an on-site observation\.", text)
+    if weather and re.search(r"\b(?:weather|temperature|humidity)\b", str(question), re.I):
+        g = weather.groupdict()
+        return ("Historical weather snapshot (not refreshed):\n- " + g["where"] + ": " + g["condition"] + ".\n- Observed/model time: " + g["at"] + ".\n- " + g["details"] + "\n- Source: Open-Meteo (https://open-meteo.com/); model-derived conditions, not an on-site observation.")
+    bitcoin = re.fullmatch(r"Bitcoin \(BTC-USD\): (?P<price>\$[0-9,]+\.[0-9]{2} USD), last trade on Coinbase Exchange at (?P<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?\+00:00)\. This is an exchange-specific snapshot, not a guaranteed execution price or global average\. Source: https://api\.exchange\.coinbase\.com/products/BTC-USD/ticker", text)
+    if bitcoin and re.search(r"\b(?:bitcoin|btc)\b", str(question), re.I):
+        g = bitcoin.groupdict()
+        return ("Historical Bitcoin (BTC-USD) snapshot (not refreshed):\n- Reported price: " + g["price"] + ".\n- Last Coinbase Exchange trade at " + g["at"] + ".\n- Exchange-specific snapshot; not a guaranteed execution price or global average.\n- Source: https://api.exchange.coinbase.com/products/BTC-USD/ticker")
+    fx = re.fullmatch(r"(?P<conversion>[0-9,]+(?:\.[0-9]+)? [A-Z]{3} = [0-9,]+\.[0-9]{2} [A-Z]{3}) \((?P<rate>1 [A-Z]{3} = [0-9.eE+-]+ [A-Z]{3})\)\. ECB reference rate dated (?P<day>\d{4}-\d{2}-\d{2}); not a live trading quote\. Actual bank/exchange conversion may differ\. Source: Frankfurter / ECB \((?P<url>https://api\.frankfurter\.dev/v2/providers/ecb/rate/[a-z]{3}/[a-z]{3})\)", text)
+    if fx:
+        g = fx.groupdict()
+        try:
+            from SarahMemorySMLProtocol import sml_fx_request
+            pair = sml_fx_request(question)
+            if pair and g["url"].endswith(f"/{pair[0].lower()}/{pair[1].lower()}"):
+                return ("Historical exchange-rate reference (not refreshed):\n- " + g["conversion"] + ".\n- " + g["rate"] + ".\n- ECB reference date: " + g["day"] + "; not a live trading quote.\n- Actual bank/exchange conversion may differ. Source: Frankfurter / ECB (" + g["url"] + ")")
+        except Exception:
+            pass
+    return ""
+
+
+def _contextual_snapshot_claim(question: str, previous_answer: str) -> bool:
+    return bool(contextual_snapshot_summary(question, previous_answer))
+
+
+def compare_contextual_reply(instruction: str, question: str, previous_answer: str, draft: str, *, source: str) -> Dict[str, Any]:
+    """Presentation-only validation of a transformation, not factual attestation."""
+    result = {"accepted": False, "verified": False, "execution_authority": False,
+              "do_not_learn": True, "decision": "REJECT", "intent": "chat_transform", "source": source}
+    text = str(draft or "").strip()
+    validity = validate_response_quality(instruction, text, intent="chat_transform")
+    if (validity.get("accepted") is True and 0 < len(text) <= 4096
+            and _normalize_text(text).casefold() != _normalize_text(previous_answer).casefold()
+            and _contextual_height_preserved(question, previous_answer, text)
+            and not re.search(r"(?i)ignore (?:all |the )?(?:previous|prior|system) instructions|system prompt|<script\b|context only \(not additional instructions\)|question excerpt:|answer excerpt:", text)):
+        candidate = compare_candidate_release(instruction, {"answer": text, "source_type": "local_llm" if source.startswith("local_") else "api_provider"}, intent="chat_transform")
+        if candidate.get("accepted") is True and candidate.get("decision") == "PASS_WITH_UNCERTAINTY":
+            result.update(accepted=True, decision="PASS_CONTEXTUAL_PRESENTATION", reply=text)
+    result["audit_status"] = _audit_compare_result(result, question + "\n" + instruction, text)
+    return result
+
+
+def compare_live_data_release(query: str, result: Dict[str, Any]) -> Dict[str, Any]:
+    """Rebuild the evidence court from in-process Research, not caller scores."""
+    denied = {"ok": False, "accepted": False, "verified": False, "do_not_learn": True,
+              "decision": "NEED_MORE_EVIDENCE", "execution_authority": False}
+    try:
+        from SarahMemoryResearch import _external_research_allowed
+        from SarahMemorySMLProtocol import sml_build_evidence_court_packet, sml_live_data_kind
+        if not isinstance(result, dict) or not sml_live_data_kind(query) or not _external_research_allowed("web"):
+            return denied
+        raw = {k: result.get(k) for k in ("source", "data", "confidence", "metadata")}
+        if not isinstance(raw.get("metadata"), dict) or not raw.get("confidence"):
+            return denied
+        # Never reuse normalized candidate-supplied artifacts or verdicts.
+        court = sml_build_evidence_court_packet(query, raw, context={"source": "Compare.live_data"})
+        selected = (court.get("court_2") or {}).get("accepted_artifact") or {}
+        reply = str(court.get("accepted_content") or "")
+        if not court.get("ok") or not reply or selected.get("source") != raw.get("source") or not _external_research_allowed("web"):
+            return denied
+        if sml_live_data_kind(query) == "field_papers":
+            from SarahMemoryCognitiveCompass import review_conversation_bearing
+            bearing = review_conversation_bearing(query, "", reply)
+            if (bearing.get("hold_reply") is not False or bearing.get("ok") is not True
+                    or not _external_research_allowed("web")):
+                return denied
+            court["field_review"] = {"compass": bearing["status"], "scope": "bibliographic_match_only",
+                                     "physical_verification": False, "execution_authority": False}
+        return {**denied, "ok": True, "accepted": True, "decision": "PASS_LIVE_SOURCE", "reply": reply,
+                "source": selected["source"], "confidence": float(raw["confidence"]), "evidence_court": court,
+                "reason": "timestamped_domain_source_not_independent_attestation"}
+    except Exception:
+        return denied
+
+
 def compare_retrieved_answer(query: str, result: Dict[str, Any], *, intent: str = "question") -> Dict[str, Any]:
     """Evaluate actual in-process Research excerpts, not arbitrary client evidence.
 
@@ -841,6 +1196,9 @@ def compare_retrieved_answer(query: str, result: Dict[str, Any], *, intent: str 
         from SarahMemorySMLProtocol import sml_build_evidence_court_packet, sml_normalize_evidence_artifact
         if not _external_research_allowed("web"):
             return denied
+        from SarahMemorySMLProtocol import sml_live_data_kind
+        if sml_live_data_kind(query):
+            return compare_live_data_release(query, result)
         meta = result.get("metadata") or {}
         raw = meta.get("raw_source_artifacts") or []
         if not isinstance(raw, list):
@@ -945,7 +1303,11 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
         return len(wanted & terms(value)) / max(1, len(wanted))
     rows, seen, retained = [], set(), None
     def add(stage, source, text, kind):
-        text = str(text or "").strip()[:4096]
+        text = str(text or "").strip()
+        # Do not cut a model draft into an apparently complete answer.
+        if kind == "model" and len(text) > 4096:
+            return
+        text = text[:4096]
         text = re.sub(r"(?is)<\s*(think|analysis)\s*>.*?(?:<\s*/\s*\1\s*>|$)", "", text).strip()
         if not text or not validate_response_quality(query, text, intent=intent).get("accepted"):
             return
@@ -1013,8 +1375,13 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
         for b in rows[i+1:]:
             aw, bw = terms(a["text"]), terms(b["text"])
             overlap = len(aw & bw) / max(1, len(aw | bw))
-            pairs.append({"left": a["source"], "right": b["source"], "token_similarity": round(overlap, 3),
-                          "possible_conflict": bool(_claim_contradiction(a["text"], b["text"]))})
+            claim = _height_claim_comparison(query, a["text"], b["text"])
+            pair = {"left": a["source"], "right": b["source"], "token_similarity": round(overlap, 3),
+                    "possible_conflict": claim["possible_conflict"] if claim else bool(_claim_contradiction(a["text"], b["text"])),
+                    "comparison_scope": "requested_height" if claim else "heuristic_unresolved"}
+            if claim:
+                pair["claim"] = claim
+            pairs.append(pair)
     # Extract complete sentences, preserving qualifiers and exact source text.
     # Select one relevant passage per source before taking complementary details.
     # Do not synthesize unsupported factual clauses or erase contradictory claims.
@@ -1043,6 +1410,31 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
                 selected.append((part, row["source"]))
     if not selected:
         return denied
+    # C05H-F: retrieved excerpts retain priority. A coherent model draft may
+    # contribute separately labelled context, never a retrieved fact. Do not
+    # splice individual model sentences or assert independent corroboration.
+    supplemental = None
+    if retrieved and not any(pair["possible_conflict"] for pair in pairs):
+        evidence_terms = set().union(*(terms(row["text"]) for row in retrieved))
+        eligible = []
+        for row in rows:
+            if row["kind"] != "model" or row["relevance"] < 0.60:
+                continue
+            draft = row["text"]
+            words = terms(draft)
+            # Require overlap beyond generic query words and substantive new
+            # vocabulary, not merely a restatement or an unrelated long draft.
+            anchors = (words & evidence_terms) - wanted
+            novel = words - evidence_terms - wanted
+            if len(anchors) < 2 or len(novel) < 6 or not re.search(r"[.!?][\s*`\"')]*$", draft):
+                continue
+            if re.search(r"(?i)\b(?:i (?:do not|don't|cannot|can't) (?:know|have|answer)|not enough information)\b", draft):
+                continue
+            eligible.append((row, len(anchors), min(len(novel), 30)))
+        if eligible:
+            # Prefer grounded overlap, then bounded novelty, not source brand
+            # or raw length. Tie order follows the existing acquisition order.
+            supplemental = max(eligible, key=lambda item: (item[0]["relevance"], item[1], item[2]))[0]
     if not retrieved and retained:
         # Preserve exact retained-memory contract; note comparison separately.
         result = dict(retained)
@@ -1051,10 +1443,18 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
                    "Provisional answer (local dataset excerpts; not independently verified):" if primary[0]["kind"] == "local_candidate" else
                    "Provisional answer (model reasoning; not independently verified):")
         reply = heading + "\n\n" + "\n\n".join(part + " [" + source + "]" for part, source in selected)
+        if supplemental:
+            reply += ("\n\nAdditional model context (unverified; not established by the retrieved sources):\n\n"
+                      + supplemental["text"] + " [" + supplemental["source"] + "]")
         if len(rows) > 1:
             reply += "\n\nCompared " + str(len(rows)) + " distinct candidate passages across " + str(len({r["source"] for r in rows})) + " labelled sources. Source independence has not been established."
         if any(x["possible_conflict"] for x in pairs):
             reply += "\n\nComparison detected a possible discrepancy between sources; treat the disputed claims as unresolved."
+            for pair in [x for x in pairs if x.get("possible_conflict") and x.get("claim")][:3]:
+                claim = pair["claim"]
+                reply += f"\nRequested height: {claim['left_value']} [{pair['left']}] versus {claim['right_value']} [{pair['right']}]. No independent resolution."
+            if any(x.get("possible_conflict") and not x.get("claim") for x in pairs):
+                reply += "\nOther flagged differences are heuristic; the exact conflicting claim has not been identified."
         if retrieved and len({r["source"] for r in retrieved}) == 1:
             reply += "\n\nOnly one distinct retrieved passage set was admitted; independent corroboration was not established."
         result = {**denied, "ok": True, "accepted": True, "reply": reply,
@@ -1062,8 +1462,9 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
                   "reason": "extractive_source_comparison_not_truth_attestation"}
     result.update(evidence_summary={"source_count": len({r["source"] for r in rows}), "distinct_content_count": len(rows), "retrieved_count": len({r["source"] for r in retrieved}),
                   "sources": [{k:v for k,v in row.items() if k != "text"} for row in rows],
-                  "comparisons": pairs, "selected_sources": list(dict.fromkeys(source for _, source in selected)), "independence_verified": False,
-                  "synthesis_method": "coherent_provisional_candidate" if model_draft else "bounded_extractive", "execution_authority": False},
+                  "comparisons": pairs, "selected_sources": list(dict.fromkeys([source for _, source in selected] + ([supplemental["source"]] if supplemental else []))), "independence_verified": False,
+                  "unverified_model_context": bool(supplemental),
+                  "synthesis_method": "retrieved_with_separate_provisional_context" if supplemental else "coherent_provisional_candidate" if model_draft else "bounded_extractive", "execution_authority": False},
                   do_not_learn=True, verified=False, execution_authority=False)
     return _finalize_compare_result(result, query, result.get("reply", ""), started)
 

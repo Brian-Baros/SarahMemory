@@ -2386,11 +2386,11 @@ class SarahMemoryNAILDERuntime:
         low = raw.lower()
         if any(tok in low for tok in ("todo:", "todo ", "fixme", "implement later", "placeholder business logic")):
             errors.append("unfinished_placeholder_detected")
-        if language == "python" and raw.strip():
+        if language == "python" and raw.strip() and raw_bytes <= _MAX_UNIVERSAL_TEXT_FILE_BYTES:
             try:
-                ast.parse(raw, filename=path)
-            except SyntaxError as exc:
-                errors.append(f"python_syntax:{exc.msg}:line_{exc.lineno}")
+                compile(raw, filename=path, mode="exec", dont_inherit=True)
+            except (SyntaxError, ValueError, OverflowError) as exc:
+                errors.append(f"python_syntax:{getattr(exc, 'msg', str(exc))}:line_{getattr(exc, 'lineno', None)}")
         elif language == "json" and raw.strip():
             try:
                 json.loads(raw)
@@ -3283,6 +3283,10 @@ def run_game(context=None):
         saved = []
         for rel_path, content in files.items():
             saved.append(self.save_workspace_file({"workspace_id": workspace_id, "path": rel_path, "content": content}))
+        if not files or any(not isinstance(item, dict) or item.get("ok") is not True for item in saved):
+            return {"ok": False, "schema": "SarahMemory.nailde.code_draft.v3", "workspace_id": workspace_id,
+                    "error": "sandbox_source_save_failed", "saved": saved, "sandbox_only": True,
+                    "execution_authority": False}
         addon_package = self._build_universal_addon_package(workspace_id, spec, synthesis, files)
         if not addon_package.get("ok"):
             return {
@@ -3295,7 +3299,23 @@ def run_game(context=None):
         spec["addon_runtime"] = addon_package.get("runtime") or {}
         package_file_paths = [str(row.get("path") or "") for row in list((self.workspace_files({"workspace_id": workspace_id}).get("files") or [])) if str(row.get("path") or "").startswith("sandbox/addon_package/")]
         mission = self.agent_mission({"workspace_id": workspace_id, "goal": prompt, "mission_type": "code_generation_review", "target_files": list(files.keys())})
-        validation = self.validate_text_artifacts({"workspace_id": workspace_id, "paths": sorted(set(list(files.keys()) + package_file_paths))})
+        expected_paths = sorted(set(list(files.keys()) + package_file_paths))
+        # The validator is bounded to 80 files per call. Validate every candidate
+        # in bounded batches, not just the first batch of a large package.
+        batches = [self.validate_text_artifacts({"workspace_id": workspace_id, "paths": expected_paths[i:i+80]})
+                   for i in range(0, len(expected_paths), 80)]
+        results = [row for batch in batches for row in batch.get("results", [])]
+        validation = {"ok": bool(batches) and all(batch.get("ok") is True for batch in batches)
+                      and len(results) == len(expected_paths)
+                      and {str(row.get("path")) for row in results if row.get("ok") is True} == set(expected_paths),
+                      "schema": "SarahMemory.nailde.validation.text.v1", "workspace_id": workspace_id,
+                      "results": results, "problems": [v for batch in batches for v in batch.get("problems", [])],
+                      "tasks": [v for batch in batches for v in batch.get("tasks", [])],
+                      "execution_authority": False, "live_runtime_verified": False}
+        if not validation["ok"]:
+            return {"ok": False, "schema": "SarahMemory.nailde.code_draft.v3", "workspace_id": workspace_id,
+                    "error": "sandbox_candidate_validation_failed", "validation": validation,
+                    "saved": saved, "sandbox_only": True, "execution_authority": False}
         install_plan = self.addon_install_plan({"workspace_id": workspace_id})
         packet = {
             "ok": True,
@@ -4043,6 +4063,9 @@ def run_game(context=None):
             return created
         workspace_id = str((created.get("workspace") or {}).get("workspace_id") or "")
         draft = self.natural_language_code_draft({"workspace_id": workspace_id, "prompt": goal, "target": payload.get("target") or "extreme_workbench_addon"})
+        if not draft.get("ok"):
+            return {"ok": False, "error": "sandbox_draft_failed", "workspace_id": workspace_id,
+                    "draft": draft, "sandbox_only": True, "execution_authority": False}
         graph = {
             "schema": "SarahMemory.nailde.graph.v1",
             "nodes": [

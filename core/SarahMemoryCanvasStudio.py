@@ -876,6 +876,81 @@ class LocalImageGenerationBackend:
         self.execution_authority = False
         self.network_authority = False
 
+    _registry_generation_lock = threading.Lock()
+
+    @staticmethod
+    def _registry_selection():
+        # Registry owns model selection. Do not scan, download, or mutate it here.
+        try:
+            from SarahMemoryLLM import get_active_model_record
+            record = get_active_model_record("image_generation", refresh=False)
+            if (record.get("installed") and not record.get("missing")
+                    and record.get("active_allowed", True) is not False
+                    and record.get("adapter_type") == "diffusers"
+                    and record.get("path") and os.path.isdir(record["path"])):
+                return record
+        except Exception:
+            pass
+        return {}
+
+    def _generate_registry_model(self, manifest: Dict[str, Any]) -> Dict[str, Any]:
+        """Explicit local Diffusers candidate, one GPU job, no remote/custom code."""
+        failed = {"ok": False, "status": "local_image_model_unavailable", "provider": "local_registry_diffusers",
+                  "artifact_type": ARTIFACT_FAILED, "network_used": False, "execution_authority": False}
+        rec = self._registry_selection()
+        if not rec:
+            return failed
+        if not self._registry_generation_lock.acquire(blocking=False):
+            return dict(failed, status="local_image_model_busy")
+        pipe = None
+        try:
+            width, height = int(manifest["width"]), int(manifest["height"])
+            if min(width, height) < 256 or max(width, height) > 1024 or width % 8 or height % 8:
+                return dict(failed, status="local_image_dimensions_unsupported")
+            model_index = Path(rec["path"]) / "model_index.json"
+            if not model_index.is_file() or model_index.stat().st_size > 65536:
+                return dict(failed, status="local_image_model_index_invalid")
+            spec = json.loads(model_index.read_text(encoding="utf-8"))
+            allowed = {"StableDiffusionPipeline", "StableDiffusionXLPipeline", "FluxPipeline"}
+            name = spec.get("_class_name")
+            if name not in allowed:
+                return dict(failed, status="local_image_pipeline_unsupported")
+            # Reject custom component libraries rather than importing code from weights.
+            for key, value in spec.items():
+                if not key.startswith("_") and isinstance(value, list) and value and value[0] not in {None, "diffusers", "transformers", "stable_diffusion", "stable_diffusion_xl"}:
+                    return dict(failed, status="local_image_custom_component_rejected")
+            import torch
+            import diffusers
+            if not torch.cuda.is_available():
+                return dict(failed, status="local_image_cuda_unavailable")
+            if torch.cuda.mem_get_info()[0] < 6 * 1024**3:
+                return dict(failed, status="local_image_gpu_memory_insufficient")
+            cls = getattr(diffusers, name)
+            pipe = cls.from_pretrained(rec["path"], local_files_only=True, use_safetensors=True,
+                                       torch_dtype=torch.float16)
+            pipe = pipe.to("cuda")
+            prompt = str(manifest.get("prompt") or "")[:8192]
+            style = str(manifest.get("style") or "default")[:100]
+            if style != "default":
+                prompt += ", visual style: " + style
+            steps = 4 if name == "FluxPipeline" else 25
+            with torch.inference_mode():
+                generated = pipe(prompt=prompt, width=width, height=height, num_inference_steps=steps)
+            if getattr(generated, "nsfw_content_detected", None) and any(generated.nsfw_content_detected):
+                return dict(failed, status="local_image_safety_rejected")
+            image = generated.images[0]
+            stream = BytesIO()
+            image.save(stream, format="PNG")
+            data = stream.getvalue()
+            _check_image_header(data)
+            return dict(failed, ok=True, status=ARTIFACT_UNVERIFIED, artifact_type=ARTIFACT_UNVERIFIED,
+                        image_bytes=data, mime="image/png")
+        except Exception as exc:
+            return dict(failed, status="local_image_model_failed", error=type(exc).__name__)
+        finally:
+            del pipe
+            self._registry_generation_lock.release()
+
     def capabilities(self) -> Dict[str, Any]:
         available = []
         for module_name, function_names in self.MODULE_FUNCTIONS:
@@ -890,7 +965,8 @@ class LocalImageGenerationBackend:
             "ok": True,
             "backend": self.name,
             "available_hooks": available,
-            "available": bool(available),
+            "available": bool(available or self._registry_selection()),
+            "registry_model_selected": bool(self._registry_selection()),
             "local_first": True,
             "network_authority": False,
             "execution_authority": False,
@@ -931,6 +1007,8 @@ class LocalImageGenerationBackend:
         height = int(manifest.get("height") or DEFAULT_CANVAS_HEIGHT)
         style = str(manifest.get("style") or "default")
         quality = str(manifest.get("quality") or "standard")
+        if self._registry_selection():
+            return self._generate_registry_model(manifest)
         attempted: List[str] = []
         for module_name, function_names in self.MODULE_FUNCTIONS:
             try:
@@ -3468,6 +3546,15 @@ class CanvasStudio:
             if api_result.get("ok") and api_result.get("image_bytes"):
                 generation = api_result
 
+        if not generation and not allow_placeholder_preview:
+            result = {"ok": False, "accepted": False, "status": "image_backend_unavailable",
+                      "artifact_type": ARTIFACT_FAILED, "canvas": None, "manifest": manifest,
+                      "attempts": attempts, "verification": None,
+                      "failure_reason": "; ".join(str(a.get("status") or "unavailable") for a in attempts[:4]) or "no_real_image_backend",
+                      "execution_authority": False}
+            self.last_generation_result = result
+            return result
+
         # Final fallback is explicitly a placeholder preview, never verified generation.
         if not generation:
             img_bytes, mime = self._generate_offline_fallback(prompt_text, width, height, style=str(manifest.get("style") or "default"))
@@ -3604,6 +3691,43 @@ class CanvasStudio:
         else:
             logging.info(f"[CanvasStudio] Image generation accepted: {status} via {provider}")
         return result
+
+    def preview_world_building(self, design: Dict[str, Any], *, reference_receipts: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Bind the last studio-verified art to an original bounded world concept.
+
+        References are provenance pointers for later independent review, not
+        permission to copy a design or proof of research. Never writes the world.
+        """
+        denied = {"ok": False, "schema": "SarahMemory.canvas.world_preview.v1", "execution_authority": False,
+                  "world_mutation_authority": False, "production_learning_authority": False}
+        result = self.last_generation_result
+        if not isinstance(result, dict) or result.get("ok") is not True or result.get("accepted") is not True or result.get("artifact_type") != ARTIFACT_VERIFIED or result.get("placeholder_preview") is not False:
+            return {**denied, "reason": "studio_verified_art_required"}
+        manifest, verification = result.get("manifest"), result.get("verification")
+        if not isinstance(manifest, dict) or not isinstance(verification, dict) or verification.get("status") != "verified" or verification.get("ok") is not True:
+            return {**denied, "reason": "verification_missing"}
+        checks = verification.get("checks")
+        if not isinstance(checks, list) or not checks or not all(isinstance(c, dict) and c.get("passed") is True for c in checks):
+            return {**denied, "reason": "verification_checks_failed"}
+        if not any(c.get("name") == "expected_subjects" and c.get("passed") is True for c in checks):
+            return {**denied, "reason": "subject_verification_required"}
+        digest = result.get("image_sha256")
+        manifest_hash = manifest.get("manifest_hash")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or not isinstance(manifest_hash, str) or manifest_hash != _stable_json_hash({k: v for k, v in manifest.items() if k != "manifest_hash"}):
+            return {**denied, "reason": "artifact_or_manifest_integrity_missing"}
+        refs = [] if reference_receipts is None else reference_receipts
+        if not isinstance(refs, list) or len(refs) > 8 or not all(isinstance(x, str) and re.fullmatch(r"rcpt_[0-9a-f]{32}", x) for x in refs):
+            return {**denied, "reason": "invalid_reference_receipts"}
+        try:
+            from SarahMemoryWorld import evaluate_world_creative_preview
+            world = evaluate_world_creative_preview(design)
+        except Exception:
+            return {**denied, "reason": "world_preview_unavailable"}
+        if world.get("ok") is not True:
+            return {**denied, "reason": world.get("reason", "world_design_rejected"), "world": world}
+        return {**denied, "ok": True, "status": "candidate_only", "image_sha256": digest,
+                "manifest_hash": manifest_hash, "reference_receipts": list(dict.fromkeys(refs)),
+                "references_independently_verified": False, "world": world, "requires_review": True}
 
     def _try_generate_via_sarahmemory_api(
         self,
@@ -4007,6 +4131,50 @@ class CanvasStudio:
             "hardware_control": False,
         }
 
+
+
+def design_from_verified_media_ratio(proof):
+    """Original deterministic scene-only architectural draft from a proven ratio."""
+    from fractions import Fraction
+    from SarahMemoryCompare import compare_media_application_equation
+    denied = {"ok": False, "execution_authority": False, "reason": "verified_rectangle_ratio_required"}
+    if not isinstance(proof, dict):
+        return denied
+    checked = compare_media_application_equation(proof.get("equation"))
+    if checked != proof or not checked.get("ok") or not checked.get("rectangle_ratio"):
+        return denied
+    a,b = map(Fraction, checked["rectangle_ratio"])
+    # Fit an original model to the existing World plot envelope; no physical units.
+    width, depth = float(a), float(b)
+    return {"ok": True, "scope": "original_scene_design_only", "execution_authority": False,
+            "design": {"style":"arcade", "floors":1, "width":width, "depth":depth,
+                       "floorHeight":0.6, "parts":8, "era":2},
+            "basis": "proven multiplication applied as a dimensionless aspect ratio",
+            "physical_model_validated": False}
+
+
+def render_verified_scene_mesh(proof, design):
+    """Generate an original closed box mesh (OBJ), scene units only, no file writes."""
+    import hashlib, math
+    draft = design_from_verified_media_ratio(proof)
+    denied = {"ok":False,"execution_authority":False}
+    if not draft.get("ok") or not isinstance(design,dict): return denied
+    try:
+        w,d,h = (design[k] for k in ("width","depth","floorHeight"))
+        if (not all(type(v) in (int,float) and math.isfinite(v) and 0<v<=1.08 for v in (w,d,h))
+                or design.get("floors")!=1 or not .5<=h<=.7
+                or not math.isclose(w/d,draft["design"]["width"]/draft["design"]["depth"],rel_tol=1e-10)):
+            return denied
+        vertices=[(-w/2,0,-d/2),(w/2,0,-d/2),(w/2,0,d/2),(-w/2,0,d/2),
+                  (-w/2,h,-d/2),(w/2,h,-d/2),(w/2,h,d/2),(-w/2,h,d/2)]
+        faces=[(1,2,3,4),(5,8,7,6),(1,5,6,2),(2,6,7,3),(3,7,8,4),(4,8,5,1)]
+        obj="# SarahMemory original virtual footprint mesh; not physical engineering\no SarahMemoryScene\n"
+        obj += "".join("v %.9f %.9f %.9f\n"%v for v in vertices)
+        obj += "".join("f %d %d %d %d\n"%f for f in faces)
+        return {"ok":True,"format":"obj","content":obj,"sha256":hashlib.sha256(obj.encode("ascii")).hexdigest(),
+                "scope":"virtual_scene_mesh_only","execution_authority":False,"physical_model_validated":False}
+    except (KeyError,TypeError,ValueError,ZeroDivisionError,OverflowError):
+        return denied
 
 
 def get_canvas_studio_capabilities() -> Dict[str, Any]:

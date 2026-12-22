@@ -313,13 +313,13 @@ def _panel_authorize_capture(kind: str, *, local_ui_consent: bool = False) -> bo
 
 
 def _panel_verified_glb(path: str, root: str) -> bool:
-    # The enterprise AvatarBuilder is the existing geometry/asset verification owner.
+    # AvatarGenerate owns the existing read-only GLB inspection contract.
     try:
         resolved_root = Path(root).resolve()
         resolved = Path(path).resolve(strict=True)
         if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
             return False
-        import SarahMemoryAvatarBuilder as builder
+        import SarahMemoryAvatarGenerate as builder
         if str(getattr(builder, 'MODULE_VERSION', '')) != '9.1.0a':
             return False
         inspector = getattr(builder, '_read_glb_header', None)
@@ -531,6 +531,7 @@ class AvatarPanelState:
         if skin and skin.lower() != 'default' and skin not in {'.', '..'} and '/' not in skin and '\\' not in skin:
             options.append(os.path.join(base, skin, model_file))
         options += [os.path.join(base, name) for name in ('SarahMemoryAvatar_RigBootstrap.glb', 'sarahmemory_3d_avatar.glb', 'sarahmemory_happy_face_ball.glb')]
+        options += [os.path.join(base, quality, "SarahMemoryAvatar_RigBootstrap.glb") for quality in ("low", "high")]
         for candidate in options:
             if _panel_verified_glb(candidate, base):
                 return candidate
@@ -540,7 +541,7 @@ class AvatarPanelState:
         """Return the frontend 3D avatar spec packet used by the V9 Avatar Panel."""
         with self._lock:
             model_path = self.get_avatar_3d_model_path()
-            model_file = os.path.basename(model_path)
+            model_file = os.path.relpath(model_path, self.get_avatar_3d_dir()).replace(os.sep, "/")
             exists = _panel_verified_glb(model_path, self.get_avatar_3d_dir())
             loader_state = "3D_READY_VALIDATED_MESH" if exists else "3D_FAILED_FALLBACK_GOLD_REFERENCE"
             if self._avatar_type == "3d" and self._avatar_3d_loader_state == "3D_LOADING" and exists:

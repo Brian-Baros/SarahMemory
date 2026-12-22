@@ -1253,6 +1253,22 @@ def get_emotional_metrics() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # RHYTHM COGNITION BRIDGE - v9.0.0
 # ---------------------------------------------------------------------------
+def world_music_affect(*, daylight: int, weather: str, motion: bool) -> Dict[str, Any]:
+    """Synthetic World presentation affect; no personal state, I/O, or authority."""
+    if type(daylight) is not int or not 0 <= daylight <= 100 or type(motion) is not bool or weather not in ("clear", "cloudy", "rain", "storm"):
+        raise ValueError("invalid_world_music_affect")
+    if weather == "storm":
+        mood, valence, arousal = "tense", -.5, .72
+    elif weather == "rain":
+        mood, valence, arousal = "reflective", -.45, .22
+    elif daylight < 35:
+        mood, valence, arousal = "calm", .15, .18
+    else:
+        mood, valence, arousal = "bright", .65, .45 + (.25 if motion else 0)
+    return {"source": "SarahMemoryAdaptive.world_music_affect", "mood": mood,
+            "valence": valence, "arousal": arousal, "execution_authority": False}
+
+
 def get_adaptive_rhythm_basis(context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Read-only rhythm basis: tempo evidence, never urgency-based authority.
 

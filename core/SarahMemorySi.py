@@ -215,6 +215,11 @@ _APP_ALIASES = {
     "code": "code",
     "file explorer": "explorer",
     "explorer": "explorer",
+    "vlc": "vlc",
+    "vlc player": "vlc",
+    "vlc media player": "vlc",
+    "videolan": "vlc",
+    "video lan": "vlc",
 }
 
 def _normalize_app_alias(app_name: str) -> str:
@@ -290,6 +295,25 @@ def wait_for_application_window(app_name: str, timeout: float = 10.0, poll_s: fl
         time.sleep(max(0.05, float(poll_s or 0.0)))
     return False
 
+def discover_vlc_player() -> Dict[str, Any]:
+    """Read-only, bounded local VLC presence check. Never launch or load its DLLs."""
+    if os.name == "nt":
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
+            base = os.environ.get(variable)
+            if not base:
+                continue
+            candidate = Path(base) / "VideoLAN" / "VLC" / "vlc.exe"
+            if candidate.is_file():
+                return {"available": True, "path": str(candidate), "source": "videolan_install_path"}
+    try:
+        candidate = shutil.which("vlc") or shutil.which("vlc.exe")
+        if candidate and Path(candidate).is_file():
+            return {"available": True, "path": str(candidate), "source": "system_path"}
+    except (OSError, ValueError):
+        pass
+    return {"available": False, "path": None, "source": "not_found_in_bounded_search"}
+
+
 def smart_app_search(app_name: str) -> Dict[str, Any]:
     canonical = _normalize_app_alias(app_name)
     resolved = get_app_path(canonical)
@@ -311,6 +335,11 @@ def smart_app_search(app_name: str) -> Dict[str, Any]:
                 cache_app_path(canonical, resolved)
             except Exception:
                 pass
+    if not resolved and canonical == 'vlc':
+        detected = discover_vlc_player()
+        if detected["available"]:
+            resolved = detected["path"]
+            source = detected["source"]
     if not resolved and os.name == 'nt':
         fallback_map = {
             'winword': 'WINWORD.EXE',

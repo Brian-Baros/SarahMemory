@@ -254,11 +254,21 @@ def _ack_signal(s: requests.Session, base: str, node_id: str, sig_id: str, timeo
     r.raise_for_status()
 
 
+_MCP_LAST_DIAGNOSTICS = None
+
+
+def get_mcp_diagnostics_snapshot():
+    """Last completed explicit MCP suite in this process; no network calls."""
+    return dict(_MCP_LAST_DIAGNOSTICS) if _MCP_LAST_DIAGNOSTICS is not None else None
+
+
 def run_all(base: str, a: str, b: str, send_file: str | None = None, timeout: float = 15.0, api_key: str | None = None) -> dict:
     """
     Programmatic entry point (used by SarahMemoryDiagnostics menu).
     Returns a dict report with ok + per-step results.
     """
+    global _MCP_LAST_DIAGNOSTICS
+    started = time.monotonic()
     report = {"ok": True, "steps": [], "errors": []}
     base = base.rstrip("/")
 
@@ -349,6 +359,13 @@ def run_all(base: str, a: str, b: str, send_file: str | None = None, timeout: fl
         report["errors"].append(str(e))
         print("\n❌ Unified SarahNet diagnostics FAILED:", e)
         return report
+    finally:
+        _MCP_LAST_DIAGNOSTICS = {"ok": report.get("ok") is True,
+                                 "steps": len(report.get("steps", [])),
+                                 "errors": len(report.get("errors", [])),
+                                 "elapsedMs": round((time.monotonic() - started) * 1000, 2),
+                                 "completedAt": time.time()}
+
 
 
 def main():
@@ -454,6 +471,7 @@ def sml_diagnostics():
     return {
         "status": "OK",
         "component": 'SarahNetMCP_Diagnostics',
+        "last_run": get_mcp_diagnostics_snapshot(),
         "sml_adapter": True,
         "metadata": __import__("copy").deepcopy(SML_ORGAN_METADATA),
         "health": sml_health(),

@@ -80,7 +80,7 @@ def _bounded_sequence(values: Sequence[Any], max_len: int = MAX_VECTOR_LEN) -> L
     # SARAHMEMORY_PATCH_NOTE: Hard caps prevent accidental heavy simulation on
     # older CPUs/HDD systems. If callers need larger research-grade quantum
     # simulation, that belongs in a separate explicitly armed research lane.
-    limit = max(1, min(max_len, MAX_VECTOR_LEN))
+    limit = max(1, min(max_len, MAX_OPTIONS + 1))
     # Slice concrete sequences before materializing to avoid copying huge inputs.
     if isinstance(values, (list, tuple)):
         return list(values[:limit])
@@ -119,7 +119,7 @@ def normalize_qubit(alpha: complex, beta: complex) -> Dict[str, Any]:
             raise ValueError("nonfinite_amplitude")
         scale = max(abs(v) for v in parts)
         if scale == 0.0:
-            a, b = 1 + 0j, 0 + 0j
+            raise ValueError("zero_amplitude_state")
         else:
             ar, ai, br, bi = (v / scale for v in parts)
             norm = math.sqrt(ar * ar + ai * ai + br * br + bi * bi)
@@ -166,6 +166,8 @@ def apply_single_qubit_gate(alpha: complex, beta: complex, gate: str = "H") -> D
     g = (gate or "H").strip().upper()
     if g == "X":
         na, nb = b, a
+    elif g == "Y":
+        na, nb = -1j*b, 1j*a
     elif g == "Z":
         na, nb = a, -b
     elif g == "S":
@@ -174,10 +176,12 @@ def apply_single_qubit_gate(alpha: complex, beta: complex, gate: str = "H") -> D
         na, nb = a, cmath.exp(1j * math.pi / 4) * b
     elif g == "I":
         na, nb = a, b
-    else:  # Hadamard default
+    elif g == "H":
         s = 1 / math.sqrt(2)
         na, nb = (a + b) * s, (a - b) * s
         g = "H"
+    else:
+        return _quantum_error("apply_single_qubit_gate", ValueError("unsupported gate"))
     out = normalize_qubit(na, nb)
     out["gate"] = g
     _audit("apply_single_qubit_gate", "ALLOW", {"gate": g})
@@ -209,7 +213,8 @@ def qft_small_vector(values: Sequence[complex]) -> Dict[str, Any]:
     # Reject malformed/non-finite amplitudes before the bounded transform.
     # Never return successful output containing NaN or infinity.
     try:
-        bounded = _bounded_sequence(values, MAX_VECTOR_LEN)
+        bounded = _bounded_sequence(values, MAX_VECTOR_LEN+1)
+        if len(bounded)>MAX_VECTOR_LEN:raise ValueError("transform exceeds vector budget")
         # bool is a Python integer subclass, not a measured amplitude.
         # Reject it rather than silently treating True/False as 1/0.
         if any(isinstance(v, bool) for v in bounded):
@@ -478,6 +483,8 @@ def governance_balance_score(signals: Dict[str, float]) -> Dict[str, Any]:
     try:
         if not isinstance(signals, dict):
             raise ValueError("signals_not_mapping")
+        if not all(key in signals for key in defaults):
+            raise ValueError("missing_governance_evidence")
         court = {}
         for key, default in defaults.items():
             raw_value = signals.get(key, default)
@@ -490,7 +497,7 @@ def governance_balance_score(signals: Dict[str, float]) -> Dict[str, Any]:
             court[key] = max(0.0, min(1.0, value))
     except (TypeError, ValueError, OverflowError) as exc:
         out = {"ok": False, "score": 0.0, "verdict": "DENY",
-               "error": "invalid_governance_signals", "hardware_control": False}
+               "error": "invalid_governance_signals", "hardware_control": False, "execution_authority": False}
         _audit("governance_balance_score", "DENY", {"error": out["error"]})
         return out
     safe, secure, user, runtime = (court[k] for k in
@@ -500,7 +507,7 @@ def governance_balance_score(signals: Dict[str, float]) -> Dict[str, Any]:
     destructive = math.sqrt(max(0.0, drift * risk))
     score = max(0.0, min(1.0, constructive - destructive + 0.5 * (1.0 - risk)))
     verdict = "ALLOW_WITH_CONSTRAINTS" if score >= 0.67 else "REQUIRE_USER" if score >= 0.4 else "DENY"
-    out = {"ok": True, "score": float(score), "verdict": verdict, "signals": dict(signals), "hardware_control": False}
+    out = {"ok": True, "score": float(score), "verdict": verdict, "signals": dict(signals), "hardware_control": False, "execution_authority": False}
     _audit("governance_balance_score", verdict, out)
     return out
 
@@ -817,6 +824,246 @@ def qist_rank_meaning_candidates(
 # END OF SarahMemoryQuantumSafe.py v9.0.0
 # ====================================================================
 # END OF LINE
+
+# =============================================================================
+# BOUNDED MULTI-QUBIT CIRCUIT MATHEMATICS (classical state vector, no hardware)
+# Basis order: q0 most significant bit. Explicit state only; no implicit
+# measurement, no credentials, no cryptography authority.
+# =============================================================================
+def _quantum_state(values: Sequence[complex]) -> List[complex]:
+    data=list(_bounded_sequence(values,MAX_VECTOR_LEN+1))
+    if not data or len(data)>MAX_VECTOR_LEN or len(data)&(len(data)-1):
+        raise ValueError("state length must be a power of two, 1..64")
+    if any(isinstance(v,bool) for v in data):raise ValueError("boolean amplitude")
+    vec=[complex(v) for v in data]
+    if any(not math.isfinite(v.real) or not math.isfinite(v.imag) for v in vec):raise ValueError("nonfinite amplitude")
+    scale=max(max(abs(v.real),abs(v.imag)) for v in vec)
+    if scale==0:raise ValueError("zero state")
+    vec=[complex(v.real/scale,v.imag/scale) for v in vec]
+    norm=math.sqrt(sum(abs(v)**2 for v in vec))
+    return [v/norm for v in vec]
+
+def _quantum_result(vec: Sequence[complex],**fields: Any) -> Dict[str,Any]:
+    if any(not math.isfinite(v.real) or not math.isfinite(v.imag) for v in vec):
+        raise ValueError("nonfinite state")
+    probabilities=[abs(v)**2 for v in vec]
+    if abs(sum(probabilities)-1)>1e-10:raise ValueError("state norm not conserved")
+    return {"ok":True,"amplitudes":[[v.real,v.imag] for v in vec],"probabilities":probabilities,
+            "probability_sum":sum(probabilities),"classical_only":True,"deterministic":True,
+            "execution_authority":False,"hardware_control":False,**fields}
+
+def _quantum_error(operation: str, exc: Exception) -> Dict[str,Any]:
+    result={"ok":False,"error":str(exc)[:240],"hardware_control":False,"execution_authority":False,"classical_only":True}
+    _audit(operation,"DENY",result)
+    return result
+
+def _quantum_gate_matrix(gate: str, angle: float=0.0):
+    if not isinstance(gate,str) or isinstance(angle,bool) or not math.isfinite(float(angle)):raise ValueError("invalid gate or angle")
+    g=gate.upper().strip();h=1/math.sqrt(2);a=float(angle)*0.5
+    c,s=math.cos(a),math.sin(a)
+    table={"I":((1,0),(0,1)),"X":((0,1),(1,0)),"Y":((0,-1j),(1j,0)),
+           "Z":((1,0),(0,-1)),"H":((h,h),(h,-h)),"S":((1,0),(0,1j)),
+           "SDG":((1,0),(0,-1j)),"T":((1,0),(0,cmath.exp(1j*math.pi/4))),
+           "TDG":((1,0),(0,cmath.exp(-1j*math.pi/4))),
+           "RX":((c,-1j*s),(-1j*s,c)),"RY":((c,-s),(s,c)),
+           "RZ":((cmath.exp(-1j*a),0),(0,cmath.exp(1j*a))),
+           "P":((1,0),(0,cmath.exp(2j*a)))}
+    if g not in table:raise ValueError("unsupported gate")
+    return table[g]
+
+def quantum_acousto_optic_exchange(frequency_hz: float, wavelength_nm: float, *,
+                                  sound_speed_m_s: float, index: float,
+                                  planck_j_s: float, light_speed_m_s: float,
+                                  coupling_rad_s: Optional[float] = None) -> Dict[str, Any]:
+    """Kinematics of one photon exchanging one phonon. No efficiency inference.
+
+    Vacuum optical wavelength, index assumed constant across both sidebands.
+    The small fractional frequency shift is neglected only in the angular
+    phase-matching diagnostic. The caller supplies its physical constants.
+    """
+    def checked(x, lo, hi):
+        if type(x) not in (int, float) or not lo <= x <= hi:
+            raise ValueError("acousto-optic parameter outside model range")
+        return float(x)
+
+    f = checked(frequency_hz, 1, 100000)
+    lam = checked(wavelength_nm, 380, 780) * 1e-9
+    c = checked(light_speed_m_s, 2.99e8, 3e8)
+    h = checked(planck_j_s, 6.62e-34, 6.63e-34)
+    n = checked(index, 1, 1.01)
+    v = checked(sound_speed_m_s, 250, 450)
+    nu = c / lam
+    # For the ideal first order, 2 k sin(theta/2) = q. Compute the
+    # wavelength shift directly to avoid subtracting near-equal wavelengths.
+    theta = 2 * math.asin(lam * f / (2 * n * v))
+    scale = None
+    if coupling_rad_s is not None:
+        # Magnitude of <1,1|H_int|1,0> for H_int = hbar*g*N*(b+b†).
+        scale = h / math.tau * abs(checked(coupling_rad_s, -1e12, 1e12))
+    return {"photon_J": h * nu, "phonon_J": h * f, "fractional_shift": f / nu,
+            "stokes_shift_nm": wavelength_nm * f / (nu - f),
+            "anti_stokes_shift_nm": -wavelength_nm * f / (nu + f),
+            "first_order_separation_rad": theta, "one_photon_matrix_element_J": scale,
+            "coupling_known": False, "coupling_input": "assumed" if scale is not None else "absent",
+            "conversion_probability": None, "execution_authority": False, "hardware_control": False}
+
+
+
+def quantum_statevector(values: Sequence[complex]) -> Dict[str,Any]:
+    """Normalize a complete bounded register of up to six simulated qubits."""
+    try:
+        vec=_quantum_state(values);return _quantum_result(vec,qubits=len(vec).bit_length()-1)
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_statevector",exc)
+
+def quantum_circuit(values: Sequence[complex], gates: Sequence[Dict[str,Any]]) -> Dict[str,Any]:
+    """Apply up to 128 unitary gate records to a bounded state vector.
+    Gate records have gate, target, optional controls and angle. SWAP has targets.
+    No callbacks, network, physical measurement, or arbitrary code are accepted.
+    """
+    try:
+        vec=_quantum_state(values);n=len(vec).bit_length()-1
+        ops=_bounded_sequence(gates,MAX_ITERATIONS+1)
+        if len(ops)>MAX_ITERATIONS:raise ValueError("gate count exceeds budget")
+        def bit(q):
+            if type(q) is not int or not 0<=q<n:raise ValueError("qubit index out of range")
+            return 1<<(n-q-1)
+        for op in ops:
+            if not isinstance(op,dict) or not isinstance(op.get("gate"),str):raise ValueError("invalid gate record")
+            g=op["gate"].upper().strip()
+            if g=="SWAP":
+                targets=op.get("targets")
+                if not isinstance(targets,(list,tuple)) or len(targets)!=2:raise ValueError("SWAP requires two targets")
+                a,b=map(bit,targets)
+                if a==b:raise ValueError("SWAP targets must differ")
+                for j in range(len(vec)):
+                    if j&a and not j&b:
+                        k=j^a^b;vec[j],vec[k]=vec[k],vec[j]
+                continue
+            controls=op.get("controls",[])
+            if g in ("CNOT","CX","CZ","TOFFOLI","CCX"):
+                if not controls and "control" in op:controls=[op["control"]]
+                expected=2 if g in ("TOFFOLI","CCX") else 1
+                if not isinstance(controls,(list,tuple)) or len(controls)!=expected:raise ValueError("incorrect controls")
+                g="Z" if g=="CZ" else "X"
+            if not isinstance(controls,(list,tuple)) or len(controls)>n:raise ValueError("invalid control list")
+            target=bit(op.get("target"))
+            masks=[bit(q) for q in controls]
+            if target in masks or len(set(masks))!=len(masks):raise ValueError("duplicate or conflicting qubits")
+            control_mask=sum(masks)
+            m=_quantum_gate_matrix(g,op.get("angle",0.0))
+            for j in range(len(vec)):
+                if j&target or (j&control_mask)!=control_mask:continue
+                k=j|target;a,b=vec[j],vec[k]
+                vec[j]=m[0][0]*a+m[0][1]*b
+                vec[k]=m[1][0]*a+m[1][1]*b
+        result=_quantum_result(vec,qubits=n,gate_count=len(ops))
+        _audit("quantum_circuit","ALLOW",{"qubits":n,"gates":len(ops)})
+        return result
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_circuit",exc)
+
+def quantum_measurement_probabilities(values: Sequence[complex], targets: Sequence[int]) -> Dict[str,Any]:
+    """Exact classical Born probabilities for a chosen subset of qubits."""
+    try:
+        v=_quantum_state(values);n=len(v).bit_length()-1
+        qs=list(_bounded_sequence(targets,7))
+        if len(qs)>n or len(set(qs))!=len(qs) or any(type(q) is not int or not 0<=q<n for q in qs):raise ValueError("invalid measurement targets")
+        probs=[0.0]*(1<<len(qs))
+        for i,amp in enumerate(v):
+            j=0
+            for q in qs:j=(j<<1)|((i>>(n-q-1))&1)
+            probs[j]+=abs(amp)**2
+        return {"ok":True,"targets":qs,"probabilities":probs,"measurement_performed":False,"classical_only":True,"execution_authority":False,"hardware_control":False}
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_measurement_probabilities",exc)
+
+def quantum_density_matrix(values: Sequence[complex], keep: Optional[Sequence[int]]=None) -> Dict[str,Any]:
+    """Pure-state density matrix or reduced density matrix via partial trace."""
+    try:
+        v=_quantum_state(values);n=len(v).bit_length()-1
+        qs=list(range(n)) if keep is None else list(_bounded_sequence(keep,7))
+        if len(qs)>n or len(set(qs))!=len(qs) or any(type(q) is not int or not 0<=q<n for q in qs):raise ValueError("invalid retained qubits")
+        remainder=[q for q in range(n) if q not in qs]
+        def idx(i,qubits):
+            out=0
+            for q in qubits:out=(out<<1)|((i>>(n-q-1))&1)
+            return out
+        size=1<<len(qs);rho=[[0j]*size for _ in range(size)]
+        for i,a in enumerate(v):
+            for j,b in enumerate(v):
+                if idx(i,remainder)==idx(j,remainder):rho[idx(i,qs)][idx(j,qs)]+=a*b.conjugate()
+        import numpy as np
+        eigenvalues=np.linalg.eigvalsh(np.array(rho,dtype=complex))
+        if min(eigenvalues)<-1e-10 or abs(sum(eigenvalues)-1)>1e-10:raise ValueError("density matrix invariant failure")
+        entropy=-sum(float(p)*math.log2(float(p)) for p in eigenvalues if p>1e-15)
+        purity=sum(abs(x)**2 for row in rho for x in row)
+        return {"ok":True,"density":[[[v.real,v.imag] for v in row] for row in rho],
+                "eigenvalues":[float(max(0,p)) for p in eigenvalues],"entropy_bits":entropy,"purity":purity,
+                "retained_qubits":qs,"approximate":True,"classical_only":True,"execution_authority":False,"hardware_control":False}
+    except (ImportError,TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_density_matrix",exc)
+
+def quantum_grover_simulation(qubits: int, marked: Sequence[int], iterations: Optional[int]=None) -> Dict[str,Any]:
+    """Bounded amplitude amplification with explicit marked indices; no callbacks."""
+    try:
+        if type(qubits) is not int or not 1<=qubits<=6:raise ValueError("qubits outside 1..6")
+        n=1<<qubits;marked_list=_bounded_sequence(marked,n+1)
+        if not marked_list or len(marked_list)>n or any(type(i) is not int or not 0<=i<n for i in marked_list):raise ValueError("invalid marked indices")
+        indices=set(marked_list)
+        steps=max(0,int(round(math.pi/(4*math.asin(math.sqrt(len(indices)/n)))-0.5))) if iterations is None else iterations
+        if type(steps) is not int or not 0<=steps<=MAX_ITERATIONS:raise ValueError("invalid iteration count")
+        v=[complex(1/math.sqrt(n))]*n
+        for _ in range(steps):
+            for j in indices:v[j]=-v[j]
+            mean=sum(v)/n
+            v=[2*mean-x for x in v]
+        return _quantum_result(v,qubits=qubits,iterations=steps,marked_probability=sum(abs(v[j])**2 for j in indices))
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_grover_simulation",exc)
+
+def quantum_fourier(values: Sequence[complex]) -> Dict[str,Any]:
+    """Forward unitary QFT on a normalized power-of-two state."""
+    try:
+        v=_quantum_state(values)
+        transformed=qft_small_vector(v)
+        if not transformed.get("ok"):raise ValueError(transformed.get("error","transform failed"))
+        out=[complex(*pair) for pair in transformed["amplitudes"]]
+        return _quantum_result(out,qubits=len(v).bit_length()-1)
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_fourier",exc)
+
+def quantum_inverse_fourier(values: Sequence[complex]) -> Dict[str,Any]:
+    """Inverse unitary QFT of up to 64 state amplitudes."""
+    try:
+        v=_quantum_state(values);n=len(v)
+        out=[sum(amp*cmath.exp(-2j*math.pi*j*k/n) for j,amp in enumerate(v))/math.sqrt(n) for k in range(n)]
+        return _quantum_result(out,qubits=n.bit_length()-1)
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_inverse_fourier",exc)
+
+def quantum_ising_anneal(fields: Sequence[float], couplings: Sequence[Sequence[float]], *, steps: int=128, seed: int=0) -> Dict[str,Any]:
+    """Reproducible classical simulated annealing over finite Ising spin states.
+    Returns a candidate plus energy; not a global optimum guarantee.
+    """
+    try:
+        import random
+        h=_bounded_sequence(fields,33);n=len(h)
+        if not 1<=n<=32 or type(steps) is not int or not 1<=steps<=4096 or type(seed) is not int:raise ValueError("annealer budget")
+        h=[float(x) for x in h];pairs=[]
+        for row in _bounded_sequence(couplings,257):
+            if not isinstance(row,(list,tuple)) or len(row)!=3:raise ValueError("coupling [i,j,J]")
+            i,j,J=row
+            if type(i) is not int or type(j) is not int or not 0<=i<j<n:raise ValueError("invalid coupling")
+            pairs.append((i,j,float(J)))
+        if len(pairs)>256 or any(not math.isfinite(x) or abs(x)>1e6 for x in h+[J for _,_,J in pairs]):raise ValueError("invalid Ising coefficients")
+        rng=random.Random(seed);spins=[rng.choice((-1,1)) for _ in h]
+        def energy(v):return sum(x*y for x,y in zip(h,v))+sum(J*v[i]*v[j] for i,j,J in pairs)
+        current=energy(spins);best=current;best_spins=list(spins)
+        scale=max(1.0,max(abs(x) for x in h+[J for _,_,J in pairs]))
+        for k in range(steps):
+            t=annealing_temperature(scale,scale*0.001,k/max(1,steps-1))
+            i=rng.randrange(n);spins[i]*=-1;e=energy(spins);delta=e-current
+            if delta<=0 or rng.random()<math.exp(-delta/t):
+                current=e
+                if e<best:best=e;best_spins=list(spins)
+            else:spins[i]*=-1
+        return {"ok":True,"spins":best_spins,"energy":best,"steps":steps,"seed":seed,"global_optimum_verified":False,"classical_only":True,"execution_authority":False,"hardware_control":False}
+    except (TypeError,ValueError,OverflowError,RuntimeError) as exc:return _quantum_error("quantum_ising_anneal",exc)
+
 
 # --- SML ORGAN ADAPTER START ---
 # Added by SarahMemory SML glue patch v0.2-alpha. Non-executing protocol adapter.

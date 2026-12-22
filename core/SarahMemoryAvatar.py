@@ -273,6 +273,82 @@ _AVATAR_LITE_STATE_KEYS = (
 )
 
 
+# R19: visual-only movement vocabulary. No action/robot authority.
+# Angles are bounded additive offsets in avatar-space degrees, not IK targets.
+_AVATAR_VISUAL_GESTURES = {'relaxed': {'head': [0, 5, 3], 'chest': [0, 0, 2]},
+ 'look_left': {'head': [0, 18, 0], 'chest': [0, 5, 0]},
+ 'look_right': {'head': [0, -18, 0], 'chest': [0, -5, 0]},
+ 'head_tilt': {'head': [0, 0, 10]},
+ 'weight_shift': {'chest': [0, 0, 5], 'shoulder.L': [0, 0, 5]},
+ 'stretch': {'upper_arm.L': [-15, 0, -18], 'upper_arm.R': [-15, 0, 18], 'chest': [-5, 0, 0]},
+ 'nod': {'head': [12, 0, 0]},
+ 'shake': {'head': [0, 17, 0]},
+ 'attentive': {'head': [-5, 4, 5], 'chest': [3, 0, 0]},
+ 'ponder': {'head': [5, 12, 6], 'chest': [3, 0, 0]},
+ 'inspect': {'head': [10, -10, 0], 'chest': [6, 0, 0]},
+ 'explain_left': {'upper_arm.L': [-22, 0, -8], 'forearm.L': [-25, 0, 0], 'hand.L': [0, 10, 0]},
+ 'explain_right': {'upper_arm.R': [-22, 0, 8], 'forearm.R': [-25, 0, 0], 'hand.R': [0, -10, 0]},
+ 'open_palms': {'upper_arm.L': [-12, 0, -14],
+                'upper_arm.R': [-12, 0, 14],
+                'forearm.L': [-20, 0, 0],
+                'forearm.R': [-20, 0, 0]},
+ 'emphasize': {'head': [7, 0, 0], 'forearm.R': [-20, 0, 0]},
+ 'point': {'upper_arm.R': [-27, 0, 8], 'forearm.R': [-8, 0, 0]},
+ 'wave': {'upper_arm.R': [-12, 0, 35], 'forearm.R': [-35, 0, 18], 'hand.R': [0, 0, 15]},
+ 'bow': {'chest': [15, 0, 0], 'head': [8, 0, 0]},
+ 'shrug': {'shoulder.L': [0, 0, -9],
+           'shoulder.R': [0, 0, 9],
+           'forearm.L': [-12, 0, 0],
+           'forearm.R': [-12, 0, 0],
+           'head': [0, 0, 7]},
+ 'acknowledge': {'head': [8, 0, 0], 'hand.R': [0, 0, 8]},
+ 'celebrate': {'upper_arm.L': [-20, 0, -24],
+               'upper_arm.R': [-20, 0, 24],
+               'forearm.L': [-30, 0, 0],
+               'forearm.R': [-30, 0, 0]},
+ 'concern': {'head': [7, 0, -7], 'chest': [4, 0, 0]},
+ 'recoil': {'head': [-8, 0, 0], 'chest': [-7, 0, 0]},
+ 'rest': {'head': [10, 0, 3], 'chest': [4, 0, 0]},
+ 'reach': {'upper_arm.R': [-30, 0, 5], 'forearm.R': [-12, 0, 0]},
+ 'hand_flex': {'hand.R': [8, 0, 0],
+               'f_index.01.R': [8, 0, 0],
+               'f_middle.01.R': [8, 0, 0],
+               'f_ring.01.R': [8, 0, 0],
+               'f_pinky.01.R': [8, 0, 0]}}
+
+
+def avatar_visual_gesture_options(state: Dict[str, Any]) -> tuple:
+    """Return an allowlisted context and gesture pool, without executing anything."""
+    action = str(state.get("current_action") or "").lower()
+    expression = str(state.get("expression") or "").lower()
+    gesture = str(state.get("gesture") or "").lower()
+    if state.get("life_enabled") is False:
+        return "paused", ("relaxed",)
+    if action in {"asleep", "sleepy_night", "idle_long", "rem_sleep"}:
+        return "rest", ("rest",)
+    if action == "boot_greeting":
+        return "greeting", ("wave", "bow")
+    if action in {"success", "thumbs_up"}:
+        return "positive", ("nod", "acknowledge", "celebrate")
+    if action == "error" or expression in {"concerned", "confused", "worried"}:
+        return "uncertain", ("shrug", "concern", "head_tilt", "shake", "recoil")
+    if state.get("speaking"):
+        return "speaking", ("explain_left", "explain_right", "open_palms", "emphasize", "nod", "point", "reach")
+    if state.get("thinking") or state.get("busy") or state.get("diagnostics"):
+        return "thinking", ("ponder", "inspect", "head_tilt", "look_left", "look_right")
+    if state.get("listening"):
+        return "listening", ("attentive", "nod", "head_tilt", "acknowledge")
+    # Explicit SML presentation gestures remain scoped to active events.
+    if state.get("active_events") and gesture in _AVATAR_VISUAL_GESTURES:
+        return "event:" + gesture, (gesture,)
+    return "idle", ("relaxed", "look_left", "look_right", "weight_shift", "stretch", "hand_flex", "head_tilt")
+
+
+def avatar_visual_gesture_targets(name: str) -> Dict[str, Any]:
+    """Copy the fixed visual profile so callers cannot mutate the library."""
+    return {joint: list(angles) for joint, angles in _AVATAR_VISUAL_GESTURES.get(name, {}).items()}
+
+
 def build_avatar_lite_state(
     state: Optional[Dict[str, Any]] = None,
     *,
@@ -670,7 +746,8 @@ def get_avatar_3d_model_path():
     """Resolve only GLB assets physically under the configured avatar asset root."""
     base = os.path.abspath(AVATAR_3D_DIR)
     for rel in (AVATAR_3D_DEFAULT_MODEL, os.path.join("default", AVATAR_3D_DEFAULT_MODEL),
-                "sarahmemory_3d_avatar.glb", "sarahmemory_happy_face_ball.glb"):
+                "sarahmemory_3d_avatar.glb", "sarahmemory_happy_face_ball.glb",
+                os.path.join("low", AVATAR_3D_DEFAULT_MODEL), os.path.join("high", AVATAR_3D_DEFAULT_MODEL)):
         candidate = os.path.abspath(os.path.join(base, rel))
         if _avatar_contained_file(candidate, base, (".glb",)):
             return candidate
@@ -682,7 +759,7 @@ def get_avatar_3d_runtime_spec():
     """Return AvatarPanel-compatible 3D runtime spec."""
     model_path = get_avatar_3d_model_path()
     exists = _avatar_contained_file(model_path, AVATAR_3D_DIR, (".glb",))
-    model_file = os.path.basename(model_path)
+    model_file = os.path.relpath(model_path, AVATAR_3D_DIR).replace(os.sep, "/")
     return {
         "renderMode": "gltf_model" if exists else "gold_standard_avatar",
         "modelUrl": f"/api/avatar/3d/{model_file}" if exists else "",

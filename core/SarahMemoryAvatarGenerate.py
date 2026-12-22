@@ -1288,6 +1288,60 @@ def _read_glb_header(path):
             for p in mesh.get("primitives", [])) for mesh in meshes)
         scene_ok = any(isinstance(s, dict) and any(type(n) is int and 0 <= n < len(nodes)
                         for n in s.get("nodes", [])) for s in scenes)
+        # R32: observe the installed body, never substitute generator expectations.
+        # JSON/accessor metadata only; no repeated binary texture or vertex reads.
+        joint_ids = set()
+        for skin in (doc.get("skins") or []):
+            if isinstance(skin, dict):
+                joint_ids.update(j for j in skin.get("joints", [])
+                                 if type(j) is int and 0 <= j < len(nodes))
+        joint_names = [str(nodes[j].get("name") or f"joint_{j}")[:128]
+                       for j in sorted(joint_ids) if isinstance(nodes[j], dict)]
+        vertices = triangles = morph_count = 0
+        morph_names = set()
+        bounds = []
+        accessors = doc.get("accessors") or []
+        for mesh in meshes:
+            if not isinstance(mesh, dict):
+                continue
+            names = (mesh.get("extras") or {}).get("targetNames", []) if isinstance(mesh.get("extras"), dict) else []
+            for prim in mesh.get("primitives", []):
+                if not isinstance(prim, dict):
+                    continue
+                pos = (prim.get("attributes") or {}).get("POSITION")
+                if not _accessor_ok(doc, pos):
+                    continue
+                a = accessors[pos]
+                count = a["count"]
+                vertices += count
+                ind = prim.get("indices")
+                if prim.get("mode", 4) == 4:
+                    triangles += (accessors[ind]["count"] if _accessor_ok(doc, ind) else count) // 3
+                targets = prim.get("targets") or []
+                morph_count += len(targets)
+                if isinstance(names, list):
+                    morph_names.update(str(v)[:128] for v in names[:len(targets)] if isinstance(v, str))
+                lo, hi = a.get("min"), a.get("max")
+                if (isinstance(lo, list) and isinstance(hi, list) and len(lo) == len(hi) == 3
+                        and all(type(v) in (int, float) and math.isfinite(v) for v in lo + hi)):
+                    bounds.append((lo, hi))
+        actions = [str(a.get("name"))[:128] for a in (doc.get("animations") or [])
+                   if isinstance(a, dict) and isinstance(a.get("name"), str)]
+        body_marker = next((n.get("extras", {}).get("sarahR32") for n in nodes
+                            if isinstance(n, dict) and isinstance(n.get("extras"), dict)
+                            and isinstance(n["extras"].get("sarahR32"), dict)), None)
+        observed = {"schema": "SarahMemory.avatar.observed_body.v1", "vertices": vertices,
+                    "triangles": triangles, "joint_count": len(joint_ids),
+                    "joint_names": joint_names[:512], "morph_count": morph_count,
+                    "morph_names": sorted(morph_names)[:256], "clips": actions[:128],
+                    "mesh_bounds": {"min": [min(v[0][i] for v in bounds) for i in range(3)],
+                                    "max": [max(v[1][i] for v in bounds) for i in range(3)]} if bounds else None,
+                    "separate_eye_joints": any(re.search(r"(^|[_.])eye([_.]|$)", name, re.I) for name in joint_names),
+                    "jaw_joint": any(re.search(r"(^|[_.])jaw([_.]|$)", name, re.I) for name in joint_names),
+                    "wardrobe_marker_present": isinstance(body_marker, dict) and body_marker.get("schema") == "SarahMemory.avatar.body.v1",
+                    "execution_authority": False, "hardware_control": False,
+                    "validation_level": "metadata_observed_not_deformation_verified"}
+        result["observed_body"] = observed
         result.update(size_bytes=size, valid_glb_header=True, valid_glb_structure=True,
                       has_mesh=bool(has_mesh and scene_ok), mesh_count=len(meshes),
                       node_count=len(nodes), version=2, declared_length=size)
@@ -1420,6 +1474,7 @@ def inspect_realtime_avatar_assets(asset_dir="", avatar_name=OUT_BASENAME):
         except (ValueError, OSError) as exc:
             error = str(exc)
     ready = bool(proof.get("has_mesh") and proof.get("valid_glb_structure"))
+    body = proof.get("observed_body") or {}
     return {"ok": True, "schema": "SARAHMEMORY_REALTIME_AVATAR_STATUS_V1",
             "asset_dir": str(root), "glb": proof,
             "blend": {"path": str(blend_path), "exists": blend_path.is_file(),
@@ -1427,9 +1482,12 @@ def inspect_realtime_avatar_assets(asset_dir="", avatar_name=OUT_BASENAME):
             "manifest_path": str(manifest_path) if manifest_path.is_file() else "",
             "manifest_loaded": bool(manifest), "manifest_error": error,
             "quality": manifest.get("quality", "unknown"),
-            "bone_count": len(EXPECTED_BONES),
-            "shape_keys": list(EXPECTED_SHAPE_KEYS),
-            "actions": [], "animation_contract": {"procedural_panel_owned": True},
+            "bone_count": body.get("joint_count", 0),
+            "shape_keys": body.get("morph_names", []),
+            "actions": body.get("clips", []), "animation_contract": {"procedural_panel_owned": True},
+            "observed_body": body,
+            "generator_expected_bones": len(EXPECTED_BONES),
+            "generator_expected_shape_keys": list(EXPECTED_SHAPE_KEYS),
             "avatar_panel_contract": manifest.get("avatar_panel_contract", {}),
             "runtime_ready": ready, "validation_level": "glb_container_json_and_mesh_only",
             "browser_rendering_verified": False,
