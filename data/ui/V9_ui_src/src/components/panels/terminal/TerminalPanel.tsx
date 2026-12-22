@@ -97,6 +97,9 @@ type AgentScoreboardResponse = {
 };
 
 type TerminalAIResponse = {
+  task_id?: string;
+  error?: unknown;
+  receipt_ids?: string[];
   ok?: boolean;
   blocked?: boolean;
   reason?: string | null;

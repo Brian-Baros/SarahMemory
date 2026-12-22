@@ -257,7 +257,7 @@ export function SettingsModal() {
 
         if (a.type === "settings.set_theme") {
           const theme = String(a.payload?.theme ?? a.payload?.value ?? "");
-          if (theme) updateSettings({ theme });
+          if (theme) updateSettings({ selectedTheme: theme });
         }
 
         if (a.type === "settings.set_voice") {

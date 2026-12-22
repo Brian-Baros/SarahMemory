@@ -230,7 +230,9 @@ export function RemindersPanel() {
         }
 
         if (a.type === "reminders.create") {
-          void handleAdd();
+          // Preserve form edits in this batch and present the existing confirmation control.
+          setIsExpanded(true);
+          setIsAddDialogOpen(true);
         }
 
         if (a.type === "reminders.refresh") {
@@ -246,7 +248,7 @@ export function RemindersPanel() {
 
     window.addEventListener("sarah:ui", handler);
     return () => window.removeEventListener("sarah:ui", handler);
-  }, [handleAdd, fetchReminders, handleDeleteReminder]);
+  }, [fetchReminders, handleDeleteReminder]);
   // [SM_UIBUS_REMINDERS]
 
 

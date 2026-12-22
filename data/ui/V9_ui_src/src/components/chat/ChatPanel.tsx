@@ -3,13 +3,13 @@ import { useSarahStore } from "@/stores/useSarahStore";
 import { ChatMessage } from "./ChatMessage";
 import { ChatComposer } from "./ChatComposer";
 import { TypingIndicator } from "./TypingIndicator";
-import { api, speakWithSarahBrowserVoice, type ChatResponse } from "@/lib/api";
+import { api, chatFollowUpAction, isFieldRequest, speakWithSarahBrowserVoice, type ChatResponse, type ChatFollowUpReference } from "@/lib/api";
 import { apiFetch, config, getApiBase } from "@/lib/config";
 import { isLocalWorldHardwareOrigin } from "@/lib/worldResolution";
 import { toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useNavigationStore } from "@/stores/useNavigationStore";
-import { worldObservationChannel, type WorldObservation } from "@/lib/worldFixedStep";
+import { worldObservationChannel, parseWorldEnvironmentRequest, parseWorldCitizenRequest, type WorldObservation } from "@/lib/worldFixedStep";
 
 
 type RepairApprovalCommand = "accept_fix" | "reject_fix" | "satisfied_yes" | "rollback_no";
@@ -137,10 +137,12 @@ function ChatWorldObservation({onAsk,disabled=false}:{onAsk?:(question:string)=>
       <p>AgentX motion: {observation.worldPaused||observation.avatarPaused?"paused":"permitted"} · scene active seconds: {observation.activeSeconds} · local meetings: {observation.meetings}</p>
       {observation.avatarPosition&&<p>Virtual position: X {observation.avatarPosition.x.toFixed(2)} · Y {observation.avatarPosition.y.toFixed(2)} · Z {observation.avatarPosition.z.toFixed(2)}</p>}
       {observation.avatarActivity&&<p>Reported activity: {observation.avatarActivity} · Destination site: {observation.destinationSite??"Not reported"}</p>}
+      {observation.cameraMode&&<p>View: {observation.cameraMode==="first_person"?"Virtual first-person":"Orbit"} · Zone {observation.avatarZone??"Not reported"}</p>}
+      {worldObservationChannel.selectedCitizen()&&<p>Selected citizen: {worldObservationChannel.selectedCitizen()?.name}</p>}
       {observation.questsCompleted!==undefined&&<p>Completed World quests: {observation.questsCompleted} · Occupied elected offices: {observation.electedOffices??"Not observed"}</p>}
       {observation.remoteCitizens!==undefined&&<p>Outside town: {observation.remoteCitizens} · Regional visits: {observation.regionalVisits??"Not observed"} · Occupational tasks: {observation.occupationalTasks??"Not observed"} · Research jobs: {observation.researchJobs??"Not observed"} · Simulated weather: {observation.weather??"Not observed"}</p>}
-      {onAsk&&<div className="flex flex-wrap gap-1.5 pt-1" aria-label="World observation questions">{[["Location","Where are you?"],["Activity","What are you doing?"],["Destination","Where are you going?"],["Population","How many citizens are there?"],["Weather","What is the weather?"],["Meetings","How many meetings have occurred?"]].map(([label,question])=><button type="button" key={label} disabled={disabled} onClick={()=>onAsk(question)} className="min-h-8 rounded border border-border px-2 text-foreground disabled:opacity-50">{label}</button>)}</div>}
-      <p>Read-only browser observation, not a CORE assertion or AI answer. Only sent to the local observation handler when World Avatar is selected; never to chat providers. Expires if the scene stops publishing.</p>
+      {onAsk&&<div className="flex flex-wrap gap-1.5 pt-1" aria-label="World observation questions">{[["Location","Where are you?"],["Activity","What are you doing?"],["Destination","Where are you going?"],["Population","How many citizens are there?"],["Weather","What is the weather?"],["Meetings","How many meetings have occurred?"],["Vision","What can you see?"],["Selected citizen","What is the selected citizen doing?"],["Citizen rank","What is the selected citizen's rank?"]].map(([label,question])=><button type="button" key={label} disabled={disabled} onClick={()=>onAsk(question)} className="min-h-8 rounded border border-border px-2 text-foreground disabled:opacity-50">{label}</button>)}</div>}
+      <p>Read-only browser observation, not a CORE assertion or AI answer. World Avatar questions and explicit citizen queries use the local observation handler, never general chat providers. Expires if the scene stops publishing.</p>
     </div>
   </details>;
 }
@@ -582,16 +584,22 @@ export function ChatPanel() {
   }, [addMessage, setTyping]);
 
   // Unified send (used by composer + follow-ups + regenerate)
-  const sendText = async (text: string, files?: File[], options?: { ingest?: boolean }) => {
+  const sendText = async (text: string, files?: File[], options?: { ingest?: boolean; followup?: ChatFollowUpReference }) => {
     const clean = (text || "").trim();
     let cleanForBackend = clean;
     if (!clean) return;
+    const requestTarget = !files?.length&&!options?.followup&&(parseWorldCitizenRequest(clean)?.explicit||parseWorldEnvironmentRequest(clean)) ? "world_avatar" : communicationTarget;
     if (isTyping || useSarahStore.getState().isTyping) return;
-    if(communicationTarget==="world_avatar" && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)){toast.error("World Avatar chat requires the local same-origin bridge.");return;}
-    if(communicationTarget==="world_avatar" && files?.length){toast.error("Switch to GCAIOS for attachments and file operations.");return;}
+    const field = isFieldRequest(clean);
+    if (field && (requestTarget !== "gcaios" || files?.length || options?.followup)) {
+      toast.error("Use GCAIOS chat with a standalone field command and no attachments.");
+      return;
+    }
+    if(requestTarget==="world_avatar" && !isLocalWorldHardwareOrigin(getApiBase(),window.location.href)){toast.error("World Avatar chat requires the local same-origin bridge.");return;}
+    if(requestTarget==="world_avatar" && files?.length){toast.error("Switch to GCAIOS for attachments and file operations.");return;}
     // Explicit /forge handoff opens an editable NAILDE draft. Chat never
     // submits an agent launch, approval, or shell command on this route.
-    if (communicationTarget==="gcaios" && !files?.length && /^\/forge(?:\s+|$)/i.test(clean)) {
+    if (requestTarget==="gcaios" && !files?.length && /^\/forge(?:\s+|$)/i.test(clean)) {
       const objective = clean.replace(/^\/forge\s*/i, "").trim().slice(0, 1200);
       addMessage({ role: "user", content: clean });
       if (!objective) {
@@ -609,7 +617,7 @@ export function ChatPanel() {
     shouldAutoScrollRef.current = true;
 
     const priorMessages = [...useSarahStore.getState().messages];
-    const originatingMessageId = addMessage({ role: "user", content: clean, meta:{communication_target:communicationTarget}, attachments: (files||[]).map((f:any, i:number)=>({ id: `${Date.now()}_${i}`, name: f.name, type: f.type || "application/octet-stream", size: f.size })) });
+    const originatingMessageId = addMessage({ role: "user", content: clean, meta:{communication_target:requestTarget}, attachments: (files||[]).map((f:any, i:number)=>({ id: `${Date.now()}_${i}`, name: f.name, type: f.type || "application/octet-stream", size: f.size })) });
     const originatingThreadId = useSarahStore.getState().activeThreadId;
     setTyping(true);
 
@@ -622,7 +630,7 @@ const cmd = (clean || "").trim().toLowerCase();
 const hasFiles = Array.isArray(files) && files.length > 0;
 const repairApprovalCommand = normalizeRepairApprovalCommand(clean);
 
-if (repairApprovalCommand && communicationTarget==="gcaios") {
+if (repairApprovalCommand && requestTarget==="gcaios") {
   await handleRepairApprovalCommand(repairApprovalCommand, originatingThreadId, originatingMessageId);
   return;
 }
@@ -645,7 +653,7 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
     if (!resp.ok || !data?.ok) {
       const msg = data?.error || `Ingest failed (HTTP ${resp.status})`;
       toast.error(msg);
-      addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
+      addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
       return;
     }
 
@@ -654,7 +662,7 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
     addMessage({
       role: "assistant",
       content: `✅ Ingest complete. Learned ${learned} item(s) from ${count} file(s).`,
-      meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+      meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId},
     }, originatingThreadId);
 
     // optional UI toast action via bus
@@ -675,7 +683,7 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
     setTyping(false);
     const msg = e?.message ? String(e.message) : "Ingest failed";
     toast.error(msg);
-    addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
+    addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
     return;
   }
 }
@@ -704,7 +712,7 @@ if (hasFiles) {
     setTyping(false);
     const message = String(error?.message || error || "File upload failed");
     toast.error(message);
-    addMessage({ role: "assistant", content: `File upload failed: ${message}`, meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
+    addMessage({ role: "assistant", content: `File upload failed: ${message}`, meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
     return;
   }
 }
@@ -712,15 +720,40 @@ if (hasFiles) {
 
 
     try {
-      if(communicationTarget==="gcaios") await api.avatar.setListening(true);
-      if(communicationTarget==="gcaios") postAvatarEvent("busy").catch(() => {});
+      if(!field && requestTarget==="gcaios") await api.avatar.setListening(true);
+      if(!field && requestTarget==="gcaios") postAvatarEvent("busy").catch(() => {});
     } catch {}
 
     let requestController: AbortController | null = null;
 
     try {
       // Never feed World observation turns into a general provider's history.
-      const messageHistory = communicationTarget==="world_avatar" ? [] : priorMessages.filter(m=>m.meta?.communication_target!=="world_avatar" && m.response_type!=="chat_bridge_diagnostic" && m.response_type!=="command_error_card" && m.meta?.source_execution_trace?.status!=="not_answered").slice(-15).map((m) => ({ role: m.role, content: m.content, id:m.id }));
+      const eligible = requestTarget === "world_avatar" ? [] : priorMessages.filter(m=>m.meta?.communication_target!=="world_avatar" && m.response_type!=="chat_bridge_diagnostic" && m.response_type!=="command_error_card" && m.meta?.source_execution_trace?.status!=="not_answered");
+      let history = eligible.slice(-15);
+      let followup = requestTarget === "gcaios" ? options?.followup : undefined;
+      const typedAction = requestTarget === "gcaios" && !files?.length ? chatFollowUpAction(clean) : undefined;
+      if (!followup && typedAction) {
+        for (let ai = eligible.length - 1; ai >= 0; ai--) {
+          const candidate = eligible[ai];
+          if (candidate.role !== "assistant") continue;
+          const ref = candidate.meta?.context_anchor_question_id || candidate.meta?.reply_to_message_id;
+          const earlier = eligible.slice(0, ai);
+          const root = earlier.find(m => m.role === "user" && m.id === ref && !chatFollowUpAction(m.content)) || [...earlier].reverse().find(m => m.role === "user" && !chatFollowUpAction(m.content));
+          if (!root) break;
+          // A known legacy identity misroute is not a usable informational anchor.
+          if (candidate.meta?.source === "api_chat_session_speaker_context" && !/^(?:i am|i'm|my name is|i created|i designed)\b/i.test(root.content.trim())) continue;
+          followup = { action: typedAction, question_id: root.id, answer_id: candidate.id };
+          break;
+        }
+      }
+      if (followup) {
+        const qi = eligible.findIndex(m => m.id === followup.question_id && m.role === "user");
+        const ai = eligible.findIndex(m => m.id === followup.answer_id && m.role === "assistant");
+        if (qi < 0 || ai <= qi) throw new Error("Referenced conversation answer is unavailable.");
+        // Prioritize the selected pair within the existing wire budget, even for an older reply.
+        history = [eligible[qi], eligible[ai]];
+      }
+      const messageHistory = history.map(m => ({ role: m.role, content: followup ? m.content.slice(0, m.role === "user" ? 360 : 1400) : m.content, id:m.id }));
       messageHistory.push({ role: "user" as const, content: cleanForBackend, id:originatingMessageId });
 
       requestController = new AbortController();
@@ -728,10 +761,11 @@ if (hasFiles) {
 
       const response = await api.chat.sendMessage(messageHistory, {
         conversationId: originatingThreadId || undefined,
-        lane: String((settings as any)?.mode || "any"),
-        localOnly: Boolean((settings as any)?.localOnlyMode || (settings as any)?.mode === "local"),
-        communicationTarget,
-        worldObservation: communicationTarget==="world_avatar"&&!document.hidden?worldObservationChannel.readForChat():undefined,
+        lane: requestTarget==="world_avatar"?"local":String((settings as any)?.mode || "any"),
+        localOnly: requestTarget==="world_avatar"||Boolean((settings as any)?.localOnlyMode || (settings as any)?.mode === "local"),
+        communicationTarget:requestTarget,
+        followup,
+        worldObservation: requestTarget==="world_avatar"&&!document.hidden?worldObservationChannel.readForChat(cleanForBackend):undefined,
         signal: requestController.signal,
       });
 
@@ -742,7 +776,7 @@ if (hasFiles) {
 
       if (response?.error) {
         toast.error(response.error);
-        if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
+        if(requestTarget==="gcaios") postAvatarEvent("error").catch(() => {});
         // Preserve task and approval metadata even if execution was blocked.
         addMessage({
           role: "assistant",
@@ -757,7 +791,7 @@ if (hasFiles) {
           tasks: response.tasks,
           pending_actions: response.pending_actions,
           capability: response.capability,
-          meta: {...response.meta,communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+          meta: {...response.meta,communication_target:requestTarget,reply_to_message_id:originatingMessageId},
         }, originatingThreadId);
         return;
       }
@@ -776,21 +810,21 @@ if (hasFiles) {
         pending_actions: response.pending_actions,
         capability: response.capability,
         images: response.images,
-        meta: {...response.meta,communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+        meta: {...response.meta,communication_target:requestTarget,reply_to_message_id:originatingMessageId},
       }, originatingThreadId);
-      if (useSarahStore.getState().activeThreadId !== originatingThreadId) return;
+      if (field || useSarahStore.getState().activeThreadId !== originatingThreadId) return;
       // A denied or failed task must not trigger success-state avatar actions.
       if (response.blocked || response.ok === false) {
-        if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
+        if(requestTarget==="gcaios") postAvatarEvent("error").catch(() => {});
         return;
       }
-      if(communicationTarget==="gcaios"){
+      if(requestTarget==="gcaios"){
         dispatchAssistantActions(response);
         startAvatarSpeaking(response);
       }
 
       // IMPORTANT: this is now hit for *normal sends* and *follow-ups/regenerate*
-      if (communicationTarget==="gcaios" && mediaState.voiceEnabled && settings.autoSpeak) {
+      if (requestTarget==="gcaios" && mediaState.voiceEnabled && settings.autoSpeak) {
         await speakResponse(response.content);
       }
     } catch (error) {
@@ -798,20 +832,20 @@ if (hasFiles) {
         return;
       }
       console.error("Chat send error:", error);
-      if(communicationTarget==="gcaios") postAvatarEvent("error").catch(() => {});
+      if(requestTarget==="gcaios") postAvatarEvent("error").catch(() => {});
       setTyping(false);
       toast.error("Failed to send message");
       addMessage({
         role: "assistant",
         content: "I'm having trouble connecting right now. Please try again in a moment.",
-        meta:{communication_target:communicationTarget,reply_to_message_id:originatingMessageId},
+        meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId},
       }, originatingThreadId);
     } finally {
       if (requestController && activeChatAbortRef.current === requestController) {
         activeChatAbortRef.current = null;
       }
       try {
-        if(communicationTarget==="gcaios") await api.avatar.setListening(false);
+        if(!field && requestTarget==="gcaios") await api.avatar.setListening(false);
       } catch {}
     }
   };

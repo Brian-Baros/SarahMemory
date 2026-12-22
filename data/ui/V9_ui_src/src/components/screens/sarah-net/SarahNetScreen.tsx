@@ -332,7 +332,7 @@ export function SarahNetScreen() {
                 <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
                   {Object.entries(readiness).map(([name, ready]) => (
                     <div key={name} className="flex items-center justify-between rounded-lg border border-border bg-background/50 px-2 py-1.5">
-                      <span className="truncate mr-2">{name.replaceAll('_', ' ')}</span>
+                      <span className="truncate mr-2">{name.replace(/_/g, ' ')}</span>
                       <span className={ready ? 'text-emerald-500' : 'text-amber-500'}>{ready ? 'ready' : 'defer'}</span>
                     </div>
                   ))}
@@ -390,7 +390,7 @@ export function SarahNetScreen() {
                       <div key={String(world.world_id)} className="rounded-xl border border-border bg-card p-3">
                         <div className="flex items-center gap-2"><Orbit className="h-4 w-4 text-primary" /><p className="font-medium text-sm truncate">{String(world.name || world.world_id)}</p><Badge variant="outline" className="ml-auto text-[10px]">{String(world.status || 'unknown')}</Badge></div>
                         <p className="mt-2 text-xs text-muted-foreground truncate">{String(world.world_id)}</p>
-                        <p className="mt-1 text-xs">{String(world.reality_class || 'UNKNOWN').replaceAll('_', ' ')}</p>
+                        <p className="mt-1 text-xs">{String(world.reality_class || 'UNKNOWN').replace(/_/g, ' ')}</p>
                       </div>
                     ))}
                   </div>

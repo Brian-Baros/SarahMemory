@@ -1,13 +1,13 @@
 import { getThemeLearningSummary, getCivilizationVisualSnapshot, CIVILIZATION_ROLES, CITIZEN_COURSES, verifiedSimulationCount, getThemePracticeWords, type ThemeSceneId } from '@/lib/themeScenes';
 // AvatarPanel.tsx
-import React, { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Camera, ExternalLink, Maximize2, Monitor, UserRound, Settings2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
-import { useSarahStore } from "@/stores/useSarahStore";
+import { useSarahStore, getMediaMusicTempo, subscribeMediaMusicTempo } from "@/stores/useSarahStore";
 import { usePreviewStore } from "@/stores/usePreviewStore";
 import { probeWorldClient, type WorldClientGraphics } from "@/lib/worldResolution";
 import { api } from "@/lib/api";
@@ -666,6 +666,7 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   const autoQuality=clientGraphics?.modelQuality??"low";
   const [themeLearningStatus, setThemeLearningStatus] = useState(getThemeLearningSummary);
   const [citizenRoster,setCitizenRoster]=useState(getCivilizationVisualSnapshot);
+  const [citizenPage,setCitizenPage]=useState(0),citizenPageCount=Math.max(1,Math.ceil(citizenRoster.citizens.length/40)),safeCitizenPage=Math.min(citizenPage,citizenPageCount-1);
   useEffect(()=>{if(!optionsOpen)return;const refresh=()=>setCitizenRoster(getCivilizationVisualSnapshot());refresh();const timer=window.setInterval(refresh,2000);return()=>window.clearInterval(timer);},[optionsOpen]);
   useEffect(() => { const timer = window.setInterval(() => setThemeLearningStatus(getThemeLearningSummary()), 2000); return () => window.clearInterval(timer); }, []);
 
@@ -751,6 +752,9 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   const setScreenMode = useSarahStore((s) => s.setScreenMode);
 
   const avatarSpeaking = useSarahStore((s) => s.avatarSpeaking);
+  const mediaMusicPlaying = useSarahStore(s=>s.mediaMusicPlaying);
+  const mediaMusicBpm = useSyncExternalStore(subscribeMediaMusicTempo,getMediaMusicTempo,getMediaMusicTempo);
+  const foregroundBusy = useSarahStore(s=>s.isTyping);
   const avatarListening = useSarahStore((s) => (s as any).avatarListening ?? false);
   const bootstrapData = useSarahStore((s) => s.bootstrapData);
 
@@ -1164,7 +1168,7 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
         : avatarState.diagnostics
           ? "Diagnostics"
           : avatarState.life_state
-            ? String(avatarState.life_state).replaceAll("_", " ")
+            ? String(avatarState.life_state).replace(/_/g, " ")
             : "Ready";
 
   const worldChrome = settlementWorld;
@@ -1207,7 +1211,7 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
         {typeof selfInspection.learnedPreference==="number"&&<p>Session-learned style bias: {selfInspection.learnedPreference.toFixed(2)} (bounded per context)</p>}
         {selfInspection.atlasUrl&&selfStyleEnabled&&<a className="underline text-primary" href={selfInspection.atlasUrl} download="SarahMemory_GeneratedWardrobe.png">Save generated 2048 × 2048 outfit atlas</a>}
         {selfInspection.candidates?.map(c=><div key={c.id}>{c.id}: {c.score<0?"rejected":`${c.score.toFixed(1)} score`} · {(c.visibleChange*100).toFixed(1)}% changed pixels</div>)}
-        <label className="flex items-center gap-2">Body exercise <select className="bg-background text-foreground border border-border rounded" value={exercise} onChange={e=>{setExercise(e.target.value);setExerciseRequest(n=>n+1);}}><option value="">Automatic motion</option>{["R32_Breathe","R32_Nod","R32_LookAround","R32_HandFlex","R32_Stretch","Walking","Running","Big_Wave_Hello","Formal_Bow","Cheer_with_Both_Hands","open_door"].map(x=><option key={x} value={x}>{x.replace(/^R32_/,"").replaceAll("_"," ")}</option>)}</select></label>
+        <label className="flex items-center gap-2">Body exercise <select className="bg-background text-foreground border border-border rounded" value={exercise} onChange={e=>{setExercise(e.target.value);setExerciseRequest(n=>n+1);}}><option value="">Automatic motion</option>{["R32_Breathe","R32_Nod","R32_LookAround","R32_HandFlex","R32_Stretch","Walking","Running","Big_Wave_Hello","Formal_Bow","Cheer_with_Both_Hands","open_door"].map(x=><option key={x} value={x}>{x.replace(/^R32_/,"").replace(/_/g," ")}</option>)}</select></label>
         <Button size="sm" variant="outline" disabled={!exercise} onClick={()=>setExerciseRequest(n=>n+1)}>Repeat body exercise</Button>
         <p className="text-muted-foreground">Local presentation only. Generates and retains mapped outfit recipes, not new garment geometry. Self-views are isolated 3D renders, not camera images; decisions use measurable visual criteria. Original face, mesh and source files are not rewritten. No physical motor or system authority.</p>
       </details>
@@ -1215,9 +1219,9 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
         <summary className="cursor-pointer font-semibold">Civilization &amp; citizen academy</summary>
         <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={themeLearningEnabled} onChange={e=>updateSettings({themeSceneLearning:e.target.checked})}/> Run local ecosystem curriculum</label>
         <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={rememberLanguage} onChange={e=>updateSettings({themeSceneRememberLearning:e.target.checked})}/> Persist ecosystem checkpoint on this browser</label>
-        <p className="my-2">{citizenRoster.citizens.length}/48 citizens · {CITIZEN_COURSES.length} individual courses + Lightcycles · {citizenRoster.births} births · {citizenRoster.retirements} retired · {themeLearningStatus.citizenXP} XP · {themeLearningStatus.citizenRounds} exercises</p>
+        <p className="my-2">{citizenRoster.citizens.length} citizens · {CITIZEN_COURSES.length} individual courses + Lightcycles · {citizenRoster.births} births · {citizenRoster.retirements} retired · {themeLearningStatus.citizenXP} XP · {themeLearningStatus.citizenRounds} exercises</p>
         {citizenRoster.economy.map((f,i)=><div key={i} className="my-1 rounded border border-border p-2">District {i+1}: food {f.food}, timber {f.wood}, ore {f.ore}, tools {f.tools}, goods {f.goods}, treasury {f.wealth}, health {f.health}%, security {f.security}%</div>)}
-        <div className="max-h-72 overflow-y-auto"><table className="w-full text-left"><thead><tr><th>Citizen</th><th>Profession</th><th>Level / XP</th><th>Credits</th></tr></thead><tbody>{citizenRoster.citizens.map(a=><tr key={`${a.id}:${a.generation}`} className="border-t border-border"><td>C{a.id+1}.G{a.generation}</td><td>{CIVILIZATION_ROLES[a.work]} ({a.skill})</td><td>{a.level} / {a.xp}</td><td>{a.wallet}</td></tr>)}</tbody></table></div>
+        <div className="flex flex-wrap items-center gap-2 mb-1"><Button size="sm" variant="outline" disabled={safeCitizenPage===0} onClick={()=>setCitizenPage(Math.max(0,safeCitizenPage-1))}>Previous</Button><span>Citizens page {safeCitizenPage+1} / {citizenPageCount}</span><Button size="sm" variant="outline" disabled={safeCitizenPage+1>=citizenPageCount} onClick={()=>setCitizenPage(safeCitizenPage+1)}>Next</Button></div><div className="max-h-72 overflow-auto"><table className="w-full text-left"><thead><tr><th>Citizen</th><th>Profession</th><th>Level / XP</th><th>Credits</th></tr></thead><tbody>{citizenRoster.citizens.slice(safeCitizenPage*40,(safeCitizenPage+1)*40).map(a=><tr key={`${a.id}:${a.generation}`} className="border-t border-border"><td>C{a.id+1}.G{a.generation}</td><td>{CIVILIZATION_ROLES[a.work]} ({a.skill})</td><td>{a.level} / {a.xp}</td><td>{a.wallet}</td></tr>)}</tbody></table></div>
         <p className="mt-2 text-muted-foreground">Virtual citizens only. Game results cannot revoke real agent access. Existing SMAGENTX handles observed security events separately.</p>
       </details>
       <div className="shrink-0 px-3 py-1 text-xs text-muted-foreground border-b border-border" title="Simulation learning only; no avatar motor or core weights have been promoted.">Theme practice: {themeLearningStatus.total.toLocaleString()} policy updates · {themeLearningStatus.games.toLocaleString()} Tic-Tac-Toe games · {themeLearningStatus.expansionRounds.toLocaleString()} new-curriculum rounds · {themeLearningStatus.civilizationPopulation} simulated inhabitants · {verifiedSimulationCount()} verified game positions loaded · {themeLearningStatus.languageRounds} language rounds · {themeLearningStatus.vocabularyWords} practiced words · OCR {themeLearningStatus.ocrCorrect}/{themeLearningStatus.ocrTrials} · avatar motor transfer not yet validated</div>
@@ -1270,7 +1274,8 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
         <DesktopMirrorView enabled={isDesktopMirror} />
 
         {!isDesktopMirror && (
-          <div className={cn("z-10 flex min-h-0 min-w-0 items-center justify-center",worldChrome?"relative flex-1":"absolute inset-0")}>
+          <div className={cn("z-10 flex min-h-0 min-w-0 items-center justify-center",worldChrome?"relative flex-1":"absolute inset-0",mediaMusicPlaying&&!foregroundBusy&&!avatarState.speaking&&!avatarState.listening&&!practiceSpeaking&&!avatarState.thinking&&!worldChrome&&!render3DInline&&"sarah-music-sway")}>
+            <style>{`@keyframes sarah-music-sway {0%,100%{transform:rotate(-1.1deg) translateY(0)} 50%{transform:rotate(1.1deg) translateY(-2px)}} .sarah-music-sway{animation:sarah-music-sway ${mediaMusicBpm>=50&&mediaMusicBpm<=200?120/mediaMusicBpm:1.8}s ease-in-out infinite;transform-origin:50% 88%} @media(prefers-reduced-motion:reduce){.sarah-music-sway{animation:none}}`}</style>
             {worldFallback ? (
               <div className="relative z-20 m-2 max-h-full max-w-[calc(100%-1rem)] overflow-y-auto overscroll-contain self-start rounded-lg border border-cyan-500/30 bg-slate-950/90 p-3 text-xs text-cyan-50" role="status">
                 <strong className="block">SarahMemoryWorld · 2D overview</strong>

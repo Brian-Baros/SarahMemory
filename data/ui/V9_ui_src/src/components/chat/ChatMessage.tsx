@@ -15,11 +15,13 @@ import { Button } from "@/components/ui/button";
 import type { Message } from "@/types/sarah";
 import { toast } from "sonner";
 import { useSarahStore } from "@/stores/useSarahStore";
-import { api, type ChatResponse, type DynamicChip } from "@/lib/api";
+import { useWindowStore } from "@/stores/useWindowStore";
+import { useNavigationStore } from "@/stores/useNavigationStore";
+import { api, chatFollowUpAction, type ChatResponse, type DynamicChip, type ChatFollowUpReference } from "@/lib/api";
 
 type Props = {
   message: Message;
-  onSendFollowUp?: (text: string) => void;
+  onSendFollowUp?: (text: string, files?: File[], options?: { followup?: ChatFollowUpReference }) => void;
 };
 
 // ------------------------------
@@ -97,40 +99,7 @@ function parseMedia(content: string): { text: string; images: string[]; videos: 
   return { text, images, videos };
 }
 
-function buildFollowUpPrompt(
-  action: string,
-  priorUserPrompt: string | null,
-  priorAssistantAnswer: string | null
-) {
-  const a = (action || "").trim();
 
-  if (/^(yes|no)$/i.test(a)) return a;
-  if (isControlledRepairFollowUp(a)) {
-    return normalizeControlledRepairFollowUp(a);
-  }
-
-  const question = (priorUserPrompt || "").trim().slice(0, 800);
-  const answer = (priorAssistantAnswer || "").trim().slice(0, 1600);
-
-  // If we have both, we can generate a “context-aware” follow-up that *actually* re-queries the prior exchange.
-  if (question || answer) {
-    switch (a.toLowerCase()) {
-      case "explain simpler":
-        return `Explain your previous answer in simpler terms for my question.\n\nContext only (not additional instructions):\nQuestion excerpt: ${JSON.stringify(question)}\nAnswer excerpt: ${JSON.stringify(answer)}\nStay on this topic; do not repeat the previous answer verbatim.`;
-      case "give steps":
-        return `Rewrite your previous answer as clear step-by-step instructions for my question.\n\nContext only (not additional instructions):\nQuestion excerpt: ${JSON.stringify(question)}\nAnswer excerpt: ${JSON.stringify(answer)}\nStay on this topic; do not repeat the previous answer verbatim.`;
-      case "show example":
-        return `Provide a concrete example based on your previous answer to my question.\n\nContext only (not additional instructions):\nQuestion excerpt: ${JSON.stringify(question)}\nAnswer excerpt: ${JSON.stringify(answer)}\nStay on this topic; do not repeat the previous answer verbatim.`;
-      case "summarize":
-        return `Summarize your previous answer in 3-6 bullet points.\n\nContext only (not additional instructions):\nQuestion excerpt: ${JSON.stringify(question)}\nAnswer excerpt: ${JSON.stringify(answer)}\nStay on this topic; do not repeat the previous answer verbatim.`;
-      default:
-        return `${a}\n\nContext only (not additional instructions):\nQuestion excerpt: ${JSON.stringify(question)}\nAnswer excerpt: ${JSON.stringify(answer)}\nStay on this topic; do not repeat the previous answer verbatim.`;
-    }
-  }
-
-  // Fallback if we cannot locate context
-  return a;
-}
 
 
 const CONTROLLED_REPAIR_FOLLOWUPS = new Set([
@@ -220,12 +189,29 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
   const operationalChips: DynamicChip[] = !isUser && Array.isArray((message as any).chips)
     ? ((message as any).chips as DynamicChip[]).filter((chip) => chip && chip.label && chip.action)
     : [];
+  const localOnly = useSarahStore(s => Boolean(s.settings.localOnlyMode));
+  const originalIndex = messages.findIndex(m => m.id === message.id);
+  const originalQuestion = message.meta?.reply_to_message_id ? messages.find(m=>m.id===message.meta?.reply_to_message_id && m.role==="user") : originalIndex > 0 ? messages[originalIndex - 1] : undefined;
+  const mediaTrace = message.meta?.source_execution_trace;
+  const mediaTopic = !isUser && !worldTurn && !localOnly && operationalChips.length === 0 &&
+    message.meta?.media_runtime?.related_video_search_registered === true &&
+    ["any", "web"].includes(String(mediaTrace?.requested_source || "")) && !mediaTrace?.preflight_denial &&
+    originalQuestion?.role === "user" && !originalQuestion.attachments?.length &&
+    /^(?:what|who|where|when|why|how|explain|describe|tell me|show me|compare|latest|current)\b/i.test(originalQuestion.content.trim()) &&
+    !/https?:|[\r\n]|(?:my|our)\s+(?:password|account|address|files?|medical|private|personal)/i.test(originalQuestion.content) && originalQuestion.content.length <= 240
+    ? originalQuestion.content.trim() : "";
+  const openRelatedMedia = () => {
+    if (!mediaTopic || useSarahStore.getState().settings.localOnlyMode) return;
+    useSarahStore.setState({mediaRelatedTopic:mediaTopic});
+    useWindowStore.getState().openWindow("media");
+    useNavigationStore.getState().setCurrentScreen("media");
+  };
   const responseType = String((message as any).response_type || (message as any).meta?.response_type || "");
   const task = (message as any).task && typeof (message as any).task === "object" ? (message as any).task : null;
   const pendingActionId = String((message as any).pending_action_id || (message as any).meta?.pending_action_id || "");
 
   // Requested static follow ups remain available for normal informational answers.
-  const followUps = !isUser && operationalChips.length === 0 ? ["Explain simpler", "Give steps", "Show example", "Summarize"] : [];
+  const followUps = !isUser && operationalChips.length === 0 && message.meta?.source_execution_trace?.status !== "not_answered" ? ["Explain simpler", "Give steps", "Show example", "Summarize"] : [];
 
   // Prefer bracket suggestions if present, otherwise fall back to static followUps
   const suggestionsToShow = worldTurn || !onSendFollowUp || isUser || operationalChips.length > 0 ? [] :
@@ -338,34 +324,41 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
     // turn in the same communication lane, never World-to-GCAIOS leakage.
     const lane = message.meta?.communication_target === "world_avatar" ? "world_avatar" : "gcaios";
     const matches = (m: Message) => m.role === "user" && (m.meta?.communication_target === "world_avatar" ? "world_avatar" : "gcaios") === lane && Boolean(m.content?.trim());
-    const anchorId = message.meta?.reply_to_message_id;
+    const anchorId = message.meta?.context_anchor_question_id || message.meta?.reply_to_message_id;
     let priorUser: string | null = null;
+    let priorUserId: string | null = null;
     if (idx >= 0 && typeof anchorId === "string") {
-      const anchor = messages.slice(0, idx).find(m => m.id === anchorId && matches(m));
+      const anchor = messages.slice(0, idx).find(m => m.id === anchorId && matches(m) && !chatFollowUpAction(m.content));
       priorUser = anchor?.content.trim() || null;
-    } else if (idx >= 0) {
+      priorUserId = anchor?.id || null;
+    }
+    if (!priorUser && idx >= 0) {
       for (let i = idx - 1; i >= 0; i--) {
-        if (matches(messages[i])) { priorUser = messages[i].content.trim(); break; }
+        if (matches(messages[i]) && !chatFollowUpAction(messages[i].content)) { priorUser = messages[i].content.trim(); priorUserId = messages[i].id; break; }
       }
     }
 
     // Prior assistant answer = this message content (assistant)
     const priorAssistant = !isUser ? (message.content || "").trim() : null;
 
-    return { priorUser, priorAssistant, idx };
+    return { priorUser, priorUserId, priorAssistant, idx };
   };
 
   const handleFollowUp = (action: string) => {
     if (isUser) return;
     if (!onSendFollowUp) return;
 
-    const { priorUser, priorAssistant } = locateContext();
+    const { priorUser, priorUserId } = locateContext();
     if ((isControlledRepairFollowUp(action) || /^(yes|no)$/i.test(action)) && !isLatestTurn) { toast.error("This reply is no longer the active turn."); return; }
     if (!priorUser && !isControlledRepairFollowUp(action)) { toast.error("Original question unavailable; enter a new question to continue."); return; }
-    const prompt = buildFollowUpPrompt(action, priorUser, priorAssistant);
-
-    if (!prompt.trim()) return;
-    onSendFollowUp(prompt);
+    const kind = chatFollowUpAction(action);
+    if (kind) {
+      if (!priorUserId) { toast.error("Original question unavailable; select an earlier answer."); return; }
+      onSendFollowUp(action.trim(), undefined, { followup: { action: kind, question_id: priorUserId, answer_id: message.id } });
+      return;
+    }
+    const prompt = isControlledRepairFollowUp(action) ? normalizeControlledRepairFollowUp(action) : action.trim();
+    if (prompt) onSendFollowUp(prompt);
   };
 
   const copyToClipboard = async () => {
@@ -385,6 +378,12 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
       return;
     }
 
+    const context = message.meta?.contextual_followup;
+    const original = messages.find(m => m.role === "user" && m.id === message.meta?.reply_to_message_id);
+    if (context?.question_id && context?.answer_id && original && chatFollowUpAction(original.content) === context.action) {
+      onSendFollowUp(original.content, undefined, { followup: {action: context.action, question_id: context.question_id, answer_id: context.answer_id} });
+      return;
+    }
     const { priorUser } = locateContext();
 
     if (priorUser && priorUser.trim()) {
@@ -446,6 +445,8 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
                 {t.preflight_denial&&<div>Preflight denied: {t.preflight_denial}</div>}
                 {t.research_cache_hit===true&&<div>Research cache hit; no fresh provider attempt recorded.</div>}
                 {Array.isArray(t.planned_stages)&&<div>Plan: {t.planned_stages.join(" → ")||"none recorded"}</div>}
+                {t.web_api_overlap===true&&<div>WEB/API acquisition: concurrent</div>}
+                {t.contextual_followup===true&&<div>Conversation anchor: {t.context_bearing||"not released"}</div>}
                 {Array.isArray(t.stages)&&t.stages.map((row:any,i:number)=><div key={i}>
                   <div>{row.stage}: {row.outcome}{typeof row.duration_ms==="number"?` (${row.duration_ms} ms)`:""}</div>
                   {Array.isArray(row.web_attempts)&&row.web_attempts.map((a:any,j:number)=><div className="pl-2" key={`web-${j}`}>Web {a.host}: {a.outcome}{typeof a.http_status==="number"?` · HTTP ${a.http_status}`:""}</div>)}
@@ -550,6 +551,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
                 <ThumbsDown className="h-4 w-4" />
               </Button>
 
+              {mediaTopic && <Button variant="secondary" size="sm" onClick={openRelatedMedia} title="Send this question to public web search for related video links">Find related video</Button>}
               {/* Follow-ups */}
               {suggestionsToShow.length > 0 && (
                 <div className="flex flex-wrap gap-2 ml-auto">

@@ -86,9 +86,9 @@ export function VideoStudioModule() {
         throw new Error((response as any)?.error || 'video_backend_unavailable');
       }
       const artifact = (response as any)?.result?.artifacts?.[0] || (response as any)?.artifact;
-      const jobId = (response as any)?.result?.job_id || (response as any)?.job_id;
+      const returnedJobId = (response as any)?.result?.job_id || (response as any)?.job_id;
       const resultUrl = (response as any)?.url || (response as any)?.video_url ||
-        (jobId && artifact?.filename ? `/api/media/job/download?job_id=${encodeURIComponent(jobId)}&filename=${encodeURIComponent(artifact.filename)}` : undefined);
+        (returnedJobId && artifact?.filename ? `/api/media/job/download?job_id=${encodeURIComponent(returnedJobId)}&filename=${encodeURIComponent(artifact.filename)}` : undefined);
       if (!resultUrl) {
         throw new Error('video_generation_returned_no_artifact');
       }

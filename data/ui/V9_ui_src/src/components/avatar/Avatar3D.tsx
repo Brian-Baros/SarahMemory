@@ -3,7 +3,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { OrbitControls, Float, Sparkles, Ring, Torus, Sphere, useGLTF, Html, ContactShadows } from "@react-three/drei";
 import * as THREE from "three";
 import { AvatarWorld, type WorldLiveStats } from "./AvatarWorld";
-import {getPathfinderObservation, assessMaintenanceWitness} from "@/lib/themeScenes";
+import {getWorldCurriculumSnapshot,setWorldCurriculumLease,clearWorldCurriculumLease,applyWorldCurriculumDesign,type WorldCurriculumLesson,getPathfinderObservation, assessMaintenanceWitness} from "@/lib/themeScenes";
 import { filterWorldInspection, worldInspectionCatalog, worldInspectionKey, WORLD_INSPECTION_SOURCES, type WorldInspection } from "@/lib/avatarEmbodiment";
 import { WorldComputer } from "./WorldComputer";
 import { publishWorldView, worldAudioCommand } from "@/lib/worldAudio";
@@ -11,15 +11,18 @@ import { WorldMusicControls } from "@/components/panels/audio-mixer/AudioMixerPa
 import { resolveThemeScene } from "@/lib/themeScenes";
 import { SOCIETY_RULES, SOCIETY_AUDIT_LABELS, SOCIETY_EVENT_NAMES, societyIdentityName } from "@/lib/worldSociety";
 import { WORLD_SOCIAL_TOPICS, WORLD_PRIMARY_SLOT, getThemeCheckpointStatus, WORLD_RETIREMENT_REASON, WORLD_RETIREMENT_LIMIT, CIVILIZATION_ROLES } from "@/lib/themeScenes";
-import { worldDpr, ResolutionGovernor, readWorldHardware, isLocalWorldHardwareOrigin, readWorldGraphics, worldSafeResourcePolicy, WorldCapacityMonitor, type WorldCapacityAssessment, type WorldPopulationWitness, type WorldGraphicsInfo, type WorldHardware, type WorldResolutionMode, type WorldClientGraphics } from "@/lib/worldResolution";
+import { worldDpr, ResolutionGovernor, readWorldHardware, isLocalWorldHardwareOrigin, readWorldGraphics, worldSafeResourcePolicy, WorldCapacityMonitor, type WorldCapacityAssessment, type WorldPopulationWitness, type WorldGraphicsInfo, type WorldHardware, type WorldResolutionMode, type WorldClientGraphics, worldStereoGeometry, worldStereoProjectionShift, worldStereoTargetSize, worldStereoPatternIndex, worldStereoLensVerdict, type WorldStereoPattern, type WorldStereoLensChoice } from "@/lib/worldResolution";
 import { apiFetch, getApiBase } from "@/lib/config";
 import { FrameMetricsWindow, type FrameMetrics } from "@/lib/worldFrameMetrics";
-import { resolveWorldPause } from "@/lib/worldFixedStep";
+import { resolveWorldPause,worldViewDirection,worldObservationChannel,worldVisionHeading,readWorldVisionScan,type WorldVisionCapture,type WorldVisionScan } from "@/lib/worldFixedStep";
+import { useWindowStore } from "@/stores/useWindowStore";
 import riderPose from "@/assets/sarah-r35-riding.json";
+import {WORLD_ZONES} from "@/lib/avatarEmbodiment";
+import {sampleZoneWeather} from "@/lib/worldClimate";
 import { WORLD_HUMAN_HEIGHT, avatarPortraitFrame, designTextiles, makeTextilePixels, makeAvatarAppearancePixels, makeWardrobeGlowPixels, compareSelfFrames, visualBlink, BODY_MOTION_CLIPS, REGION_SITES, REGIONAL_FACILITIES, WORLD_WORK_LABELS, type GridCell, type AvatarSelfStudio, type TextileDesign, readWorldDevelopment, localWorldPolicy, } from "@/lib/avatarEmbodiment";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
-import { useSarahStore, AvatarPose } from "@/stores/useSarahStore";
-import type { AvatarSpeechCue } from "@/lib/api";
+import { useSarahStore, AvatarPose, getMediaMusicRhythm } from "@/stores/useSarahStore";
+import { chatApi, type AvatarSpeechCue } from "@/lib/api";
 import sarahGoldIdle from "@/assets/sarah-goldstandard-idle.png";
 import sarahGoldFocused from "@/assets/sarah-goldstandard-focused.png";
 import sarahGoldListening from "@/assets/sarah-goldstandard-listening.png";
@@ -76,6 +79,8 @@ export type AvatarSpec = {
   goldStandardHappyUrl?: string;
   goldStandardScale?: number;
   goldStandardYOffset?: number;
+  goldStandardPanelBottomPx?: number;
+  goldStandardPanelHeightPct?: number;
   meshFallbackUrl?: string;
   runtimeVisualPriority?: "gold_standard" | "gltf_model" | "auto" | string;
   forceMeshRuntime?: boolean;
@@ -929,6 +934,7 @@ function GltfAvatar({
   onRigStatus,
   selfStudio,
   mouseTarget = { x: 0, y: 0 },
+  mediaDance = false,
 }: {
   url: string;
   lookAt?: { x: number; y: number; z: number };
@@ -954,8 +960,11 @@ function GltfAvatar({
   onRigStatus?: (status: RigStatus) => void;
   selfStudio?: AvatarSelfStudio;
   mouseTarget?: { x: number; y: number };
+  mediaDance?: boolean;
 }) {
   const groupRef = useRef<THREE.Group>(null);
+  const reducedMusicMotion = useRef(true);
+  useEffect(()=>{const q=window.matchMedia("(prefers-reduced-motion: reduce)");const update=()=>{reducedMusicMotion.current=q.matches;};update();q.addEventListener("change",update);return()=>q.removeEventListener("change",update);},[]);
   const gltf = useGLTF(url, true);
   const gl = useThree(state => state.gl);
 
@@ -1395,6 +1404,22 @@ function GltfAvatar({
     const physical = live?.parameters;
     const bounded = (value: unknown, limit: number) => typeof value === "number" && Number.isFinite(value) ? THREE.MathUtils.clamp(value, -limit, limit) : 0;
     const authoredMotion = Boolean(activeAction.current && prepared.mixer);
+    const mediaState=useSarahStore.getState();
+    const dance=(!live?.motion||live.motion.context==="idle"||live.motion.context==="rest")&&mediaDance&&mediaState.mediaMusicPlaying&&!mediaState.isTyping&&!speaking&&!listening&&!thinking&&!riding&&(pose==="stand"||pose==="idle")&&gesture==="none"&&!manualMotion&&!rideClip&&!document.hidden&&!reducedMusicMotion.current;
+    const rhythm=getMediaMusicRhythm();
+    const bpm=rhythm&&rhythm.bpm>=50&&rhythm.bpm<=200&&performance.now()-rhythm.beatAt<5000?rhythm.bpm:0;
+    const phase=bpm&&rhythm?.beatAt ? (performance.now()-rhythm.beatAt)/1000*bpm/60*Math.PI*2 : t*2.4;
+    const danceStrength=dance?(bpm?Math.min(1,.35+(rhythm?.energy||0)):0.45):0;
+    const danceOffsets = () => {
+      if(!danceStrength)return;
+      const pulse=Math.sin(phase*.5)*danceStrength;
+      const nod=Math.cos(phase)*danceStrength;
+      const entries:[THREE.Object3D|null,number,number][]=[
+        [bone("spine.03","spine.003"),nod*.035,pulse*.12], [bone("head","spine.005"),nod*.075,-pulse*.045],
+        [bone("upper_arm.L","upper_arm_l"),pulse*.06,pulse*.11], [bone("upper_arm.R","upper_arm_r"),-pulse*.06,pulse*.11],
+        [bone("forearm.L","forearm_l"),0,pulse*.06], [bone("forearm.R","forearm_r"),0,pulse*.06]];
+      for(const [joint,x,z] of entries){if(!joint||joint.type!=="Bone")continue;if(!additive.has(joint))additive.set(joint,joint.quaternion.clone());joint.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(x,0,z))).normalize();}
+    };
 
     const walking = pose === "walk" || gesture === "walk";
     const turningLeft = pose === "turn_left" || gesture === "turn_left";
@@ -1513,6 +1538,7 @@ function GltfAvatar({
         // Stop applying offsets immediately on an expired packet or explicit pose.
         smoothedOffsets.clear();
       }
+      if(!live?.motion || (live.motion.context==="idle"&&!live.motion.clip_hint&&/^(relaxed|look_left|look_right|weight_shift|stretch|hand_flex|head_tilt|idle|breathe)$/.test(live.motion.name)) || (live.motion.context==="rest"&&live.motion.name==="rest"))danceOffsets();
       return;
     }
 
@@ -1617,6 +1643,7 @@ function GltfAvatar({
         if (legBone) legBone.rotation.x = THREE.MathUtils.lerp(legBone.rotation.x, 0, 0.05);
       }
     }
+    danceOffsets();
   });
 
   return (
@@ -1764,7 +1791,7 @@ function ViewportOrbitControls({world=false,mesh,pan}:{world?:boolean;mesh:boole
     enablePan={pan}
     enableZoom={true}
     minDistance={world?2:mesh?1.4:2.45}
-    maxDistance={world?125:mesh?40:8}
+    maxDistance={world?350:mesh?40:8}
     enableRotate={mesh}
     maxPolarAngle={world?Math.PI*.48:Math.PI}
     enableDamping={true}
@@ -1773,18 +1800,149 @@ function ViewportOrbitControls({world=false,mesh,pan}:{world?:boolean;mesh:boole
   />;
 }
 
-function WorldResolution({ mode, adaptive, scaleCeiling=1 }: { mode: WorldResolutionMode; adaptive: boolean;scaleCeiling?:number }) {
+function WorldResolution({ mode, adaptive, scaleCeiling=1, pixelExact=false }: { mode: WorldResolutionMode; adaptive: boolean;scaleCeiling?:number;pixelExact?:boolean }) {
   const setDpr = useThree(s => s.setDpr);
-  const base = Math.max(.5,worldDpr(mode, typeof window === "undefined" ? 1 : window.devicePixelRatio)*(adaptive&&mode!=="native"?scaleCeiling:1));
-  const governor = useMemo(() => new ResolutionGovernor(base), [base, mode, adaptive]);
+  const base = Math.max(.5,worldDpr(pixelExact?"native":mode, typeof window === "undefined" ? 1 : window.devicePixelRatio)*(!pixelExact&&adaptive&&mode!=="native"?scaleCeiling:1));
+  const governor = useMemo(() => new ResolutionGovernor(base), [base, mode, adaptive,pixelExact]);
   const applied = useRef(base);
   useEffect(() => { applied.current = base; setDpr(base); }, [governor, base, setDpr]);
   useFrame((_, delta) => {
-    if (!adaptive || mode === "native") return;
+    if (pixelExact || !adaptive || mode === "native") return;
     const next = governor.sample(delta);
     if (next !== applied.current) { applied.current = next; setDpr(next); }
   });
   return null;
+}
+
+
+// REAL-3D is an opt-in presentation pass over the existing World camera.
+// It never changes the center camera, simulation, raycasting, SOBJE or API contracts.
+type WorldStereoSignal={key:string;pixelAligned:boolean;width:number;height:number};
+function prepareWorldStereoEye(center:THREE.PerspectiveCamera,eye:THREE.PerspectiveCamera,offset:number,focus:number,translation:THREE.Matrix4){
+ // Parallel optical axes; independently translate the eye and asymmetric frustum.
+ eye.copy(center,false);
+ translation.makeTranslation(offset,0,0);
+ eye.matrixWorld.copy(center.matrixWorld).multiply(translation);
+ eye.matrixWorld.decompose(eye.position,eye.quaternion,eye.scale);
+ eye.updateMatrix();
+ eye.updateMatrixWorld(true);
+ eye.projectionMatrix.copy(center.projectionMatrix);
+ eye.projectionMatrix.elements[8]+=worldStereoProjectionShift(center.projectionMatrix.elements[0],offset,focus);
+ eye.projectionMatrixInverse.copy(eye.projectionMatrix).invert();
+}
+const WORLD_STEREO_VERTEX=`
+ varying vec2 vStereoUV;
+ void main(){vStereoUV=uv;gl_Position=vec4(position.xy,0.0,1.0);}
+`;
+const WORLD_STEREO_FRAGMENT=`
+ uniform sampler2D eyeLeft;
+ uniform sampler2D eyeRight;
+ uniform vec2 outputPixels;
+ uniform int pattern;
+ uniform bool swapEyes;
+ uniform bool calibration;
+ varying vec2 vStereoUV;
+ void main(){
+   // Physical drawing-buffer pixels, top-left origin. No texture interpolation across the eye mask.
+   vec2 pixel=floor(vec2(gl_FragCoord.x,outputPixels.y-gl_FragCoord.y));
+   float parity=pattern==1?mod(pixel.x,2.0):pattern==2?mod(pixel.x+pixel.y,2.0):mod(pixel.y,2.0);
+   bool left=parity<0.5;
+   if(swapEyes)left=!left;
+   if(calibration){
+     // A static, full-brightness rectangle on the left or right, never frame flashing.
+     vec2 p=vStereoUV;
+     float x=left?0.27:0.73;
+     float box=step(abs(p.x-x),0.16)*step(abs(p.y-0.73),0.14);
+     gl_FragColor=vec4(vec3(box),1.0);
+   }else{
+     gl_FragColor=left?texture2D(eyeLeft,vStereoUV):texture2D(eyeRight,vStereoUV);
+     #include <tonemapping_fragment>
+     #include <colorspace_fragment>
+   }
+ }
+`;
+function makeWorldStereoPass(gl:THREE.WebGLRenderer){
+ // Output is at native drawing-buffer resolution; eye textures have a separate bounded budget.
+ const type=gl.extensions.has("EXT_color_buffer_float")?THREE.HalfFloatType:THREE.UnsignedByteType;
+ const makeTarget=()=>new THREE.WebGLRenderTarget(1,1,{type,format:THREE.RGBAFormat,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter,depthBuffer:true,stencilBuffer:false,generateMipmaps:false});
+ const left=makeTarget(),right=makeTarget();
+ const material=new THREE.ShaderMaterial({
+   uniforms:{eyeLeft:{value:left.texture},eyeRight:{value:right.texture},outputPixels:{value:new THREE.Vector2(1,1)},pattern:{value:0},swapEyes:{value:false},calibration:{value:false}},
+   vertexShader:WORLD_STEREO_VERTEX,fragmentShader:WORLD_STEREO_FRAGMENT,depthTest:false,depthWrite:false,toneMapped:true,
+ });
+ const geometry=new THREE.PlaneGeometry(2,2),mesh=new THREE.Mesh(geometry,material),scene=new THREE.Scene();
+ mesh.frustumCulled=false;scene.add(mesh);
+ return {left,right,material,geometry,scene,screen:new THREE.OrthographicCamera(-1,1,1,-1,0,1),eyeL:new THREE.PerspectiveCamera(),eyeR:new THREE.PerspectiveCamera(),translation:new THREE.Matrix4(),
+   dispose(){left.dispose();right.dispose();geometry.dispose();material.dispose();}};
+}
+function worldStereoDisplaySignal(gl:THREE.WebGLRenderer,size:THREE.Vector2):WorldStereoSignal{
+ const rect=gl.domElement.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
+ const nearInteger=(n:number)=>Math.abs(n-Math.round(n))<.15;
+ const pixelAligned=Math.abs(rect.width*dpr-size.x)<.75&&Math.abs(rect.height*dpr-size.y)<.75&&
+   nearInteger(rect.left*dpr)&&nearInteger(rect.top*dpr)&&Math.abs((window.visualViewport?.scale??1)-1)<.01;
+ // A change in layout, DPR, browser zoom, or window location expires prior user evidence.
+ const key=[size.x,size.y,dpr,...[rect.x,rect.y,rect.width,rect.height].map(n=>Math.round(n*100)/100),
+   window.screenX,window.screenY,window.screen.width,window.screen.height,window.visualViewport?.scale??1].join(":");
+ return {key,pixelAligned,width:size.x,height:size.y};
+}
+function renderWorldStereoFrame(gl:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.PerspectiveCamera,pass:ReturnType<typeof makeWorldStereoPass>,options:{pattern:WorldStereoPattern;swap:boolean;calibration:boolean;firstPerson:boolean;depth:number;convergence:number;focusDistance:number},size:THREE.Vector2,logical:THREE.Vector2,viewport:THREE.Vector4,scissor:THREE.Vector4){
+ if(gl.getRenderTarget()!==null)throw new Error("Another render target owns this frame");
+ const priorAutoClear=gl.autoClear,priorInfoReset=gl.info.autoReset,priorScissorTest=gl.getScissorTest();
+ gl.getViewport(viewport);gl.getScissor(scissor);gl.getSize(logical);
+ try{
+   gl.autoClear=true;gl.info.autoReset=false;gl.info.reset();
+   const u=pass.material.uniforms;
+   u.outputPixels.value.copy(size);u.pattern.value=worldStereoPatternIndex(options.pattern);u.swapEyes.value=options.swap;u.calibration.value=options.calibration;
+   if(!options.calibration){
+     const target=worldStereoTargetSize(size.x,size.y,gl.capabilities.maxTextureSize);
+     if(pass.left.width!==target.width||pass.left.height!==target.height){pass.left.setSize(target.width,target.height);pass.right.setSize(target.width,target.height);}
+     camera.updateWorldMatrix(true,false);
+     const {focus,separation}=worldStereoGeometry({near:camera.near,projectionX:camera.projectionMatrix.elements[0],humanHeight:WORLD_HUMAN_HEIGHT,focusDistance:options.focusDistance,referenceNear:options.firstPerson ? .35 : 1,depthStrength:options.depth,focusScale:options.convergence});
+     prepareWorldStereoEye(camera,pass.eyeL,-separation/2,focus,pass.translation);
+     prepareWorldStereoEye(camera,pass.eyeR,separation/2,focus,pass.translation);
+     gl.setRenderTarget(pass.left);gl.render(scene,pass.eyeL);
+     gl.setRenderTarget(pass.right);gl.render(scene,pass.eyeR);
+   }
+   gl.setRenderTarget(null);gl.setViewport(0,0,logical.x,logical.y);gl.setScissorTest(false);
+   gl.render(pass.scene,pass.screen);
+ }finally{
+   // Restore the mono/scan owner's renderer settings even if the stereo path fails.
+   gl.setRenderTarget(null);gl.setViewport(viewport);gl.setScissor(scissor);gl.setScissorTest(priorScissorTest);
+   gl.autoClear=priorAutoClear;gl.info.autoReset=priorInfoReset;
+ }
+}
+function WorldStereoCompositor({pattern,swap,calibration,firstPerson,depth,convergence,report,failed}:{
+ pattern:WorldStereoPattern;swap:boolean;calibration:boolean;firstPerson:boolean;depth:number;convergence:number;
+ report:(value:WorldStereoSignal)=>void;failed:(reason:string)=>void;
+}){
+ const renderer=useThree(s=>s.gl);
+ const pass=useMemo(()=>makeWorldStereoPass(renderer),[renderer]);
+ const scratch=useMemo(()=>({size:new THREE.Vector2(),logical:new THREE.Vector2(),viewport:new THREE.Vector4(),scissor:new THREE.Vector4()}),[]);
+ const probe=useRef({time:-Infinity,key:""}),fault=useRef(false);
+ useEffect(()=>()=>pass.dispose(),[pass]);
+ // Positive render priority runs after camera motion and the single center-camera SOBJE scan.
+ // R3F therefore skips its automatic render only while this component is mounted.
+ useFrame(({gl,scene,camera,controls})=>{
+   if(document.hidden||gl.getContext().isContextLost())return;
+   if(gl.xr.isPresenting||!(camera instanceof THREE.PerspectiveCamera)||fault.current){gl.render(scene,camera);return;}
+   try{
+     gl.getDrawingBufferSize(scratch.size);
+     if(scratch.size.x<1||scratch.size.y<1)return;
+     const now=performance.now();
+     if(now-probe.current.time>=250){
+       probe.current.time=now;const signal=worldStereoDisplaySignal(gl,scratch.size);
+       const key=signal.key+":"+signal.pixelAligned;
+       if(key!==probe.current.key){probe.current.key=key;report(signal);}
+     }
+     const orbit=(controls as unknown as {target?:THREE.Vector3}|null)?.target;
+     const focusDistance=firstPerson?1.5:orbit?camera.position.distanceTo(orbit):camera.position.length();
+     renderWorldStereoFrame(gl,scene,camera,pass,{pattern,swap,calibration,firstPerson,depth,convergence,focusDistance},scratch.size,scratch.logical,scratch.viewport,scratch.scissor);
+   }catch{
+     if(!fault.current){fault.current=true;failed("REAL-3D render unavailable; restored normal view.");}
+     if(gl.getRenderTarget()===null&&!gl.getContext().isContextLost())gl.render(scene,camera);
+   }
+ },1);
+ return null;
 }
 
 function WorldGraphicsMonitor({report,onLost}:{report?:(value:WorldGraphicsInfo)=>void;onLost?:()=>void}){
@@ -1814,6 +1972,226 @@ function WorldFrameMonitor({ report, interrupted }: { report: (value: FrameMetri
   return null;
 }
 
+type CurriculumCatalog={entries:{digest:string;category:string;equation:string;verification:string;status:string;lesson:WorldCurriculumLesson|null}[];more:boolean;research_review:{digest:string;query:string;status:string}[]};
+type CurriculumResponse={ok?:boolean;error?:string;catalog?:CurriculumCatalog;lessons?:WorldCurriculumLesson[];lease_seconds?:number;audit_id?:string;experiment?:any;feedback?:{correct:boolean}};
+const WORLD_RESEARCH_TOPICS=[
+ ['Geothermal power','How does geothermal power generation work, and what are the limitations? Compare published scientific and engineering sources.'],
+ ['Water and agriculture','How do soil moisture, irrigation efficiency and water storage affect crop production? Compare published agricultural research sources.'],
+ ['Industrial cooling','What are the principles and trade-offs of industrial cooling and heat exchange? Compare published engineering sources.'],
+ ['Transportation','How do public transport capacity, scheduling and passenger demand interact? Compare published transportation research sources.'],
+ ['Minerals','What geological processes produce mineral deposits and rare-earth-bearing ores? Compare published geological sources.'],
+ ['Ecology','How do ecosystem diversity and resource limits affect resilience? Compare published ecology research sources.'],
+ ['History','What evidence do archaeologists use to reconstruct ancient settlements and trade networks? Compare published historical and archaeological sources.'],
+ ['Space industry','What physical principles constrain rocket payload, energy and launch infrastructure? Compare published science and engineering sources.']
+] as const;
+function WorldCurriculumPanel({visible,paused}:{visible:boolean;paused:boolean}){
+ const [snapshot,setSnapshot]=useState(getWorldCurriculumSnapshot),[catalog,setCatalog]=useState<CurriculumCatalog|null>(null),[offset,setOffset]=useState(0),[selected,setSelected]=useState<string[]>([]),[active,setActive]=useState<string[]>([]),[status,setStatus]=useState('Load the local Synapes catalog when ready.'),[busy,setBusy]=useState(false);
+ const [researchTopic,setResearchTopic]=useState(0),[researchAnswer,setResearchAnswer]=useState('');
+ const owner=useRef(0),serial=useRef(0),pending=useRef<AbortController|null>(null);
+ const call=async(data:Record<string,unknown>,signal?:AbortSignal)=>apiFetch<CurriculumResponse>('/api/media/study',{method:'POST',body:JSON.stringify(data),signal,timeoutMs:30000,allowStatuses:[400,403,404,409,503]});
+ const stop=()=>{serial.current++;pending.current?.abort();pending.current=null;clearWorldCurriculumLease(owner.current);owner.current=0;setActive([]);setBusy(false);setSnapshot(getWorldCurriculumSnapshot());};
+ useEffect(()=>()=>{serial.current++;pending.current?.abort();clearWorldCurriculumLease(owner.current);},[]);
+ useEffect(()=>{const timer=window.setInterval(()=>{const snap=getWorldCurriculumSnapshot();setSnapshot(snap);if(owner.current&&owner.current!==snap.context){stop();setStatus('World session changed; reselect lessons.');}},2000);return()=>window.clearInterval(timer);},[]);
+ // Visibility/pausing suspends the release immediately; require explicit restart
+ // after the World closes, the document is hidden, or context is replaced.
+ useEffect(()=>{const suspend=()=>{if(document.hidden){stop();setStatus('Learning paused while this document is hidden.');}};document.addEventListener('visibilitychange',suspend);return()=>document.removeEventListener('visibilitychange',suspend);},[]);
+ useEffect(()=>{if(paused){stop();setStatus('World paused; resume and activate lessons again.');}},[paused]);
+ useEffect(()=>{
+  if(!active.length||paused)return;
+  let stopped=false;const renew=async()=>{
+   if(stopped||document.hidden||pending.current)return;
+   const epoch=serial.current,ctx=owner.current,controller=new AbortController();pending.current=controller;
+   try{const r=await call({action:'world_curriculum_refresh',digests:active,consent:true},controller.signal);
+    if(stopped||epoch!==serial.current)return;
+    if(r?.ok!==true||!setWorldCurriculumLease(ctx,r.lessons,r.lease_seconds??0)){stop();setStatus('Lesson release unavailable; study paused.');return;}
+    setSnapshot(getWorldCurriculumSnapshot());if(!r.lessons?.length){stop();setStatus('All selected lessons withdrawn or unavailable.');return;}if((r.lessons?.length??0)!==active.length)setStatus('Some lessons were withdrawn or unavailable; their study and work bonus are suspended.');
+   }catch{if(!stopped&&epoch===serial.current){stop();setStatus('Bridge unavailable; study paused.');}}
+   finally{if(pending.current===controller)pending.current=null;}
+  };
+  // Bounded periodic verification, never a fresh research request. Lease
+  // expires independently if the bridge cannot respond in time.
+  const timer=window.setInterval(()=>void renew(),45000);
+  return()=>{stopped=true;window.clearInterval(timer);};
+ },[active,paused]);
+ const run=async(action:string,extra:Record<string,unknown>)=>{
+  if(busy)return;
+  pending.current?.abort();pending.current=null;
+  const epoch=++serial.current,ctx=getWorldCurriculumSnapshot().context,controller=new AbortController();pending.current=controller;setBusy(true);
+  try{
+   const r=await call({action,...extra},controller.signal);
+   if(epoch!==serial.current)return;
+   if(r?.ok!==true){setStatus(r?.error??'Bridge rejected this request.');return;}
+   if(action==='world_curriculum_catalog'){setCatalog(r.catalog??null);setOffset(Number(extra.offset));setStatus('Catalog loaded. Research cards remain quarantined; promoted supported equations may be selected.');}
+   else if(action==='world_curriculum_activate'){
+    if(paused||document.hidden||!r.audit_id||!setWorldCurriculumLease(ctx,r.lessons,r.lease_seconds??0)){setStatus('No active World or valid audited lesson release.');return;}
+    owner.current=ctx;setActive(selected.slice());setStatus(r.lessons?.length?'Regional study active. Source permission and promotion will be rechecked.':'No selected lesson is currently eligible.');setSnapshot(getWorldCurriculumSnapshot());
+   }else if(action==='world_curriculum_feedback'){setStatus(r.feedback?.correct?'Ledger recorded: exact answer independently checked; simulation identity remains client-reported.':'Ledger recorded a simulated observation.');}
+   else if(action==='knowledge_experiment'){
+    const built=!paused&&!document.hidden&&applyWorldCurriculumDesign(ctx,String(extra.digest),r.experiment,r.audit_id??'');
+    setSnapshot(getWorldCurriculumSnapshot());setStatus(built?'Measured Creative Studios design constructed on a paid regional workshop plot.':'Experiment returned, but construction held: active mastery outside central city, free plot, materials, and fresh authorization required.');
+   }
+  }catch{if(epoch===serial.current)setStatus('World curriculum request unavailable.');}
+  finally{if(pending.current===controller)pending.current=null;if(epoch===serial.current)setBusy(false);}
+ };
+ const research=async()=>{
+  if(busy||paused||document.hidden)return;
+  if(!isLocalWorldHardwareOrigin(getApiBase(),window.location.href)){setStatus('Research from World requires the existing same-origin local Bridge.');return;}
+  pending.current?.abort();const controller=new AbortController(),epoch=++serial.current;pending.current=controller;setBusy(true);setResearchAnswer('');setStatus('Requesting public research through the existing governed GCAIOS dialogue lane…');
+  try{
+   const response=await chatApi.sendMessage([{role:'user',content:WORLD_RESEARCH_TOPICS[researchTopic][1]}],{lane:'web',researchMode:true,researchReviewConsent:true,communicationTarget:'gcaios',intent:'question',signal:controller.signal});
+   if(epoch!==serial.current)return;
+   const answer=response.reply??response.content??'';
+   if(typeof answer==='string')setResearchAnswer(answer.slice(0,4000));
+   setStatus(response.ok&&!response.blocked?'Research response received. Reload the catalog to inspect any retained quarantine card; no claim has been imported as a fact.':'Research denied or unavailable under existing source policy.');
+  }catch{if(epoch===serial.current)setStatus('Research request unavailable or cancelled.');}
+  finally{if(pending.current===controller)pending.current=null;if(epoch===serial.current)setBusy(false);}
+ };
+ const last=snapshot.results.slice().reverse().find(x=>snapshot.lessons.some(l=>l.digest===x.digest));
+ const design=snapshot.lessons.find(l=>l.design&&!snapshot.projects.some(p=>p.digest===l.digest));
+ const btn='rounded border border-cyan-500/40 px-2 py-2 disabled:opacity-40';
+ return <section hidden={!visible} className="mt-2 space-y-2 rounded border border-cyan-600/60 p-2 text-xs">
+  <h4 className="font-semibold text-cyan-200">Real-world knowledge exchange</h4>
+  <p>Research in Search &amp; research, or retain authorized learning material in Media Study. Promote independently checked application knowledge there before importing. Only supported exact arithmetic is presently released; source authenticity is not established.</p>
+  <div className="space-y-1 rounded border border-slate-700 p-2">
+   <label className="block">Regional public research <select className="w-full rounded border border-slate-600 bg-slate-900 p-1" value={researchTopic} disabled={busy} onChange={e=>setResearchTopic(Number(e.target.value))}>{WORLD_RESEARCH_TOPICS.map(([name],i)=><option key={name} value={i}>{name}</option>)}</select></label>
+   <button type="button" className={btn} disabled={busy||paused} onClick={()=>void research()}>Authorize research for review</button>
+   <p className="text-slate-400">One user-directed question through the existing WEB lane; respects offline and source policy. Review retention requires the existing opt-in setting. No automatic external research or factual promotion.</p>
+   {researchAnswer&&<details><summary>Research response (not established fact)</summary><p className="whitespace-pre-wrap break-words">{researchAnswer}</p></details>}
+  </div>
+  <div className="flex flex-wrap gap-1"><button type="button" className={btn} disabled={busy} onClick={()=>void run('world_curriculum_catalog',{offset:0})}>Load Synapes catalog</button>
+   <button type="button" className={btn} disabled={busy||paused||!selected.length||active.length>0} onClick={()=>void run('world_curriculum_activate',{digests:selected,consent:true})}>Authorize selected lessons ({selected.length}/8)</button>
+   <button type="button" className={btn} disabled={!active.length&&!busy} onClick={()=>{stop();setStatus('Study suspended by user.');}}>Suspend</button></div>
+  {catalog&&<><div className="space-y-1 max-h-48 overflow-y-auto">{catalog.entries.map(e=><label key={e.digest} className="flex items-start gap-2 rounded border border-slate-700 p-1"><input type="checkbox" checked={selected.includes(e.digest)} disabled={e.status!=='available'||active.length>0||busy||(!selected.includes(e.digest)&&selected.length>=8)} onChange={event=>setSelected(a=>event.target.checked?[...a,e.digest]:a.filter(x=>x!==e.digest))}/><span className="min-w-0 break-words">{e.category} · {e.equation||'source review'} · {e.status}</span></label>)}
+   {!catalog.entries.length&&<p>No retained media evidence on this page.</p>}</div>
+   <div className="flex gap-2"><button type="button" className={btn} disabled={busy||offset===0} onClick={()=>void run('world_curriculum_catalog',{offset:Math.max(0,offset-20)})}>Previous</button><button type="button" className={btn} disabled={busy||!catalog.more||offset>=480} onClick={()=>void run('world_curriculum_catalog',{offset:offset+20})}>Next</button></div>
+   <details><summary className="cursor-pointer">Research quarantine ({catalog.research_review.length} recent cards)</summary>{catalog.research_review.map(r=><p key={r.digest} className="break-words text-amber-200">{r.query} — review only</p>)}<p>No unverified assertions enter citizen lessons or factual memory.</p></details></>}
+  <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">{[['Active lessons',snapshot.lessons.length],['Mastered records',snapshot.mastered],['Exercise results',snapshot.courses.reduce((n,c)=>n+c.correct,0)],['Built projects',snapshot.projects.length]].map(([name,value])=><div className="rounded border border-slate-700 p-1" key={name}><span className="block text-slate-400">{name}</span><strong>{value}</strong></div>)}</div>
+  {snapshot.courses.map(c=><div key={c.digest} className="break-words rounded border border-slate-800 p-1">{snapshot.lessons.find(l=>l.digest===c.digest)?.equation??c.digest.slice(0,12)+'… (inactive)'} · {c.correct}/{c.attempts} · Delivered: {c.zones.map(z=>WORLD_ZONES[z-1]?.name??z).join(', ')}</div>)}
+  {last&&<p>Latest practice: citizen {last.citizen+1}, zone {last.zone}, {last.teacher>=0?'peer tutor '+(last.teacher+1):'regional study'} · answer {last.answer}. Deterministic virtual exercise.</p>}
+  {snapshot.projects.map(p=><p key={p.artifact}>Workshop zone {p.zone}: {p.width.toFixed(2)} × {p.depth.toFixed(2)} virtual units · {snapshot.lessons.some(l=>l.digest===p.digest)?'source active':'historical construction; source inactive'}</p>)}
+  <div className="flex flex-wrap gap-1"><button type="button" className={btn} disabled={busy||!last||paused} onClick={()=>{if(last){const {digest,citizen,generation,tick,variant,answer}=last;void run('world_curriculum_feedback',{digest,citizen,generation,tick,variant,answer,consent:true});}}}>Send latest feedback to Ledger</button><button type="button" className={btn} disabled={busy||!design||paused||!snapshot.mastered} onClick={()=>{if(design)void run('knowledge_experiment',{digest:design.digest,consent:true});}}>Experiment &amp; build workshop</button></div>
+  <p role="status" className="break-words text-cyan-100">{status}</p>
+ </section>;
+}
+
+type CockpitScan={status:string;capture?:WorldVisionCapture;result?:WorldVisionScan};
+function WorldVisionCockpit({stats,selection,inspectTerrain,onMode,onClear,onAsk,onQuestion,onTravel,onTrial,scan,onScan,onDismiss,busy,localScan}:{
+ stats:WorldLiveStats|null;selection:WorldInspection|null;inspectTerrain:boolean;onMode:()=>void;onClear:()=>void;onAsk:(name:string)=>void;onQuestion:(q:string)=>void;onTravel:(id:string)=>void;onTrial:()=>void;scan:CockpitScan;onScan:()=>void;onDismiss:()=>void;busy:boolean;localScan:boolean;
+}){
+ const obs=worldObservationChannel.read(),vision=stats?.vision,env=obs?.environmentEvidence;
+ const zone=obs?.avatarZone?WORLD_ZONES[obs.avatarZone-1]:undefined;
+ const plot=selection&&obs&&vision?.plot&&vision.plot.key===worldInspectionKey(selection)?vision.plot:undefined;
+ const citizen=selection?.kind==="citizen"?worldObservationChannel.readCitizen(selection.id,selection.generation):undefined;
+ const person=selection?.kind==="citizen"?stats?.civicLife?.people.find(p=>p.id===selection.id&&p.generation===selection.generation):undefined;
+ const social=selection?.kind==="citizen"?stats?.society.profiles.find(p=>p.id===selection.id&&p.generation===selection.generation):undefined;
+ const district=plot?stats?.civicLife?.districts.find(d=>d.id===plot.zone):undefined;
+ const site=selection?.kind==="site"?REGION_SITES.find(s=>s.id===selection.id):undefined;
+ const facility=site?REGIONAL_FACILITIES.find(f=>f.id===site.id):undefined;
+ const activity=site?stats?.siteActivity.sites.find(a=>a.id===site.id):undefined;
+ const zoneProfile=plot?WORLD_ZONES[plot.zone-1]:undefined;
+ const selectedWeather=plot&&obs?sampleZoneWeather(obs.tick,plot.zone):undefined;
+ const [showSystem,setShowSystem]=useState(false);
+ const metric=(label:string,value:React.ReactNode)=><div className="min-w-0 break-words"><span className="text-cyan-100/65">{label}</span><div className="font-medium text-cyan-50">{value}</div></div>;
+ return <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden text-[11px] leading-snug text-cyan-100">
+  <div className="pointer-events-none absolute left-1/2 top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-300/60"><span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-200"/></div>
+  <div className="absolute left-2 top-2 max-w-[min(22rem,90%)] rounded-md border border-cyan-400/40 bg-slate-950/90 px-2 py-1.5 shadow-lg">
+   <div className="font-semibold tracking-wide text-cyan-200">SARAH · WORLD VISION</div>
+   <p>{zone?`Zone ${zone.id} · ${zone.name}`:"Awaiting world position"} · {obs?.avatarActivity??"Not observed"} · {obs?.weather??"Weather unavailable"}</p>
+   <p className="tabular-nums">{vision?worldVisionHeading(vision.yaw)+" · X "+vision.eye.x.toFixed(1)+" / Y "+vision.eye.y.toFixed(1)+" / Z "+vision.eye.z.toFixed(1):"Waiting for eye telemetry"} · Tick {obs?.tick??"—"}</p>
+   <div className="pointer-events-auto mt-1 flex max-w-full gap-1 overflow-x-auto">
+    <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2" aria-pressed={inspectTerrain} onClick={onMode}>{inspectTerrain?"Inspect terrain":"Travel on terrain"}</button>
+    <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2 disabled:opacity-50" disabled={busy||!localScan} onClick={onScan}>{busy?"Scanning…":"SOBJE scan"}</button>
+    <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2" aria-expanded={showSystem} onClick={()=>setShowSystem(v=>!v)}>World telemetry</button>
+   </div>
+   {showSystem&&<div className="grid grid-cols-2 gap-x-3 gap-y-1 pt-1">
+    {metric("Census / scene",`${obs?.citizens??"—"} / ${obs?.observed??"—"}`)}{metric("Travel / wait",`${obs?.traveling??"—"} / ${obs?.waiting??"—"}`)}
+    {metric("Food / ore",`${obs?.ecosystem?.food??"—"} / ${obs?.ecosystem?.ore??"—"}`)}{metric("World status",obs?(obs.worldPaused?"Paused":"Scene active"):"Not observed")}
+    {metric("Live goal",stats?.primaryGoal??"Not observed")}{metric("Weather",obs?.weather??"Not observed")}
+    <div className="col-span-2 space-y-1 border-t border-cyan-500/30 pt-1">
+     {env&&<><p>District {WORLD_ZONES[env.zone-1]?.name} · food {env.food} · unmet rations {env.shortages}</p>
+      <p>Road traffic: {env.traffic.moving}/{env.traffic.drivers} moving · {env.traffic.longWait} prolonged waits · {env.traffic.reroutes} detours</p>
+      <p>Leviathan: zone {env.patrol.zone} → {env.patrol.target||"next"} · {env.patrol.visited.length}/25 reached · {env.patrol.rounds} circuits</p></>}
+     <div className="flex flex-wrap gap-1">
+      <button type="button" className="min-h-10 rounded border border-cyan-500/50 px-2" onClick={()=>onQuestion("Describe the selected environment")}>Ask Sarah about environment</button>
+      <button type="button" disabled={!env||obs?.worldPaused||obs?.avatarPaused} className="min-h-10 rounded border border-cyan-500/50 px-2 disabled:opacity-50" onClick={()=>env&&onTravel("investigate:"+env.zone)}>Investigate district</button>
+      <button type="button" className="min-h-10 rounded border border-cyan-500/50 px-2" onClick={()=>onQuestion("What is the traffic situation?")}>Traffic analysis</button>
+      <button type="button" className="min-h-10 rounded border border-cyan-500/50 px-2" disabled={!scan.result} onClick={()=>onQuestion("What did the SOBJE scan find?")}>Interpret SOBJE scan</button>
+      <button type="button" disabled={!env||obs?.worldPaused||obs?.avatarPaused||env.trial?.status==="running"} className="min-h-10 rounded border border-cyan-500/50 px-2 disabled:opacity-50" onClick={onTrial}>Test alternate signals</button>
+     </div>
+     {env?.field&&<p>Field {env.field.kind}: {env.field.status} · zone {env.field.zone}{env.field.status==="completed"&&env.field.kind==="interview"?` · ${env.field.profession??"Civilian"} · purpose: ${env.field.purpose??"not reported"} · hunger ${env.field.hunger}%`:""} <button type="button" className="underline text-cyan-200" onClick={()=>onQuestion("What did the field inquiry find?")}>Review report</button></p>}
+     {env?.trial&&<p>Traffic trial: {env.trial.status} <button type="button" className="underline text-cyan-200" onClick={()=>onQuestion("What did the traffic trial find?")}>Review measurements</button></p>}
+    </div>
+   </div>}
+   {!localScan&&<p className="text-amber-200">Pixel scan requires a same-origin local Bridge. World metadata remains available.</p>}
+  </div>
+  {(selection||scan.status)&&<aside aria-label="World vision target and pixel results" className="pointer-events-auto absolute right-2 top-[min(8.5rem,34%)] w-[min(23rem,calc(100%-1rem))] max-h-[calc(100%-min(8.5rem,34%)-5.5rem)] overflow-auto rounded-md border border-cyan-400/50 bg-slate-950/95 p-2 shadow-xl sm:w-[min(23rem,48%)]">
+   {selection&&<section>
+    <div className="flex items-center justify-between gap-2 border-b border-cyan-500/30 pb-1"><strong className="text-cyan-200">TARGET · {selection.kind.toUpperCase()}</strong><button type="button" aria-label="Clear target" onClick={onClear} className="min-h-10 rounded border border-cyan-600/50 px-2">Close</button></div>
+    {selection.kind==="citizen"?(citizen?<div className="space-y-2 pt-2">
+     <strong className="block text-sm">{citizen.name}</strong>
+     <p>C{citizen.id+1} · G{citizen.generation} · Academy rank {citizen.rank} · {citizen.xp} XP</p>
+     <div className="grid grid-cols-2 gap-2">
+      {metric("Career",citizen.profession)}{metric("Life stage / age",`${citizen.phase} · ${citizen.age}`)}
+      {metric("Faction",citizen.faction+1)}{metric("Council",citizen.council?"Elected member":"No elected office")}
+      {metric("Residence",WORLD_ZONES[citizen.residence-1]?.name??"Unknown")}{metric("Role / skill",`${WORLD_WORK_LABELS[citizen.role]} · ${citizen.skill}%`)}
+      {metric("Health / hunger",`${citizen.health}% / ${citizen.hunger}%`)}{metric("Illness / injury",`${citizen.illness}% / ${citizen.injury}%`)}
+      {metric("Education / motivation",`${citizen.education}% / ${citizen.motivation}%`)}{metric("Experience",citizen.experience)}
+      {metric("Wallet",`${citizen.wallet} credits`)}{metric("Quests / contacts / visits",`${citizen.quests} / ${citizen.contacts} / ${citizen.visits}`)}
+     </div>
+     <p><span className="text-cyan-300">Purpose:</span> {citizen.purpose}</p>
+     {citizen.scene?<div className="rounded border border-cyan-500/30 p-1"><p>Scene: {citizen.scene.motion} · {citizen.scene.kind}</p><p>Zone {citizen.scene.zone} · X {citizen.scene.cellX}, Z {citizen.scene.cellZ}</p><p>{citizen.scene.destinationZone!==undefined?`Destination zone ${citizen.scene.destinationZone}`:"No observed destination"}{citizen.scene.destinationSite?` · ${REGION_SITES.find(s=>s.id===citizen.scene?.destinationSite)?.name??citizen.scene.destinationSite}`:""}</p></div>:<p className="text-amber-200">Model record only; current motion not observed.</p>}
+     {person&&<div className="grid grid-cols-2 gap-2">
+      {metric("Lifetime income / tax",`${person.income} / ${person.tax}`)}{metric("Loan balance",person.loan)}
+      {metric("Employer",person.employer<0?"None":`Business ${person.employer+1}`)}{metric("Partner",person.partner<0?"None":`Citizen ${person.partner+1}`)}
+     </div>}
+     {social&&<p>Qualified work {social.work} · research {social.research} · quest level {1+Math.floor(Math.sqrt(social.completed))}</p>}
+     <button type="button" className="min-h-10 w-full rounded border border-cyan-500/60 bg-cyan-950/30" onClick={()=>onAsk(citizen.name)}>Ask Sarah about {citizen.name}</button>
+     <button type="button" disabled={citizen.scene?.motion!=="stationary"||obs?.worldPaused||obs?.avatarPaused} className="min-h-10 w-full rounded border border-cyan-500/60 disabled:opacity-50" onClick={()=>onTravel("interview:"+citizen.id+":"+citizen.generation)}>Meet and interview {citizen.name}</button>
+     <p className="text-cyan-100/60">Generation-bound simulated record · tick {obs?.tick??"—"}</p>
+    </div>:<p className="pt-2 text-amber-200">Waiting for a current generation-matched citizen. No identity inferred from pixels.</p>):plot?<div className="space-y-2 pt-2">
+     <strong className="block text-sm">{site?.name??plot.kind}</strong>
+     <p>{plot.source} · grid {plot.cell.x}, {plot.cell.z}</p>
+     <div className="grid grid-cols-2 gap-2">
+      {metric("Zone",zoneProfile?.name??plot.zone)}{metric("Biome",zoneProfile?.biome??"Unknown")}
+      {plot.faction!==undefined&&metric("Faction",plot.faction+1)}{plot.style&&metric("Design",plot.style)}
+      {plot.roof&&metric("Roof",plot.roof)}{plot.floors!==undefined&&metric("Floors",plot.floors)}
+      {plot.width!==undefined&&metric("Footprint",`${plot.width.toFixed(2)} × ${plot.depth?.toFixed(2)} world units`)}
+      {plot.wallHeight!==undefined&&metric("Wall / project height",`${plot.wallHeight.toFixed(2)} world units`)}
+      {plot.wall&&metric("Wall color",plot.wall)}{plot.window&&metric("Window color",plot.window)}{plot.trim&&metric("Trim color",plot.trim)}
+      {plot.elevation!==undefined&&metric("Terrain elevation",plot.elevation.toFixed(2)+" world units")}
+      {selectedWeather&&metric("Zone weather",selectedWeather.name+" · "+selectedWeather.temperature.toFixed(1)+"°C")}
+      {plot.artifact&&metric("Project artifact",plot.artifact)}
+     </div>
+     {zoneProfile&&<p>Regional resources: {zoneProfile.resources.join(", ")}</p>}
+     {facility&&<p>Facility activity: {facility.activity} · {facility.roles.map(r=>WORLD_WORK_LABELS[r]).join(", ")}</p>}
+     {activity&&<p>Site visits {activity.visits} · Qualified tasks {activity.work}</p>}
+     {district&&<div className="grid grid-cols-2 gap-2 border-t border-cyan-500/30 pt-1">
+      {metric("Zone residents / homes",`${district.residents} / ${district.homes}`)}{metric("Zone community",district.community)}
+      {metric("Zone food / goods",`${district.food} / ${district.goods}`)}{metric("Zone tax rate",`${district.taxRate}%`)}
+      {metric("Zone treasury",district.treasury)}{metric("Zone businesses",district.businesses)}
+      {metric("Food price",district.foodPrice)}{metric("Public service",`${district.service}%`)}
+      {metric("Shortages",district.shortages)}{metric("Crime / cases",`${district.crimes} / ${district.cases}`)}
+     </div>}
+     <div className="flex flex-wrap gap-1"><button type="button" className="min-h-10 rounded border border-cyan-500/50 px-2" onClick={()=>onQuestion("Describe the selected environment")}>Ask Sarah about district</button><button type="button" disabled={obs?.worldPaused||obs?.avatarPaused} className="min-h-10 rounded border border-cyan-500/50 px-2 disabled:opacity-50" onClick={()=>onTravel("investigate:"+plot.zone)}>Investigate district</button></div>
+     <p className="text-cyan-100/60">Simulation plot and zone totals. Individual ownership, occupancy and structural safety are not measured.</p>
+    </div>:<p className="pt-2 text-amber-200">Waiting for matching scene evidence, or target no longer exists.</p>}
+   </section>}
+   {scan.status&&<section className={selection?"mt-3 border-t border-cyan-500/30 pt-2":""}>
+    <div className="flex justify-between gap-2"><strong className="text-cyan-200">SOBJE · SYNTHETIC PIXELS</strong><button type="button" className="min-h-10 rounded border border-cyan-600/50 px-2" onClick={onDismiss} aria-label="Dismiss pixel scan">Close</button></div>
+    <p role="status">{scan.status}</p>
+    {scan.capture&&scan.result&&<><p>Captured tick {scan.capture.tick} · {scan.result.method==="model"?"Model classifications":"Color regions; not object identities"}</p>
+     <div className="relative my-1 w-full overflow-hidden border border-cyan-500/40">
+      <img src={scan.capture.dataUrl} alt="Captured synthetic first-person view" className="block h-auto w-full"/>
+      {scan.result.targets.map(t=><div key={t.id} className="pointer-events-none absolute border border-cyan-300 text-[9px] text-white" style={{left:`${t.bbox[0]*100}%`,top:`${t.bbox[1]*100}%`,width:`${(t.bbox[2]-t.bbox[0])*100}%`,height:`${(t.bbox[3]-t.bbox[1])*100}%`}}><span className="bg-slate-950/90 px-0.5">{t.id}</span></div>)}
+     </div>
+     {scan.result.targets.length?scan.result.targets.map(t=><p key={t.id}>{t.id} · {t.label} · {t.color}{t.confidence!==null?` · ${Math.round(t.confidence*100)}%`:""}</p>):<p>No qualifying regions found in this frame.</p>}
+     <p className="break-all text-cyan-100/60">Ledger {scan.result.audit_id} · no learning or physical authority.</p>
+    </>}
+   </section>}
+  </aside>}
+ </div>;
+}
+
 export function Avatar3D({ speaking = false, listening = false, expression = "neutral", spec, selfStudio, clientGraphics, onGraphicsLost, onUse2D }: Avatar3DProps) {
   const { avatarSpeaking, speechCues, speechStartTime, avatarPose, setAvatarPose, triggerWave } = useSarahStore();
   const [worldResolution,setWorldResolution]=useState<WorldResolutionMode>(()=>clientGraphics?.resolution??"quality");
@@ -1826,12 +2204,59 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   const [randomTronDrills,setRandomTronDrills]=useState(false);
   const [worldTab,setWorldTab]=useState<"controls"|"travel"|"graphics"|"population"|"stats"|"economy"|"utilities"|"learning"|"social"|"computer"|"audio"|"quests"|"government"|"architecture"|"retirement"|"inspect"|"help">("controls");
   const [worldCutaway,setWorldCutaway]=useState("");
+  const [worldFirstPerson,setWorldFirstPerson]=useState(false),worldVisionYaw=useRef(0);
+  // Session-local, explicitly selected display experimentation. No persistence or authority.
+  const [worldStereoEnabled,setWorldStereoEnabled]=useState(false),[worldStereoPattern,setWorldStereoPattern]=useState<WorldStereoPattern>("rows");
+  const [worldStereoSwap,setWorldStereoSwap]=useState(false),[worldStereoDepth,setWorldStereoDepth]=useState(1),[worldStereoConvergence,setWorldStereoConvergence]=useState(1);
+  const [worldStereoTest,setWorldStereoTest]=useState(false),[worldStereoSignal,setWorldStereoSignal]=useState<WorldStereoSignal|null>(null);
+  const [leftLens,setLeftLens]=useState<WorldStereoLensChoice>(""),[rightLens,setRightLens]=useState<WorldStereoLensChoice>("");
+  const [worldStereoEvidence,setWorldStereoEvidence]=useState<{key:string;pattern:WorldStereoPattern;swap:boolean;verdict:ReturnType<typeof worldStereoLensVerdict>}|null>(null);
+  const [worldStereoError,setWorldStereoError]=useState("");
+  const reportWorldStereo=useCallback((value:WorldStereoSignal)=>setWorldStereoSignal(value),[]);
+  const failWorldStereo=useCallback((reason:string)=>{setWorldStereoError(reason);setWorldStereoEnabled(false);setWorldStereoTest(false);setWorldStereoSignal(null);setWorldStereoEvidence(null);},[]);
+  useEffect(()=>{setLeftLens("");setRightLens("");setWorldStereoEvidence(null);},[worldStereoSignal?.key,worldStereoPattern,worldStereoSwap]);
+  const lensVerdict=worldStereoEvidence&&worldStereoSignal&&worldStereoEvidence.key===worldStereoSignal.key&&worldStereoEvidence.pattern===worldStereoPattern&&worldStereoEvidence.swap===worldStereoSwap?worldStereoEvidence.verdict:"pending";
+  const worldStereoStatus=worldStereoError||(!worldStereoSignal?"Display check pending":lensVerdict==="pass"?"Lens separation reported by you — not instrument measured":lensVerdict==="reversed"?"Lenses reversed — swap eyes and test again":lensVerdict==="fail"?"Lens separation not observed — experimental output only":"Lens separation unverified — run lens test");
+
   const [worldInspection,setWorldInspection]=useState<WorldInspection|null>(null);
+  const [visionInspectTerrain,setVisionInspectTerrain]=useState(true);
+  const [visionScanRequest,setVisionScanRequest]=useState(0),[visionScan,setVisionScan]=useState<CockpitScan>({status:""}),[visionBusy,setVisionBusy]=useState(false);
+  const visionCounter=useRef(0),visionPending=useRef(0),visionAbort=useRef<AbortController|null>(null),visionTimer=useRef<number|undefined>(undefined);
+  const cancelVisionScan=useCallback(()=>{
+    worldObservationChannel.clearVisionReceipt();visionPending.current=0;visionAbort.current?.abort();visionAbort.current=null;
+    if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);
+    visionTimer.current=undefined;setVisionBusy(false);setVisionScan({status:""});
+  },[]);
+  let localVisionScan=false;try{localVisionScan=typeof window!=="undefined"&&isLocalWorldHardwareOrigin(getApiBase(),window.location.href);}catch{/* no local authorization inferred */}
+  const requestVisionScan=()=>{
+    if(!localVisionScan||visionPending.current||document.hidden)return;
+    const id=++visionCounter.current;visionPending.current=id;setVisionBusy(true);setVisionScan({status:"Capturing synthetic viewpoint…"});
+    visionTimer.current=window.setTimeout(()=>{if(visionPending.current===id){cancelVisionScan();setVisionScan({status:"Scan timed out; no result released."});}},22000);
+    setVisionScanRequest(id);
+  };
+  const receiveVisionCapture=useCallback(async(id:number,capture:WorldVisionCapture|null)=>{
+    if(visionPending.current!==id||document.hidden)return;
+    if(!capture){cancelVisionScan();setVisionScan({status:"Synthetic viewport capture unavailable."});return;}
+    const controller=new AbortController();visionAbort.current=controller;
+    setVisionScan({status:"Local SOBJE analysis in progress…"});
+    try{
+      if(!isLocalWorldHardwareOrigin(getApiBase(),window.location.href))throw new Error("Local Bridge required");
+      const raw=await apiFetch<unknown>("/api/vision/analyze",{method:"POST",body:JSON.stringify({source:"world_virtual_view",imageBase64:capture.dataUrl,width:capture.width,height:capture.height,mime:"image/jpeg",ts:capture.capturedAtMs}),signal:controller.signal,timeoutMs:20000,cache:"no-store",redirect:"error",allowStatuses:[400,401,403,409,429,503]});
+      if(visionPending.current!==id||controller.signal.aborted)return;
+      const result=readWorldVisionScan(raw,capture);
+      if(!result){const err=raw&&typeof raw==="object"?(raw as Record<string,unknown>).error:undefined;throw new Error(typeof err==="string"&&/^[a-z0-9_]{1,100}$/.test(err)?err:"Unverified scan response");}
+      worldObservationChannel.offerVisionReceipt(result.audit_id,capture);
+      setVisionScan({status:"Observation recorded",capture,result});
+    }catch(e){if(visionPending.current===id&&!controller.signal.aborted)setVisionScan({status:e instanceof Error?e.message:"Scan unavailable"});}
+    finally{if(visionPending.current===id){visionPending.current=0;visionAbort.current=null;if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);visionTimer.current=undefined;setVisionBusy(false);}}
+  },[cancelVisionScan]);
+  useEffect(()=>{const hidden=()=>{if(document.hidden)cancelVisionScan();};document.addEventListener("visibilitychange",hidden);return()=>{document.removeEventListener("visibilitychange",hidden);visionAbort.current?.abort();visionPending.current=0;if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);};},[cancelVisionScan]);
   const [worldInspectionQuery,setWorldInspectionQuery]=useState("");
   const [followCitizen,setFollowCitizen]=useState<{id:number;generation:number}|null>(null);
   const inspectionOnly=worldMenu&&worldTab==="inspect";
   const inspectWorld=useCallback((value:WorldInspection)=>{
     setWorldInspection(value);
+    if(worldFirstPerson&&!worldMenu){setWorldCutaway("");return;}
     setWorldMenu(true);
     if(value.kind==="building"&&!inspectionOnly){
       setWorldTab("architecture");
@@ -1839,7 +2264,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
     }else{
       setWorldTab("inspect");
     }
-  },[inspectionOnly]);
+  },[inspectionOnly,worldFirstPerson,worldMenu]);
   const worldProfile=useMemo(()=>readWorldDevelopment(spec?.worldDevelopment),[spec?.worldDevelopment]);
   const [worldHardware,setWorldHardware]=useState<WorldHardware|null>(null),[worldGraphics,setWorldGraphics]=useState<WorldGraphicsInfo|null>(null),[hardwareStatus,setHardwareStatus]=useState("Waiting for local CORE evidence"),[hardwareRefresh,setHardwareRefresh]=useState(0);
   const worldResources=worldHardware?.resource_policy??worldSafeResourcePolicy;
@@ -1980,7 +2405,8 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   }, [activeModelUrl]);
 
   const worldMode=effective.settlementWorld&&safeRenderMode==="gltf_model";
-  useEffect(()=>{if(!worldMode)setWorldCutaway("");},[worldMode]);
+  useEffect(()=>{if(!worldMode||!worldFirstPerson||worldMenu)cancelVisionScan();},[worldMode,worldFirstPerson,worldMenu,cancelVisionScan]);
+  useEffect(()=>{if(!worldMode){setWorldCutaway("");setWorldStereoEnabled(false);setWorldStereoTest(false);setWorldStereoSignal(null);setWorldStereoEvidence(null);setWorldStereoError("");}},[worldMode]);
   const lightSelected=useSarahStore(s=>resolveThemeScene(s.settings.selectedTheme)==="light");
   const lightRunning=useSarahStore(s=>s.settings.lightWorldRunning!==false);
   const sharedPaused=worldPaused||(lightSelected&&!lightRunning);
@@ -1993,7 +2419,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   useEffect(()=>{publishWorldView(audioViewOwner.current,{active:worldMode,paused:worldPause.worldPaused,moving:worldMoving&&!worldRiding&&!worldPause.avatarPaused});},[worldMode,worldPause.worldPaused,worldMoving,worldRiding,worldPause.avatarPaused]);
   useEffect(()=>{if(!worldMode||!worldMoving||worldRiding||worldPause.worldPaused||worldPause.avatarPaused)return;const id=window.setInterval(()=>worldAudioCommand('step'),420);return()=>window.clearInterval(id);},[worldMode,worldMoving,worldRiding,worldPause.worldPaused,worldPause.avatarPaused]);
 
-  useEffect(()=>{worldManual.current=null;worldKey.current="";worldSprint.current=false;setWorldStats(null);if(!worldMode)setPopulationWitness(null);if(worldMode){setWorldAuto(true);setWorldPaused(false);}else{setWorldTravel(null);setWorldGreeting(false);setWorldRiding(false);setWorldMenu(false);}},[worldMode]);
+  useEffect(()=>{worldManual.current=null;worldKey.current="";worldSprint.current=false;setWorldStats(null);if(!worldMode)setPopulationWitness(null);if(worldMode){setWorldAuto(true);setWorldPaused(false);}else{setWorldTravel(null);setWorldGreeting(false);setWorldRiding(false);setWorldMenu(false);setWorldFirstPerson(false);setWorldInspection(null);setFollowCitizen(null);}},[worldMode]);
   useEffect(()=>{
     setWorldHardware(null);hardwareObservedAt.current=-Infinity;
     if(!worldMode){setWorldGraphics(null);return;}
@@ -2011,8 +2437,16 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   capacityInputs.current={hardware:worldHardware,population:populationWitness?.observed??0,roster:populationWitness?.roster??0,limit:worldPolicy.active_population_ceiling,paused:sharedPaused};
   const interruptWorldFrame=useCallback(()=>{capacityMonitor.current?.reset();setCapacityAssessment(null);setWorldMetrics(null);},[]);
   const reportWorldFrame=useCallback((value:FrameMetrics)=>{setWorldMetrics(value);const input=capacityInputs.current;if(document.hidden||input.paused){capacityMonitor.current?.reset();setCapacityAssessment(null);return;}const sample=capacityMonitor.current?.observe({population:input.population,rosterPopulation:input.roster,fps:value.fps,p95:value.p95,p99:value.p99,width:value.width,height:value.height,sampledAt:performance.now(),sampledWallAt:Date.now(),hardwareAt:hardwareObservedAt.current,hardware:input.hardware},input.limit);if(sample)setCapacityAssessment(sample);},[]);
-  useEffect(()=>{const reset=()=>{capacityMonitor.current?.reset();setCapacityAssessment(null);};reset();document.addEventListener("visibilitychange",reset);return()=>document.removeEventListener("visibilitychange",reset);},[worldMode,sharedPaused,worldAdaptive,worldResolution,populationWitness]);
-  const worldDirection=(key:string):GridCell|undefined=>({w:{x:0,z:-1},arrowup:{x:0,z:-1},s:{x:0,z:1},arrowdown:{x:0,z:1},a:{x:-1,z:0},arrowleft:{x:-1,z:0},d:{x:1,z:0},arrowright:{x:1,z:0}}[key]);
+  useEffect(()=>{const reset=()=>{capacityMonitor.current?.reset();setCapacityAssessment(null);};reset();document.addEventListener("visibilitychange",reset);return()=>document.removeEventListener("visibilitychange",reset);},[worldMode,sharedPaused,worldAdaptive,worldResolution,populationWitness,worldStereoEnabled]);
+  const worldDirection=(key:string):GridCell|undefined=>worldFirstPerson?worldViewDirection(worldVisionYaw.current,key):({w:{x:0,z:-1},arrowup:{x:0,z:-1},s:{x:0,z:1},arrowdown:{x:0,z:1},a:{x:-1,z:0},arrowleft:{x:-1,z:0},d:{x:1,z:0},arrowright:{x:1,z:0}}[key]);
+  const toggleWorldVision=()=>{clearWorldKeys();cancelVisionScan();setWorldCutaway("");setWorldInspection(null);setFollowCitizen(null);setWorldFollow(true);setWorldFirstPerson(v=>!v);setWorldMenu(false);containerRef.current?.focus({preventScroll:true});};
+  const toggleWorldStereo=()=>{clearWorldKeys();setWorldStereoError("");setWorldStereoTest(false);setWorldStereoSignal(null);setWorldStereoEvidence(null);setWorldStereoEnabled(!worldStereoEnabled);};
+  const startWorldStereoTest=()=>{clearWorldKeys();cancelVisionScan();setLeftLens("");setRightLens("");setWorldStereoEvidence(null);setWorldMenu(false);setWorldStereoTest(true);};
+  const saveWorldStereoTest=()=>{const verdict=worldStereoLensVerdict(leftLens,rightLens);if(!worldStereoSignal||verdict==="pending")return;setWorldStereoEvidence({key:worldStereoSignal.key,pattern:worldStereoPattern,swap:worldStereoSwap,verdict});setWorldStereoTest(false);};
+
+  const askWorldQuestion=(draft:string)=>{try{window.sessionStorage.setItem("sarah:chat-pending-draft",draft);}catch{}window.dispatchEvent(new CustomEvent("sarah:chat-draft",{detail:{draft}}));useWindowStore.getState().openWindow("chat");};
+  const askCitizen=(name:string)=>askWorldQuestion(`What is civilian "${name}" doing?`);
+  const runTrafficTrial=()=>{const t=worldObservationChannel.read()?.environmentEvidence?.traffic;if(!t||worldPause.worldPaused||worldPause.avatarPaused)return;setWorldTrafficPolicy(p=>{const preferred=t.longWait>0?1:2;return p===preferred?(preferred===1?2:1):preferred;});travelTo("traffic-trial");};
   const cinematicViewport = isCinematicQuality(effective.quality);
   const highViewport = isHighOrBetterQuality(effective.quality);
   const shadowMapSize = qualityShadowSize(effective.quality);
@@ -2022,6 +2456,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   const primaryMesh = activeModelUrl ? (
             <GltfAvatar
               url={activeModelUrl}
+              mediaDance={!worldMode}
               lookAt={effective.lookAt}
               speaking={effective.speaking}
               listening={effective.listening}
@@ -2054,7 +2489,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
       tabIndex={0}
       aria-label={worldMode?"SarahMemory world viewport":"Avatar viewport"}
       onPointerDown={e=>{if(e.target instanceof HTMLCanvasElement)containerRef.current?.focus({preventScroll:true});}}
-      onKeyDown={e=>{if(!worldMode||e.altKey||e.ctrlKey||e.metaKey)return;const k=e.key.toLowerCase();if(k==='escape'&&(e.target===e.currentTarget||worldMenu)){e.preventDefault();e.stopPropagation();clearWorldKeys();setWorldMenu(v=>!v);containerRef.current?.focus({preventScroll:true});return;}if(e.target!==e.currentTarget||worldMenu||sharedPaused)return;if(k==='shift'){worldSprint.current=true;return;}const d=worldDirection(k);if(d){worldSprint.current=e.shiftKey;e.preventDefault();e.stopPropagation();if(worldAuto)setWorldAuto(false);worldKey.current=k;worldManual.current=d;}}}
+      onKeyDown={e=>{if(!worldMode||e.altKey||e.ctrlKey||e.metaKey)return;const k=e.key.toLowerCase();if(worldStereoTest&&k==='escape'){e.preventDefault();e.stopPropagation();setWorldStereoTest(false);return;}if(k==='escape'&&(e.target===e.currentTarget||worldMenu)){e.preventDefault();e.stopPropagation();clearWorldKeys();setWorldMenu(v=>!v);containerRef.current?.focus({preventScroll:true});return;}if(e.target!==e.currentTarget||worldMenu||sharedPaused||worldStereoTest)return;if(k==='shift'){worldSprint.current=true;return;}const d=worldDirection(k);if(d){worldSprint.current=e.shiftKey;e.preventDefault();e.stopPropagation();if(worldAuto)setWorldAuto(false);worldKey.current=k;worldManual.current=d;}}}
       onKeyUp={e=>{if(e.key.toLowerCase()==='shift')worldSprint.current=false;if(worldMode&&e.key.toLowerCase()===worldKey.current){e.preventDefault();clearWorldKeys();}}}
       onBlur={clearWorldKeys}
       onMouseMove={handleMouseMove}
@@ -2067,21 +2502,30 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
       title={effective.settlementWorld?"SarahMemory World":"SarahMemory 3D avatar runtime"}
     >
       {worldMode&&<nav aria-label="SarahMemory World menu" className="z-30 shrink-0 border-b border-cyan-500/25 bg-slate-950 text-xs text-cyan-100" onPointerDown={e=>e.stopPropagation()}>
-        <div className="flex h-9 min-w-0 items-center gap-2 px-2">
+        <div className="flex h-9 min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-2">
           <button type="button" aria-expanded={worldMenu} aria-controls="world-menu-controls" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1 font-medium" onClick={()=>{clearWorldKeys();setWorldMenu(v=>!v);if(worldMenu)containerRef.current?.focus({preventScroll:true});}}>{worldMenu?"Close menu":"Menu (Esc)"}</button>
           <span className="min-w-0 flex-1 truncate font-semibold tracking-wide">SarahMemory World</span>
+          <button type="button" aria-pressed={worldFirstPerson} title="First-person virtual world vision" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" onClick={toggleWorldVision}>{worldFirstPerson?"Exit VR Vision":"VR Vision"}</button>
+          <button type="button" aria-pressed={worldStereoEnabled} title="Experimental REAL-3D stereo output; lens compatibility requires calibration" className={`shrink-0 rounded border px-2 py-1 ${worldStereoEnabled?"border-cyan-300 bg-cyan-900 text-white":"border-cyan-500/40"}`} onClick={toggleWorldStereo}>REAL-3D</button>
           <button type="button" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{setWorldMenu(true);setWorldTab('audio');}}>Audio</button>
           <span className={`shrink-0 rounded px-2 py-1 text-[10px] font-medium ${sharedPaused?'bg-amber-950 text-amber-200':worldAuto?'bg-emerald-950 text-emerald-200':'bg-slate-800 text-slate-200'}`}>{sharedPaused?"Paused":worldAuto?"Autonomous":"Manual"}</span>
         </div>
-        {worldMenu&&<div id="world-menu-controls" className="border-t border-slate-800">
+        {worldStereoEnabled&&<div className="flex h-8 min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap border-t border-cyan-500/25 px-2 text-[10px]">
+          <button type="button" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" disabled={worldStereoTest} onClick={startWorldStereoTest}>Lens test</button>
+          <button type="button" aria-pressed={worldStereoSwap} className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" onClick={()=>setWorldStereoSwap(v=>!v)}>Swap eyes</button>
+          <span role="status" title={worldStereoStatus} className="shrink-0">{worldStereoStatus}{worldStereoSignal&&!worldStereoSignal.pixelAligned?" · Pixel mapping uncertain":""}</span>
+        </div>}
+        {!worldStereoEnabled&&worldStereoError&&<p role="status" className="px-2 py-1 text-[10px] text-amber-200">{worldStereoError}</p>}
+        <div id="world-menu-controls" hidden={!worldMenu} className="border-t border-slate-800">
           <div className="flex max-w-full gap-1 overflow-x-auto whitespace-nowrap px-2 py-1" role="group" aria-label="World menu categories">
             {([['controls','Control'],['travel','Travel'],['graphics','Graphics'],['audio','Audio'],['population','Population'],['stats','World stats'],['economy','Economy'],['utilities','Utilities'],['learning','Learning'],['social','Society'],['quests','Quests'],['government','Government'],['architecture','Buildings'],['retirement','TRON Retirement'],['inspect','Inspect'],['computer','Computer'],['help','Help']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={worldTab===id} className={`shrink-0 rounded px-2 py-1 ${worldTab===id?'bg-cyan-900 text-white':'hover:bg-slate-800'}`} onClick={()=>setWorldTab(id)}>{label}</button>)}
           </div>
           <div className="overflow-auto border-t border-slate-800 px-2 py-2" style={{maxHeight:'min(30vh, 230px)'}}>
+            {worldMenu&&<>
             {worldTab==='controls'&&<div className="space-y-1">        <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" aria-pressed={worldAuto} onClick={()=>{clearWorldKeys();setWorldAuto(v=>!v);}}>{worldAuto?"Autonomous: on":"Manual control"}</button>
-          <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" aria-pressed={worldFollow||!!followCitizen} onClick={()=>{if(followCitizen){setFollowCitizen(null);setWorldFollow(false);}else setWorldFollow(v=>!v);}}>{followCitizen?`Following C${followCitizen.id+1} G${followCitizen.generation} · release`:worldFollow?"Follow Sarah":"Free camera"}</button>
-          <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{setFollowCitizen(null);setWorldFollow(true);setWorldLocate(v=>v+1);}}>Find Sarah</button>
+          <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" disabled={worldFirstPerson} aria-pressed={worldFollow||!!followCitizen} onClick={()=>{if(followCitizen){setFollowCitizen(null);setWorldFollow(false);}else setWorldFollow(v=>!v);}}>{followCitizen?`Following C${followCitizen.id+1} G${followCitizen.generation} · release`:worldFollow?"Follow Sarah":"Free camera"}</button>
+          <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{setWorldFirstPerson(false);setFollowCitizen(null);setWorldFollow(true);setWorldLocate(v=>v+1);}}>Find Sarah</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" aria-pressed={sharedPaused} onClick={()=>{clearWorldKeys();if(lightSelected){setWorldPaused(false);updateAudioSettings({lightWorldRunning:sharedPaused});}else setWorldPaused(v=>!v);}}>{sharedPaused?"Resume world":"Pause world"}</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{clearWorldKeys();setWorldAuto(false);travelTo("stop");}}>Stop</button>
         </div>
@@ -2093,15 +2537,23 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>travelTo("dragon-mount")}>Mount / dismount</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>travelTo("dragon-home")}>Return dragon home</button>
         </div>}
-            {worldTab==='travel'&&<section className="space-y-2 rounded border border-slate-700 p-2" aria-label="Simulated traffic controls"><h4 className="font-medium">Road traffic &amp; Pathfinder flight</h4><p>Bounded simulated vehicles and flight path. No real vehicle control. Dedicated drivers are not yet boarding citizens.</p><div className="flex flex-wrap items-center gap-2"><label>Traffic signal policy <select className="min-h-10 rounded border border-border bg-background text-foreground" value={worldTrafficPolicy} onChange={e=>setWorldTrafficPolicy(Number(e.target.value))}><option value={0}>Round robin</option><option value={1}>Longest queue / wait</option><option value={2}>Weighted queue</option></select></label></div><p role="status">{worldStats?.traffic?`${worldStats.traffic.drivers} drivers · ${worldStats.traffic.moving} moving · ${worldStats.traffic.waiting} waiting · ${worldStats.traffic.signals} signals · ${worldStats.traffic.pedestrianStops} pedestrian yields · ${worldStats.traffic.cellTransitions} road cells traversed` : "Waiting for live road observations…"}</p></section>}
+            {worldTab==='travel'&&<section className="rounded border border-slate-700 p-2 space-y-2" aria-label="Twenty-five-zone World map"><h4 className="font-medium">World Matrix · north at top</h4><p className="text-[11px] text-slate-400">Select a region to request travel. Select any of the 25 contiguous regions. Resource types and discoveries are synthetic; measured reserve counts appear under Stats.</p><div className="grid grid-cols-5 gap-1">{[...WORLD_ZONES].sort((a,b)=>a.cell.z-b.cell.z||a.cell.x-b.cell.x).map(zone=><button key={zone.id} type="button" className="min-h-12 min-w-0 rounded border border-slate-500 px-1 py-2 text-xs break-words text-white bg-slate-800" onClick={()=>{const id=zone.id===5?'home':`zone-${zone.key}`;setWorldDestination(id);travelTo(id);}} title={`${zone.resources.join(', ')}; ${zone.discoveries.join(', ')}`}><span className="block font-semibold">{zone.id} · {zone.name}</span><span className="block text-[10px] text-slate-300">{zone.resources[0]}</span>{worldStats&&(()=>{const w=sampleZoneWeather(worldStats.tick,zone.id);return <span className="block text-[10px] text-cyan-200">{w.snow?"snow":w.name} · {w.temperature}°C</span>;})()}</button>)}</div><details><summary>Regional resource and discovery catalogue</summary>{WORLD_ZONES.map(z=><p className="mt-1 text-xs" key={z.id}><strong>{z.name}:</strong> {z.resources.join(', ')} · {z.discoveries.join(', ')}</p>)}</details></section>}
+            {worldTab==='travel'&&<section className="space-y-2 rounded border border-slate-700 p-2" aria-label="Simulated traffic controls"><h4 className="font-medium">Road traffic &amp; Pathfinder flight</h4><p>Bounded simulated vehicles and flight path. No real vehicle control. Dedicated road drivers are separate from the existing passenger shuttle.</p><div className="flex flex-wrap items-center gap-2"><label>Traffic signal policy <select className="min-h-10 rounded border border-border bg-background text-foreground" value={worldTrafficPolicy} onChange={e=>setWorldTrafficPolicy(Number(e.target.value))}><option value={0}>Round robin</option><option value={1}>Longest queue / wait</option><option value={2}>Weighted queue</option></select></label></div><p role="status">{worldStats?.traffic?`${worldStats.traffic.drivers} drivers · ${worldStats.traffic.moving} moving · ${worldStats.traffic.waiting} waiting · ${worldStats.traffic.signals} signals · ${worldStats.traffic.pedestrianStops} pedestrian yields · ${worldStats.traffic.cellTransitions} road cells traversed · ${worldStats.traffic.longWait} prolonged waits · ${worldStats.traffic.reroutes} detours · ${worldStats.traffic.observedZones.length} zones traversed` : "Waiting for live road observations…"}</p><div className="flex flex-wrap gap-1"><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" onClick={()=>askWorldQuestion("What is the traffic situation?")}>Analyze traffic</button><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" disabled={worldPause.worldPaused||worldPause.avatarPaused||worldStats?.environmentEvidence?.trial?.status==="running"} onClick={runTrafficTrial}>Test alternate signals</button><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" onClick={()=>askWorldQuestion("What did the traffic trial find?")}>Review trial</button><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" onClick={()=>askWorldQuestion("Where is the dinosaur?")}>Locate Leviathan</button></div></section>}
             {worldTab==='travel'&&worldStats&&<details className="rounded border border-slate-700 p-2"><summary>Regional facility activity</summary><div className="grid grid-cols-2 gap-1 text-[11px]">{worldStats.siteActivity.sites.filter(s=>s.visits>0).map(s=><div key={s.id}>{s.name}: {s.visits} visits · {s.work} occupational tasks</div>)}</div><div className="text-[10px] text-slate-400">Observed completed local activity this World session, not additional production or real transactions.</div>{worldStats.siteActivity.recent.slice(-4).reverse().map((receipt,i)=><div key={i} className="text-[11px]">Citizen {receipt.citizen+1} · {receipt.activity} · tick {receipt.tick}</div>)}</details>}
             {worldTab==='graphics'&&<div className="space-y-2"><div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <select aria-label="World resolution" value={worldResolution} onChange={e=>{setWorldMetrics(null);setWorldResolution(e.target.value as WorldResolutionMode);}} className="rounded bg-slate-900 p-1">{(["native","quality","balanced","performance"] as const).map(m=><option key={m} value={m}>{m}</option>)}</select>
-          <label><input type="checkbox" checked={worldAdaptive} disabled={worldResolution==="native"} onChange={e=>{setWorldMetrics(null);setWorldAdaptive(e.target.checked);}} /> Adaptive resolution</label>
+          <select aria-label="World resolution" disabled={worldStereoEnabled} value={worldResolution} onChange={e=>{setWorldMetrics(null);setWorldResolution(e.target.value as WorldResolutionMode);}} className="rounded bg-slate-900 p-1">{(["native","quality","balanced","performance"] as const).map(m=><option key={m} value={m}>{m}</option>)}</select>
+          <label><input type="checkbox" checked={worldAdaptive} disabled={worldStereoEnabled||worldResolution==="native"} onChange={e=>{setWorldMetrics(null);setWorldAdaptive(e.target.checked);}} /> Adaptive resolution</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={worldLabels} onChange={e=>setWorldLabels(e.target.checked)}/> Show location labels</label>
           <label><input type="checkbox" checked={worldProfiling} onChange={e=>{setWorldMetrics(null);setWorldProfiling(e.target.checked);}} /> Frame diagnostics</label>
           {worldProfiling && worldMetrics && <span className="block text-[11px] leading-relaxed break-words" title="Frame intervals; renderer counters from previous render, not GPU timings">{worldMetrics.fps.toFixed(1)} FPS · p50/p95/p99 {worldMetrics.p50.toFixed(1)}/{worldMetrics.p95.toFixed(1)}/{worldMetrics.p99.toFixed(1)} ms · {worldMetrics.width}×{worldMetrics.height} · {worldMetrics.calls} draws · {worldMetrics.triangles} tris · {worldMetrics.geometries} geometries · {worldMetrics.textures} textures</span>}
-        </div><details className="rounded border border-slate-700 p-2"><summary className="cursor-pointer">Hardware and graphics evidence · {worldResources.level}</summary>
+        </div><section aria-label="REAL-3D stereo display" className="space-y-2 rounded border border-cyan-500/40 p-2">
+          <div className="flex flex-wrap items-center justify-between gap-2"><strong>REAL-3D experimental output</strong><button type="button" aria-pressed={worldStereoEnabled} className="rounded border border-cyan-500/40 px-2 py-1" onClick={toggleWorldStereo}>{worldStereoEnabled?"Disable REAL-3D":"Enable REAL-3D"}</button></div>
+          <p className="text-[11px] text-slate-300">Separate off-axis views in both Orbit and VR Vision. Cinema glasses require the viewing display to separate polarization; use the lens test. No extra hardware or browser permission is requested.</p>
+          <label className="flex flex-wrap items-center gap-2">Pixel multiplexing <select aria-label="REAL-3D pixel multiplexing" value={worldStereoPattern} onChange={e=>setWorldStereoPattern(e.target.value as WorldStereoPattern)} className="rounded bg-slate-900 p-1"><option value="rows">Horizontal rows (passive 3D)</option><option value="columns">Vertical columns (experimental)</option><option value="checker">Checkerboard (experimental)</option></select></label>
+          <label className="flex flex-wrap items-center gap-2">Depth strength <input aria-label="REAL-3D depth strength" type="range" className="w-32 accent-cyan-400" min={0} max={150} step={5} value={Math.round(worldStereoDepth*100)} onChange={e=>setWorldStereoDepth(Number(e.target.value)/100)}/><span>{Math.round(worldStereoDepth*100)}%</span></label>
+          <label className="flex flex-wrap items-center gap-2">Convergence distance <input aria-label="REAL-3D convergence distance" type="range" className="w-32 accent-cyan-400" min={50} max={200} step={5} value={Math.round(worldStereoConvergence*100)} onChange={e=>setWorldStereoConvergence(Number(e.target.value)/100)}/><span>{Math.round(worldStereoConvergence*100)}%</span></label>
+          <p className="text-[10px] text-slate-400">Stereo locks output to browser native pixel ratio where possible; each eye is rendered at a bounded resolution. Normal resolution/adaptive settings resume when disabled. Re-test after moving or resizing the window. If both lenses show both patches, disable the effect; software has not demonstrated polarization separation.</p>
+        </section><details className="rounded border border-slate-700 p-2"><summary className="cursor-pointer">Hardware and graphics evidence · {worldResources.level}</summary>
           <div className="mt-2 flex flex-wrap items-center gap-2"><span>{hardwareStatus}</span><button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>setHardwareRefresh(v=>v+1)}>Refresh CORE evidence</button></div>
           <p className="mt-1 text-[11px]">Viewing device: {clientGraphics?.reason??"Preflight not observed"} · Threads {clientGraphics?.threads??"not disclosed"} · RAM hint {clientGraphics?.memoryGB??"not disclosed"} GiB · Initial profile {clientGraphics?.resolution??"default"}. CORE host observations below are separate.</p>
           <div className="mt-1 grid grid-cols-1 gap-1 sm:grid-cols-2 text-[11px]">{[
@@ -2114,13 +2566,15 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
                 <div className="rounded border border-slate-700 p-2"><span className="block text-[10px] text-slate-400">Existing citizens</span><strong className="text-lg">{worldStats?.citizenCount??'—'}</strong></div>
                 <div className="rounded border border-slate-700 p-2"><span className="block text-[10px] text-slate-400">Rendered citizens</span><strong className="text-lg">{worldStats?.population??'—'}</strong></div>
                 <div className="rounded border border-slate-700 p-2"><span className="block text-[10px] text-slate-400">AgentX</span><strong className="text-sm">Separate avatar</strong></div>
-              </div><p className="text-slate-300">One existing citizen = one independent simulated decision state. No additional agents are spawned for the expansion target.</p>
-              <section className="rounded border border-slate-700 p-2" aria-label="Population capacity assessment"><h4 className="font-medium text-cyan-100">Live population headroom</h4><p className="mt-1 text-xs">{capacityAssessment?.reason??'Waiting for live frame and local CORE evidence.'}</p><div className="mt-1 grid grid-cols-2 gap-1 text-xs"><span>Current-generation scene evidence: {populationWitness?`${populationWitness.observed}/${populationWitness.roster}`:"Waiting for scene activity"}</span><span>Observed stable population: {capacityAssessment?.observedPopulation??'Not established'}</span><span>Existing identity limit: {worldPolicy.active_population_ceiling}</span><span>Stable windows: {capacityAssessment?.stableWindows??0}/5</span><span>Next test candidate: {capacityAssessment?.nextCandidate??'Hold'}</span></div><p className="mt-1 text-[10px] text-slate-400">No maximum hardware population has been measured. Live GPU/VRAM headroom is not verified. Growth beyond the existing identity limit requires checkpoint migration and separate load tests. No crash probing or automatic deletion.</p></section>
-              {worldProfile&&<details><summary className="cursor-pointer text-slate-400">Future expansion · {worldProfile.population_target.toLocaleString()} agents</summary><div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">{worldProfile.embodiments.map(row=><div key={row.id} className="rounded border border-slate-800 p-1"><span className="block text-[10px] text-slate-400">{row.id} · {row.classification}</span>{row.count.toLocaleString()}</div>)}</div></details>}
+              </div><p className="text-slate-300">Citizens have independent simulated identities; births depend on available resources and checkpoint headroom. The primary avatar is separate from the census.</p>
+              <section className="rounded border border-slate-700 p-2" aria-label="Population capacity assessment"><h4 className="font-medium text-cyan-100">Live population headroom</h4><p className="mt-1 text-xs">{capacityAssessment?.reason??'Waiting for live frame and local CORE evidence.'}</p><div className="mt-1 grid grid-cols-2 gap-1 text-xs"><span>Current-generation scene evidence: {populationWitness?`${populationWitness.observed}/${populationWitness.roster}`:"Waiting for scene activity"}</span><span>Observed stable population: {capacityAssessment?.observedPopulation??'Not established'}</span><span>Population ceiling: {worldPolicy.active_population_ceiling??"None configured"}</span><span>Stable windows: {capacityAssessment?.stableWindows??0}/5</span><span>Next test candidate: {capacityAssessment?.nextCandidate??'Hold'}</span></div><p className="mt-1 text-[10px] text-slate-400">No maximum hardware population has been measured. Live GPU/VRAM headroom is not verified. Rendering and checkpoint budgets are independent of the census. This assessment is advisory, not a birth authorization. No crash probing or automatic deletion.</p></section>
+              {worldStats?.civicLife&&<section className="rounded border border-slate-700 p-2 space-y-1"><h4 className="font-medium text-cyan-100">Individual lifecycles</h4><p>{worldStats.civicLife.deathCount} deaths · {worldStats.civicLife.people.filter(p=>p.phase==='Childhood'||p.phase==='Education').length} children and students · {worldStats.civicLife.people.filter(p=>p.illness>0||p.injury>0).length} ill or injured · {worldStats.civicLife.people.filter(p=>p.phase==='Retired').length} retired</p><p>{worldStats.civicLife.professionCount} occupational specializations across 12 functional work families. Simulated aging, health and careers; no real medical model.</p><details><summary>Recent historical identities</summary>{worldStats.civicLife.deaths.slice().reverse().map(d=><p key={d.id}>{societyIdentityName(d.id,d.generation)} · age {d.age} · {d.causeName} · {WORLD_ZONES[d.zone-1].name} · estate {d.estate}</p>)}</details></section>}
+              {worldProfile&&<details><summary className="cursor-pointer text-slate-400">Initial population objective · {worldProfile.population_target.toLocaleString()} agents (not a permanent cap)</summary><div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">{worldProfile.embodiments.map(row=><div key={row.id} className="rounded border border-slate-800 p-1"><span className="block text-[10px] text-slate-400">{row.id} · {row.classification}</span>{row.count.toLocaleString()}</div>)}</div></details>}
             </div>}
             {worldTab==='stats'&&<div className="space-y-2">
+              {worldStats?.ecosystem&&<section className="rounded border border-slate-700 p-2 text-xs space-y-2"><h4 className="font-medium text-cyan-100">Civilization resource ledger</h4><p>{worldStats.ecosystem.growthHold}</p><p>Resource-qualified births: {worldStats.ecosystem.births} · construction projects: {worldStats.ecosystem.building} · research units: {worldStats.ecosystem.research} · retained family lineages: {worldStats.ecosystem.families.length}</p><p>Recent utility trials: {worldStats.ecosystem.experiments.length} · adopted: {worldStats.ecosystem.experiments.filter(e=>e.adopted).length}</p>{worldStats.ecosystem.experiments.slice(-3).map(e=><p key={`${e.tick}:${e.faction}:${e.kind}`}>Faction {e.faction+1} · {e.kind}: {e.baseline} → {e.candidate} · {e.adopted?'implemented':e.balanced?'not adopted':'rejected: imbalance'}</p>)}<div className="grid gap-1 grid-cols-1 sm:grid-cols-3">{worldStats.ecosystem.zones.map(z=><div key={z.id} className="rounded border border-slate-700 p-1">{WORLD_ZONES[z.id-1]?.name??`Zone ${z.id}`} · food {z.food} · timber {z.wood} · ore {z.ore}</div>)}</div><p className="text-slate-400">Synthetic reserve units; no real-world evidence or execution authority.</p></section>}
               {!worldStats?<div className="text-slate-400">Waiting for the live World projection…</div>:<>
-              <div className="flex flex-wrap items-center gap-2 text-slate-300"><span className="font-semibold text-cyan-100">{worldStats.era}</span><span>Simulation tick {worldStats.tick.toLocaleString()}</span><span>· {worldStats.policySource}</span><span className="capitalize">· {(["spring","summer","autumn","winter"] as const)[worldStats.environment.season]} · daylight {Math.round(worldStats.environment.daylight*100)}%</span><span>· {worldStats.environment.weather.name} · synthetic cloud {Math.round(worldStats.environment.weather.cover*100)}%</span></div>
+              <div className="flex flex-wrap items-center gap-2 text-slate-300"><span className="font-semibold text-cyan-100">{worldStats.era}</span><span>Simulation tick {worldStats.tick.toLocaleString()}</span><span>· {worldStats.policySource}</span><span className="capitalize">· {(["spring","summer","autumn","winter"] as const)[worldStats.environment.season]} · daylight {Math.round(worldStats.environment.daylight*100)}%</span><span>· {"zone" in worldStats.environment.weather&&"temperature" in worldStats.environment.weather?`Zone ${worldStats.environment.weather.zone} · ${worldStats.environment.weather.temperature}°C · `:""}{"snow" in worldStats.environment.weather&&worldStats.environment.weather.snow?"snow":worldStats.environment.weather.name} · synthetic cloud {Math.round(worldStats.environment.weather.cover*100)}%</span></div>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-6">{[
                 ['Citizens',worldStats.citizenCount],['Outside central town',worldStats.remoteCitizens],['Research guest jobs',worldStats.researchComputer.completed],['Regional visits',worldStats.siteActivity.sites.reduce((n,s)=>n+s.visits,0)],['Regional occupational tasks',worldStats.siteActivity.sites.reduce((n,s)=>n+s.work,0)],['Moving',worldStats.moving],['Traveling',worldStats.traveling],['Avoiding / waiting',worldStats.blocked],['Encounters',worldStats.meetings],['Central homes',worldStats.homes],['Food stock',worldStats.food],['Goods stock',worldStats.goods],['Treasury credits',worldStats.wealth],['Knowledge stock',worldStats.knowledge],['Trade events',worldStats.trade],['Disputes',worldStats.disputes],['Choices',worldStats.decisionCount],['Goals completed',worldStats.completedGoals],['Goals failed',worldStats.failedGoals],['Exploration choices',worldStats.explorationChoices],['Avoidance steps',worldStats.avoidanceSteps],['Reroutes',worldStats.reroutes]
               ].map(([name,value])=><div key={String(name)} className="rounded border border-slate-700/80 bg-slate-900/50 px-2 py-1"><span className="block text-[10px] text-slate-400">{name}</span><strong className="text-sm tabular-nums">{Number(value).toLocaleString()}</strong></div>)}</div>
@@ -2128,6 +2582,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               <p className="text-[10px] text-slate-400">Local simulated economy and observed session activity. Not real financial, physical or GPU metrics.</p></>}
             </div>}
             {worldTab==='economy'&&<div className="space-y-2">
+              {worldStats?.civicLife&&<section className="space-y-2 rounded border border-slate-700 p-2"><h4 className="font-medium text-cyan-100">25 regional accounts</h4><p>Tax and retail settlements: {worldStats.civicLife.checks} checked · {worldStats.civicLife.failures} residual failures · Recorded thefts {worldStats.civicLife.crimeCount}</p><div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">{worldStats.civicLife.districts.map(d=><article key={d.id} className="rounded border border-slate-700 p-2"><strong>{WORLD_ZONES[d.id-1].name} · {d.community}</strong><p>{d.residents} residents · {d.homes} homes · {d.businesses} businesses</p><p>Food {d.food} · estimated unit price {d.foodPrice} · unmet rations {d.shortages}</p><p>Treasury {d.treasury} cr · wage tax {d.taxRate}% · collected {d.taxes} · spent {d.spending}</p><p>Health service {d.service}% · thefts {d.crimes} · restitutions {d.cases}</p></article>)}</div><details><summary>Commercial enterprises ({worldStats.civicLife.businesses.filter(b=>!b.closed).length} operating)</summary><div className="max-h-48 overflow-y-auto">{worldStats.civicLife.businesses.slice(-80).reverse().map(b=><p key={b.id} className="border-b border-slate-800 p-1">{b.name} #{b.id+1} · {WORLD_ZONES[b.zone-1].name} · Citizen {b.owner+1} · capital {b.capital} · stock {b.stock} · sales {b.sales} · {b.closed?'Closed':'Operating'}</p>)}</div></details><details><summary>Regional transportation services ({worldStats.civicLife.routes.length})</summary><div className="max-h-48 overflow-y-auto">{worldStats.civicLife.routes.map(r=><p key={r.from+':'+r.to+':'+r.mode}>{r.name} · {WORLD_ZONES[r.from-1].name} → {WORLD_ZONES[r.to-1].name} · {r.trips} service trips · {r.cargo} cargo units · level {r.level}</p>)}</div><p>Economic transit accounts are synthetic service settlements, not observed vehicle or passenger journeys.</p></details></section>}
               {worldStats&&<details><summary>Production, payroll and transaction accounting</summary><p>Balanced transfer checks: {worldStats.society.checks.toLocaleString()} · Residual failures: {worldStats.society.failures}</p><div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr><th>Actual cumulative activity</th>{[1,2,3].map(n=><th key={n}>Faction {n}</th>)}</tr></thead><tbody>{SOCIETY_AUDIT_LABELS.map((label,i)=><tr key={label} className="border-t border-slate-800"><td>{label}</td>{worldStats.society.audit.map((r,f)=><td key={f}>{r[i].toLocaleString()}</td>)}</tr>)}</tbody></table></div><p className="text-[10px] text-slate-400">Recorded by the existing economic owner at the actual stock or credit mutation. Work input/output records are normalized simulated units; not a complete double-entry general ledger or physical resource model.</p></details>}
               {!worldStats?.infrastructure?<div className="text-slate-400">Waiting for the existing civilization economy…</div>:<>
                 <div className="flex flex-wrap gap-x-4 gap-y-1"><strong>Regional exchange</strong><span>Traded units: {worldStats.infrastructure.volume.toLocaleString()}</span><span>Settled credits: {worldStats.infrastructure.credits.toLocaleString()}</span></div>
@@ -2143,6 +2598,9 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
                 <p className="text-[10px] text-slate-400">Normalized simulation units per economic tick; not real electrical ratings, water safety or air-quality measurements. Regional stocks persist with the existing learning checkpoint. Catchment input is the existing normalized regional water source, not local visual precipitation.</p>
               </>}
             </div>}
+            </>}
+            <WorldCurriculumPanel visible={worldMenu&&worldTab==='learning'} paused={sharedPaused||!worldMode}/>
+            {worldMenu&&<>
             {worldTab==='learning'&&<div className="space-y-2">
               {!worldStats?<div className="text-slate-400">Waiting for local learning evidence…</div>:<>
               <div className="rounded border border-cyan-900 bg-slate-900/60 p-2"><div className="flex items-center justify-between gap-2"><strong>AgentX decision</strong><span className="text-slate-400">{worldStats.primaryGoal??'Considering surroundings'}</span></div><p className="mt-1 text-slate-300">{worldStats.primaryReason}</p><div className="mt-2 grid grid-cols-2 gap-1 sm:grid-cols-5">{Object.entries(worldStats.primaryNeeds).map(([k,v])=><div key={k}><span className="text-[10px] text-slate-400">{k} · {Math.round(v*100)}%</span><div className="h-1 rounded bg-slate-700"><div className="h-1 rounded bg-cyan-500" style={{width:`${Math.round(v*100)}%`}}/></div></div>)}</div></div>
@@ -2180,7 +2638,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
                 <span className="block text-slate-400" role="status">{matchingWorldObjects.length} matches{!worldStats?" · Waiting for simulated citizen and building evidence":""}</span>
               </label>
               {selectedObject&&<p className="break-words text-slate-400">World ID: <code>{selectedObject.id}</code> · {selectedObject.description}</p>}
-              {worldInspection?.kind==='citizen'&&(()=>{const a=worldStats?.society.profiles.find(p=>p.id===worldInspection.id&&p.generation===worldInspection.generation);return a?<article className="rounded border border-slate-700 p-2"><strong>{a.name}</strong><p>Faction {a.faction+1} · {WORLD_WORK_LABELS[a.occupation]} · Skill {a.skill??0} · {a.wallet??0} local credits</p><p className="text-cyan-200">Personal quest level {1+Math.floor(Math.sqrt(a.completed))} · {a.completed} completed chains</p><p>Next: {['Discover a different regional site','Complete qualifying work or guest research','Meet another citizen'][a.phase]}</p><p>Observed visits {a.visits} · Qualified work {a.work} · Research {a.research} · Contacts {a.contacts}</p>{a.metric!==255&&<p>Last retained guest result: {['food','water','power'][a.metric]} = {a.result} simulated units</p>}<p className="text-[10px] text-slate-400">Generation-bound local evidence; quest level is separate from existing academy XP and money.</p></article>:<p>Current identity is no longer available. Select again.</p>;})()}
+              {worldInspection?.kind==='citizen'&&(()=>{const a=worldStats?.society.profiles.find(p=>p.id===worldInspection.id&&p.generation===worldInspection.generation);const profile=a?worldObservationChannel.readCitizen(a.id,a.generation):undefined;return a?<article className="rounded border border-slate-700 p-2"><strong>{a.name}</strong><div className="flex flex-wrap gap-2 py-1"><button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>askCitizen(a.name)}>Ask Sarah in Chat</button></div>{profile?<div className="space-y-1 border-y border-slate-700 py-1"><p>Academy rank {profile.rank} · {profile.xp} XP · {profile.council?"Elected faction council member":"No elected council office"}</p>{profile.scene?<><p>Observed: {profile.scene.motion} · {profile.scene.kind} · {WORLD_ZONES[profile.scene.zone-1].name}</p><p>Grid X {profile.scene.cellX} / Z {profile.scene.cellZ}{profile.scene.destinationZone!==undefined?` · Destination zone ${profile.scene.destinationZone}`:""}{profile.scene.destinationSite?` · ${REGION_SITES.find(site=>site.id===profile.scene?.destinationSite)?.name??"Named site"}`:""}</p></>:<p>Off-screen: current model profile available; live scene activity is not observed.</p>}</div>:<p className="text-amber-200">Waiting for a fresh generation-matched profile.</p>}<p>Faction {a.faction+1} · {WORLD_WORK_LABELS[a.occupation]} · Skill {a.skill??0} · {a.wallet??0} local credits</p>{(()=>{const p=worldStats?.civicLife?.people.find(p=>p.id===a.id&&p.generation===a.generation);return p?<div className="space-y-1 border-y border-slate-700 py-1"><p>{p.phase} · age {p.ageYears} · {p.profession}</p><p>Purpose: {p.aspiration} · motivation {p.motivation}%</p><p>Residence: {WORLD_ZONES[p.zone-1].name} · education {p.education}% · career experience {p.experience}</p><p>Health {p.health}% · hunger {p.hunger}% · illness {p.illness}% · injury {p.injury}%</p><p>Lifetime wage income {p.income} cr · tax {p.tax} · business employer {p.employer<0?'None':p.employer+1} · outstanding regional loan {p.loan} · partner {p.partner<0?'None':`Citizen ${p.partner+1}`}</p></div>:null;})()}<p className="text-cyan-200">Personal quest level {1+Math.floor(Math.sqrt(a.completed))} · {a.completed} completed chains</p><p>Next: {['Discover a different regional site','Complete qualifying work or guest research','Meet another citizen'][a.phase]}</p><p>Observed visits {a.visits} · Qualified work {a.work} · Research {a.research} · Contacts {a.contacts}</p>{a.metric!==255&&<p>Last retained guest result: {['food','water','power'][a.metric]} = {a.result} simulated units</p>}<p className="text-[10px] text-slate-400">Generation-bound local evidence; quest level is separate from existing academy XP and money.</p></article>:<p>Current identity is no longer available. Select again.</p>;})()}
               {worldInspection?.kind==='site'&&(()=>{const site=REGION_SITES.find(s=>s.id===worldInspection.id),facility=REGIONAL_FACILITIES.find(f=>f.id===worldInspection.id),activity=worldStats?.siteActivity.sites.find(s=>s.id===worldInspection.id);return site?<article className="rounded border border-slate-700 p-2">
                 <strong>{site.name}</strong>
                 {facility&&<p>{facility.activity} · Eligible roles: {facility.roles.map(r=>WORLD_WORK_LABELS[r]).join(', ')}</p>}
@@ -2198,8 +2656,8 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               {worldStats.journal.quests.map(q=><article key={q.id} className="rounded border border-slate-700 p-2"><div className="flex justify-between gap-2"><strong>{q.title} · {q.chapter}</strong><span>{q.done?'Complete':`${q.progress}/${q.target}`}</span></div><p className="text-[11px] text-slate-300">{q.description}</p><div className="my-1 h-1 rounded bg-slate-700"><div className="h-1 rounded bg-cyan-500" style={{width:`${100*q.progress/Math.max(1,q.target)}%`}}/></div><div className="flex flex-wrap gap-2 text-[11px]">{q.nextSite&&<button type="button" className="rounded border border-cyan-500/50 px-2 py-1" onClick={()=>travelTo(q.nextSite!)}>Travel to {REGION_SITES.find(s=>s.id===q.nextSite)?.name??q.nextSite}</button>}<span>{q.xp} XP · {q.contributors} contributors</span></div></article>)}
               <details><summary>World chronicle ({worldStats.journal.history.length})</summary>{worldStats.journal.history.slice().reverse().map(h=><div key={h.sequence} className="border-b border-slate-800 p-1 text-xs">{h.second}s · {h.text}</div>)}</details>
               <details><summary>Individual persistent quest chains ({worldStats.society.profiles.reduce((n,a)=>n+a.completed,0)} completed)</summary><div className="grid gap-1 sm:grid-cols-2">{worldStats.society.profiles.map(a=><button type="button" key={`${a.id}:${a.generation}`} onClick={()=>inspectWorld({kind:"citizen",id:a.id,generation:a.generation})} className="rounded border border-slate-700 p-1 text-left"><strong>{a.name}</strong><div>Level {1+Math.floor(Math.sqrt(a.completed))} · {a.completed} chains · {['Discovery','Work / research','Community'][a.phase]}</div></button>)}</div></details>
-              <details><summary>Retained civilization events ({worldStats.society.history.length})</summary>{worldStats.society.history.slice().reverse().map((h,i)=><div key={`${h.tick}:${h.kind}:${i}`} className="border-b border-slate-800 p-1 text-xs">Tick {h.tick} · {SOCIETY_EVENT_NAMES[h.kind]} · {h.actor===255?'Civilization':`Citizen ${h.actor+1} G${h.generation}`} · {h.kind===2?['food','water','power'][h.detail]??'research':`detail ${h.detail}`} · {h.value}</div>)}</details>
-              <p className="text-[10px] text-slate-400">Group journal remains session-local. Individual chains and recent civilization events use the existing opt-in checkpoint; no scripted completion. Retention {worldRemember?'enabled':'disabled'} · last save {getThemeCheckpointStatus().replaceAll('_',' ')}.</p></>}</section>}
+              <details><summary>Retained civilization events ({worldStats.society.history.length})</summary>{worldStats.society.history.slice().reverse().map((h,i)=><div key={`${h.tick}:${h.kind}:${i}`} className="border-b border-slate-800 p-1 text-xs">Tick {h.tick} · {SOCIETY_EVENT_NAMES[h.kind]} · {h.kind>=5?'Civilization':`Citizen ${h.actor+1} G${h.generation}`} · {h.kind===2?['food','water','power'][h.detail]??'research':`detail ${h.detail}`} · {h.value}</div>)}</details>
+              <p className="text-[10px] text-slate-400">Group journal remains session-local. Individual chains and recent civilization events use the existing opt-in checkpoint; no scripted completion. Retention {worldRemember?'enabled':'disabled'} · last save {getThemeCheckpointStatus().replace(/_/g,' ')}.</p></>}</section>}
             {worldTab==='government'&&<section className="space-y-2" aria-label="Simulated regional government">{!worldStats?<p>Waiting for council evidence…</p>:<>
               <div className="grid gap-2 sm:grid-cols-3">{worldStats.council.offices.map(o=><article key={o.faction} className="rounded border border-slate-700 p-2"><strong>Faction {o.faction+1} council</strong><p className="text-cyan-200">{o.holder===null?'Vacant':`Citizen ${o.holder+1} G${o.generation}`}</p><p>Term {o.term} · {o.votes}/{o.eligible} ballots</p><p>Ends at council time {o.until}s · {o.candidateCount} candidates</p><p className="capitalize">Advisory priority: {o.priority}</p></article>)}</div>
               <details><summary>Advisory departments and local evidence charter</summary><div className="grid gap-2 sm:grid-cols-3">{worldStats.society.departments.map((departments,f)=><div key={f} className="rounded border border-slate-700 p-1"><strong>Faction {f+1}</strong>{departments.map(d=><p key={d.name}>{d.name}: {d.holder?worldStats.society.profiles.find(a=>a.id===d.holder!.id&&a.generation===d.holder!.generation)?.name??'Current delegate':'Vacant'}</p>)}</div>)}</div>{SOCIETY_RULES.map(r=><p key={r.id} className="text-xs p-1">{r.text}</p>)}<p className="text-[10px] text-slate-400">Department delegates are selected by current occupational competency; not additional elected offices or execution privileges.</p></details><details><summary>Election history</summary>{worldStats.council.history.slice().reverse().map((r,i)=><div key={`${r.faction}:${r.term}:${i}`} className="p-1 text-xs">{r.second}s · Faction {r.faction+1} · term {r.term} · {r.holder===null?'Vacant':`Citizen ${r.holder+1}`} · {r.votes}/{r.eligible} · {r.reason}</div>)}</details><p className="text-[10px] text-slate-400">Fictional local elections: 60 active-second terms, maximum two elected terms per current identity. Current tenure and twelve recent election receipts retained when the existing checkpoint is enabled. Advisory only; no authority over CORE, funds or real systems.</p></>}</section>}
@@ -2221,14 +2679,15 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
             {worldTab==='learning'&&worldStats&&<section className="mt-2 rounded border border-purple-500/50 p-2"><h4 className="font-semibold text-purple-200">Hack the Planet · Cryptology Research Lab</h4><p>{worldStats.htp.summary.solved} verified lessons · {worldStats.htp.summary.attempts} attempts · {worldStats.htp.summary.blocked} retained/blocked · {worldStats.htp.summary.enabled?'research enabled':'research not enabled'}</p><button type="button" className="rounded border border-purple-500/50 px-2 py-1" onClick={()=>travelTo('cryptology')}>Visit lab</button><div className="grid grid-cols-3 gap-1 mt-1">{worldStats.htp.slots.map(q=><div key={q.station} className="min-w-0 rounded border border-slate-700 p-1 break-words text-[10px]"><strong>{q.name}</strong><p>Round {q.round+1} · {q.solved} verified</p>{q.staff&&<p>Assigned C{q.staff.id+1} G{q.staff.generation}</p>}</div>)}</div><p className="text-[10px] text-slate-400">Rotating closed research exercises. Local checkpoint; eligible integrity evidence can be independently retained through Theme settings. No credential recovery or production security promotion.</p></section>}
             {worldTab==='computer'  &&<><div className="text-xs text-slate-300">Citizen research-station guest jobs: {worldStats?.researchComputer.completed??0} · Deferred by shared budget: {worldStats?.researchComputer.deferred??0}{worldStats?.researchComputer.last&&<span> · Last: citizen {worldStats.researchComputer.last.citizen+1}, {worldStats.researchComputer.last.bits}-bit, tick {worldStats.researchComputer.last.tick}, {worldStats.researchComputer.last.metric} sum {worldStats.researchComputer.last.result}</span>}</div><WorldComputer frameMs={worldMetrics?.p95??16.67} paused={sharedPaused} sliceMs={worldResources.vm_slice_ms} worldReport={worldStats?.infrastructure?{tick:worldStats.tick,food:worldStats.infrastructure.regions.map(r=>r.stocks.food),water:worldStats.infrastructure.regions.map(r=>r.utility.waterServed),power:worldStats.infrastructure.regions.map(r=>r.utility.served)}:undefined}/></>}
             {worldTab==='help'&&<p className="text-slate-300">Click terrain or citizen · WASD / arrows after focusing viewport · hold Shift to sprint · drag orbit · scroll zoom · Esc closes or opens menu.</p>}
+            </>}
           </div>
-        </div>}
+        </div>
       </nav>}
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
       {effective.settlementWorld&&!worldMode ? <div role="alert" className="flex h-full items-center justify-center p-4 text-center text-cyan-100">World unavailable: a compatible 3D avatar asset is required. Select an installed 3D model, or return to Avatar and reopen World.</div> : <Canvas
         shadows={!worldMode&&effective.shadowQuality !== "off"}
         camera={viewportCamera}
-        dpr={worldMode?Math.max(.5,worldDpr(worldResolution, typeof window === "undefined" ? 1 : window.devicePixelRatio)*(worldAdaptive&&worldResolution!=="native"?worldResources.resolution_scale_ceiling:1)):qualityDpr(effective.quality)}
+        dpr={worldMode?Math.max(.5,worldDpr(worldStereoEnabled?"native":worldResolution, typeof window === "undefined" ? 1 : window.devicePixelRatio)*(!worldStereoEnabled&&worldAdaptive&&worldResolution!=="native"?worldResources.resolution_scale_ceiling:1)):qualityDpr(effective.quality)}
         gl={{ antialias: effective.quality !== "preview" && !(worldMode&&clientGraphics?.resolution==="performance"), alpha: true, powerPreference: "high-performance", precision: "highp" }}
         onCreated={({ gl }) => {
           gl.outputColorSpace = THREE.SRGBColorSpace;
@@ -2242,9 +2701,9 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
         style={{ background: "transparent" }}
         fallback={<div role="alert" className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center text-cyan-100">WebGL is unavailable in this browser. Check browser hardware acceleration and reopen the avatar viewport.{worldMode&&<button type="button" className="rounded border border-cyan-500/40 px-2 py-2" onClick={onUse2D}>Use 2D World overview</button>}</div>}
       >
-        {worldMode && <WorldResolution mode={worldResolution} adaptive={worldAdaptive} scaleCeiling={worldResources.resolution_scale_ceiling} />}
+        {worldMode && <WorldResolution mode={worldResolution} adaptive={worldAdaptive} scaleCeiling={worldResources.resolution_scale_ceiling} pixelExact={worldStereoEnabled} />}
         <WorldGraphicsMonitor report={worldMode?setWorldGraphics:undefined} onLost={onGraphicsLost}/>
-        {worldMode && <WorldFrameMonitor key={`${worldResolution}:${worldAdaptive}`} report={reportWorldFrame} interrupted={interruptWorldFrame} />}
+        {worldMode && <WorldFrameMonitor key={`${worldResolution}:${worldAdaptive}:${worldStereoEnabled}`} report={reportWorldFrame} interrupted={interruptWorldFrame} />}
         {(worldMode||safeRenderMode!=="gltf_model")&&<CameraController world={worldMode} />}
 
         {/* Background plane (optional) */}
@@ -2300,7 +2759,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               </Html>
             }
           >
-            {worldMode ? <AvatarWorld followCitizen={followCitizen} onFollowCitizen={setFollowCitizen} randomTronDrills={randomTronDrills} trafficPolicy={worldTrafficPolicy} inspectionOnly={inspectionOnly} onInspect={inspectWorld} sprint={worldSprint} cutaway={worldCutaway||undefined} showLabels={worldLabels} environment={worldProfile?.environment??undefined} construction={worldProfile?.construction??undefined} policy={worldPolicy} policySource={worldProfile?.autonomy?"CORE policy":"local policy"} onStats={worldMenu?setWorldStats:undefined} onPopulation={observePopulation} riderSupported={Boolean(rigStatus?.riderSupported && rigStatus.assetUrl===activeModelUrl)} proxyCount={effective.quarantineProxyCount} paused={worldPause.worldPaused} avatarPaused={worldPause.avatarPaused} onMount={setWorldRiding} locate={worldLocate} onActivity={setCitizenActivity} autonomous={worldAuto} follow={worldFollow} manual={worldManual} travel={worldTravel} onMoving={setWorldMoving} onStatus={setWorldStatus} onEncounter={greetWorld}
+            {worldMode ? <AvatarWorld firstPerson={worldFirstPerson} visionYaw={worldVisionYaw} visionSelection={worldInspection} visionInspectTerrain={visionInspectTerrain&&!worldMenu} visionScanRequest={visionScanRequest} onVisionCapture={receiveVisionCapture} inspectedCitizen={worldInspection?.kind==="citizen"?worldInspection:undefined} followCitizen={followCitizen} onFollowCitizen={setFollowCitizen} randomTronDrills={randomTronDrills} trafficPolicy={worldTrafficPolicy} inspectionOnly={inspectionOnly} onInspect={inspectWorld} sprint={worldSprint} cutaway={worldCutaway||undefined} showLabels={worldLabels&&!worldStereoTest} environment={worldProfile?.environment??undefined} construction={worldProfile?.construction??undefined} policy={worldPolicy} policySource={worldProfile?.autonomy?"CORE policy":"local policy"} onStats={worldMenu||worldFirstPerson?setWorldStats:undefined} onPopulation={observePopulation} riderSupported={Boolean(rigStatus?.riderSupported && rigStatus.assetUrl===activeModelUrl)} proxyCount={effective.quarantineProxyCount} paused={worldPause.worldPaused} avatarPaused={worldPause.avatarPaused} onMount={setWorldRiding} locate={worldLocate} onActivity={setCitizenActivity} autonomous={worldAuto} follow={worldFollow} manual={worldManual} travel={worldTravel} onMoving={setWorldMoving} onStatus={setWorldStatus} onEncounter={greetWorld}
               guest={effective.guestModelUrl ? <React.Suspense fallback={null}><GltfAvatar url={effective.guestModelUrl} expression="neutral" pose="stand" useRuntimeStage={false} avatarOffsetY={0} worldHeight={WORLD_HUMAN_HEIGHT} materialMode="balanced"/></React.Suspense>:undefined}>
               <React.Suspense fallback={<Html center><span className="whitespace-nowrap rounded bg-slate-950/90 px-2 py-1 text-xs text-cyan-100">Loading AgentX mesh…</span></Html>}>{primaryMesh}</React.Suspense>
             </AvatarWorld> : primaryMesh}
@@ -2333,8 +2792,28 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
         )}
 
         {/* True orbit/zoom is active in mesh-inspect mode.  Gold mode keeps subtle parallax so it does not expose a flat card when dragged. */}
-        <ViewportOrbitControls world={worldMode} mesh={safeRenderMode==="gltf_model"} pan={safeRenderMode==="gltf_model"&&(!worldMode||(!worldFollow&&!followCitizen))} />
+        {(!worldMode||!worldFirstPerson)&&<ViewportOrbitControls world={worldMode} mesh={safeRenderMode==="gltf_model"} pan={safeRenderMode==="gltf_model"&&(!worldMode||(!worldFollow&&!followCitizen))} />}
+        {worldMode&&worldStereoEnabled&&<WorldStereoCompositor pattern={worldStereoPattern} swap={worldStereoSwap} calibration={worldStereoTest} firstPerson={worldFirstPerson} depth={worldStereoDepth} convergence={worldStereoConvergence} report={reportWorldStereo} failed={failWorldStereo}/>}
       </Canvas>}
+      {worldMode&&worldStereoEnabled&&worldStereoTest&&<div className="absolute inset-0 z-40 flex items-end pointer-events-auto" onPointerDown={e=>e.stopPropagation()} role="group" aria-label="REAL-3D lens calibration">
+        <div className="max-h-[55%] w-full overflow-auto border-t border-cyan-500/40 bg-slate-950/95 p-2 text-xs text-cyan-100">
+          <p className="mb-1">Wear the glasses normally. Close your right eye, then your left. Select the patch visible with each open eye; select Both if either eye sees both patches.</p>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1">Left eye<select aria-label="Calibration left eye" value={leftLens} onChange={e=>setLeftLens(e.target.value as WorldStereoLensChoice)} className="rounded bg-slate-900 p-1"><option value="">Select</option><option value="left">Left only</option><option value="right">Right only</option><option value="both">Both</option><option value="neither">Neither</option></select></label>
+            <label className="flex flex-col gap-1">Right eye<select aria-label="Calibration right eye" value={rightLens} onChange={e=>setRightLens(e.target.value as WorldStereoLensChoice)} className="rounded bg-slate-900 p-1"><option value="">Select</option><option value="left">Left only</option><option value="right">Right only</option><option value="both">Both</option><option value="neither">Neither</option></select></label>
+            <button type="button" className="rounded border border-cyan-300 bg-cyan-900 px-2 py-1 disabled:opacity-50" disabled={!worldStereoSignal||worldStereoLensVerdict(leftLens,rightLens)==="pending"} onClick={saveWorldStereoTest}>Record observation</button>
+            <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>setWorldStereoTest(false)}>Cancel</button>
+          </div>
+          {worldStereoSignal&&!worldStereoSignal.pixelAligned&&<p className="mt-1 text-[10px] text-amber-200">Native pixel alignment is uncertain. Try native browser zoom and an unscaled viewport.</p>}
+        </div>
+      </div>}
+      {worldMode&&worldFirstPerson&&!worldMenu&&!worldStereoTest&&<WorldVisionCockpit stats={worldStats} selection={worldInspection} inspectTerrain={visionInspectTerrain} onMode={()=>setVisionInspectTerrain(v=>!v)} onClear={()=>setWorldInspection(null)} onAsk={askCitizen} onQuestion={askWorldQuestion} onTravel={travelTo} onTrial={runTrafficTrial} scan={visionScan} onScan={requestVisionScan} onDismiss={cancelVisionScan} busy={visionBusy} localScan={localVisionScan}/>}
+      {worldMode&&worldFirstPerson&&!worldMenu&&!worldStereoTest&&<div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-end justify-between gap-2 p-2 text-xs text-cyan-100">
+        <div className="rounded bg-slate-950/85 px-2 py-1">Virtual eye view · Drag to look · WASD / arrows · {visionInspectTerrain?"Tap target to inspect":"Tap terrain to travel"}</div>
+        <div className="pointer-events-auto grid grid-cols-3 gap-1 rounded bg-slate-950/85 p-1" role="group" aria-label="First-person movement">
+          {(["","w","","a","s","d"] as const).map((key,i)=>key?<button type="button" key={i} aria-label={key==="w"?"Walk forward":key==="s"?"Walk backward":key==="a"?"Walk left":"Walk right"} disabled={sharedPaused} className="min-h-10 min-w-10 touch-none rounded border border-cyan-500/40 text-base disabled:opacity-50" onPointerDown={e=>{e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);clearWorldKeys();setWorldAuto(false);worldManual.current=worldDirection(key)??null;}} onPointerUp={clearWorldKeys} onPointerCancel={clearWorldKeys} onLostPointerCapture={clearWorldKeys} onKeyDown={e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();setWorldAuto(false);worldManual.current=worldDirection(key)??null;}}} onKeyUp={clearWorldKeys}>{key==="w"?"↑":key==="s"?"↓":key==="a"?"←":"→"}</button>:<span key={i}/>)}
+        </div>
+      </div>}
       {safeRenderMode === "gltf_model" && !worldMode && <div className="absolute bottom-12 left-2 z-20 max-w-[95%] rounded bg-slate-950/85 p-1 text-[10px] text-cyan-100">
         <button type="button" className="mr-2 rounded border border-cyan-500/40 px-1" onClick={() => setTexturePreview(v => !v)}>{texturePreview ? "Use lit materials" : "Preview authored texture"}</button>
         {effective.embodiment?.motion && <span>CORE plan: {effective.embodiment.motion.name} · </span>}

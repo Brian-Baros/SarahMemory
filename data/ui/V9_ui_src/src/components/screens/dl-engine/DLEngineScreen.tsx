@@ -825,7 +825,7 @@ function buildRemThoughts(status: RemStatusState | null, rawReport: any): Though
       id: `rem-decision-${String(dream.dream_id || dream.ticket_id || dream.title || uid("dream"))}`,
       ts: String(promotion.ts || assurance.ts || governance.ts || dream.ts || nowIso()),
       title: `REM reviewed: ${String(dream.title || "Dream candidate")}`,
-      content: `Decision: ${decision}. Category: ${dream.category || "unknown"}. Risk: ${dream.risk_tier || governance.risk_tier || "unknown"}. ${safeArray<string>(promotion.reasons).join(" ")}`.trim(),
+      content: `Decision: ${decision}. Category: ${dream.category || "unknown"}. Risk: ${dream.risk_tier || governance.risk_tier || "unknown"}. ${safeArray<string>(promotion.reasons).join(" ")} ${String(asRecord(asRecord(item).sandbox).summary || "")}`.trim(),
       source: "rem.dream.review",
       level: decision.toLowerCase().includes("auto") ? "success" : decision.toLowerCase().includes("deny") || decision.toLowerCase().includes("reject") ? "warning" : "thinking",
       tags: ["rem", "dream", String(dream.category || "candidate"), decision],
@@ -847,13 +847,13 @@ function buildRemSubjects(rawReport: any, status: RemStatusState | null): Subjec
     const governance = asRecord(result.governance);
     const decision = String(promotion.decision || result.decision || "reviewed");
     const id = String(dream.dream_id || dream.ticket_id || `rem-subject-${idx}`);
-    const confidence = clampPercent((safeNumber(assurance.assurance_score, safeNumber(assurance.confidence, 0.75)) || 0.75) * 100);
+    const confidence = clampPercent(safeNumber(assurance.assurance_score, safeNumber(assurance.confidence, 0)) * 100);
     const risk = governance.risk_score !== undefined ? clampPercent(governance.risk_score) : remRiskPercent(dream.risk_tier || governance.risk_tier);
 
     return {
       id: `rem-${id}`,
       title: String(dream.title || "REM candidate"),
-      summary: String(dream.rationale || safeArray<string>(promotion.reasons).join(" ") || decision),
+      summary: [String(dream.rationale || safeArray<string>(promotion.reasons).join(" ") || decision), String(asRecord(result.sandbox).summary || "")].filter(Boolean).join(" "),
       source: String(dream.category || "rem"),
       stage: remDecisionStage(decision),
       confidence,
