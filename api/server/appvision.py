@@ -61,7 +61,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from flask import Blueprint, Response, request
+from flask import Blueprint, Response, request, g
 
 # ARILE boundary helper. API files emit compact variance signals only; the central
 # backend engine remains SarahMemoryARILE.py.
@@ -965,6 +965,8 @@ def api_vision_frame_submit():
     if policy.get("accept_frontend_frames") is not True:
         return _response({"ok": False, "error": "frontend_frames_disabled"}, 403)
     data = _payload()
+    if data.get("source") == "world_virtual_view":
+        return _response({"ok": False, "error": "virtual_world_requires_analysis_route"}, 403)
     if data.get("source") in {"webcam_overlay", "hal_theme_observation", "vision_screen_live_submit", "vision_screen_analyze"} and not _local_camera_request():
         return _response({"ok": False, "error": "local_camera_origin_required"}, 403)
     raw = _extract_image_value(data)
@@ -1227,12 +1229,109 @@ def api_vision_local_capture():
     return _response(result, 200 if result.get("ok") else 403)
 
 
+_WORLD_VISION_LOCK = threading.Lock()
+_WORLD_VISION_LAST = -float("inf")
+
+
+def _analyze_world_virtual_view(data, policy):
+    """Separate read-only virtual sensor lane; never touch physical vision state."""
+    global _WORLD_VISION_LAST
+    if not getattr(g, "sm_world_virtual_camera_validated", False) or not _local_camera_request():
+        return _response({"ok": False, "error": "virtual_world_firewall_required"}, 403)
+    if not (callable(_API_KEY_AUTH_OK) or (callable(_SIGN_OK) and bool(request.headers.get("X-Sarah-Signature")))) or not _verify_auth():
+        return _response({"ok": False, "error": "virtual_world_auth_required"}, 403)
+    if policy.get("accept_frontend_frames") is not True:
+        return _response({"ok": False, "error": "frontend_frames_disabled"}, 403)
+    if not callable(arile_endpoint_guard):
+        return _response({"ok": False, "error": "virtual_world_arile_unavailable_or_denied"}, 403)
+    try:
+        if arile_endpoint_guard("vision.world_virtual_view", {"method": request.method,
+                "content_length": request.content_length or 0, "remote_addr": request.remote_addr}, risk="low") != "allow":
+            return _response({"ok": False, "error": "virtual_world_arile_denied"}, 403)
+    except Exception:
+        return _response({"ok": False, "error": "virtual_world_arile_unavailable"}, 503)
+    raw = data["imageBase64"]
+    if len(raw) > min(200000, int(policy.get("max_frame_chars") or 200000)):
+        return _response({"ok": False, "error": "virtual_world_frame_too_large"}, 400)
+    if abs(time.time()*1000 - data["ts"]) > 30000:
+        return _response({"ok": False, "error": "virtual_world_stale_frame"}, 400)
+    if not _WORLD_VISION_LOCK.acquire(blocking=False):
+        return _response({"ok": False, "error": "virtual_world_scan_busy"}, 409)
+    foreground = None
+    try:
+        now = time.monotonic()
+        if now - _WORLD_VISION_LAST < 10:
+            return _response({"ok": False, "error": "virtual_world_scan_cooldown"}, 429)
+        _WORLD_VISION_LAST = now
+        from SarahMemoryCompare import validate_sovereign_agent_packet
+        from SarahMemoryCognitiveServices import govern_interop_broker_request
+        from SarahMemoryCognitiveCompass import cognitive_workload_foreground
+        from SarahMemoryLedger import record_governance_receipt, get_governance_receipts
+        import hashlib
+        env = {"protocol": "local", "message_type": "observation", "bidirectional": False,
+               "origin": "world_virtual_view", "execution_mode": "draft",
+               "payload": {"simulation_only": True, "width": data["width"], "height": data["height"]}}
+        review = validate_sovereign_agent_packet(env)
+        if review.get("passed") is not True or review.get("direct_execution_allowed") is not False:
+            return _response({"ok": False, "error": "virtual_world_compare_denied"}, 403)
+        gov = govern_interop_broker_request(env, {"caller": "appvision.world_virtual_view"})
+        if (gov.get("decision") != "ALLOW" or gov.get("allow") is not True
+                or gov.get("require_user") is not False or gov.get("direct_execution_allowed") is not False):
+            return _response({"ok": False, "error": "virtual_world_governance_denied"}, 403)
+        cognitive_workload_foreground(True)
+        foreground = cognitive_workload_foreground
+        frame, status = _decode_frame(data)
+        if frame is None or tuple(frame.shape[:2]) != (data["height"], data["width"]):
+            return _response({"ok": False, "error": "virtual_world_decode_failed"}, 400)
+        frame = _fit_frame_policy(frame, policy)
+        observer = getattr(_SOBJE, "observe_virtual_world_frame", None)
+        if not callable(observer):
+            return _response({"ok": False, "error": "virtual_world_sobje_unavailable"}, 503)
+        allow_model = (policy.get("energetics_policy_overlay") == "NORMAL_VISION"
+                       and config is not None
+                       and str(getattr(config, "SAFE_MODE", True)).strip().lower() in {"false", "0", "no", "off"})
+        result = observer(frame, allow_model=allow_model)
+        if (result.get("ok") is not True or result.get("schema") != "SMWORLD_SOBJE_V1"
+                or result.get("simulation_only") is not True
+                or any(result.get(k) is not False for k in ("physical_action_authority", "execution_authority", "learning_allowed", "identity_verified"))):
+            return _response({"ok": False, "error": "virtual_world_result_denied"}, 503)
+        import re
+        classes = []
+        for target in result["targets"][:8]:
+            label, color = target.get("label"), target.get("color")
+            if isinstance(label,str) and isinstance(color,str) and re.fullmatch(r"[A-Za-z0-9 /-]{1,64}",label) and re.fullmatch(r"[A-Za-z0-9 /-]{1,32}",color):
+                classes.append(label+" ("+color+")" if result["method"]=="model" else color)
+        meta = {"schema": result["schema"], "source": "synthetic_browser_frame",
+                "method": result["method"], "width": result["width"], "height": result["height"],
+                "target_count": len(result["targets"]), "visual_classes": classes, "learning_allowed": False}
+        receipt = record_governance_receipt("world_vision", "WORLD_VIRTUAL_FRAME_OBSERVATION",
+                    lane="local", verdict="SIMULATED", risk="low", retention_class="diagnostic",
+                    metadata=meta, payload_hash=hashlib.sha256(raw.encode("ascii")).hexdigest(),
+                    summary="User-requested synthetic observation; no physical or learning authority.")
+        if (receipt.get("ok") is not True or not receipt.get("receipt_id") or receipt.get("metadata") != meta
+                or not any(r.get("receipt_id") == receipt["receipt_id"] and r.get("metadata") == meta
+                           and r.get("verdict") == "SIMULATED" for r in get_governance_receipts(
+                               domain="world_vision", event_type="WORLD_VIRTUAL_FRAME_OBSERVATION", limit=8))):
+            return _response({"ok": False, "error": "virtual_world_audit_unavailable"}, 503)
+        return _response({**result, "audit_id": receipt["receipt_id"], "captured_at_ms": data["ts"]})
+    except Exception:
+        return _response({"ok": False, "error": "virtual_world_observation_unavailable"}, 503)
+    finally:
+        try:
+            if foreground:
+                foreground(False)
+        finally:
+            _WORLD_VISION_LOCK.release()
+
+
 @bp.post("/api/vision/analyze")
 def api_vision_analyze():
     policy = _read_policy()
     if not bool(policy.get("enabled", True)):
         return _response({"ok": False, "error": "vision_disabled_by_backend_policy", "policy": policy}, 403)
     data = _payload()
+    if data.get("source") == "world_virtual_view":
+        return _analyze_world_virtual_view(data, policy)
     if data.get("source") in {"webcam_overlay", "hal_theme_observation", "vision_screen_live_submit", "vision_screen_analyze"} and not _local_camera_request():
         return _response({"ok": False, "error": "local_camera_origin_required"}, 403)
     raw = _extract_image_value(data)

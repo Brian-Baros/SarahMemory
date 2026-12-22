@@ -4318,6 +4318,17 @@ def run_self_identity_query(*, claim: str, kind: str = "", source: str = "api_ch
     if kind:
         packet["query_kind"] = _safe_str(kind, 120)
     answer = _identity_presentation_text(packet)
+    if packet.get("query_kind") == "avatar_appearance":
+        avatar = (packet.get("embodiment") or {}).get("avatar") or {}
+        asset = (meta or {}).get("configured_avatar_asset") if isinstance(meta, dict) else None
+        # Local bridge observation of a configured model is not an observation
+        # of the current rendered pixels. Never synthesize hair/eye/clothing.
+        if source == "api_chat" and isinstance(asset, dict) and asset.get("source") == "api_bridge.avatar_3d_pick_model":
+            name = asset.get("model_file")
+            if isinstance(name, str) and 0 < len(name) <= 240 and re.fullmatch(r"[A-Za-z0-9_./ -]+\.(?:glb|gltf)", name, re.I) and not name.startswith("/") and ".." not in name.split("/"):
+                packet["embodiment"]["configured_avatar_asset"] = {"model_file": name, "pixels_verified": False, "source": asset["source"]}
+                if not isinstance(avatar.get("visual_description"), dict) or not avatar.get("visual_description"):
+                    answer = f"My configured 3D avatar asset is {name}. No verified appearance description or rendered-pixel observation is available, so I cannot reliably describe its hair, eyes, clothing or colors."
     return _json_safe({
         "ok": True,
         "decision": "IDENTITY_PACKET_READY",
@@ -4341,7 +4352,9 @@ def api_self_identity_query():
     data = _j()
     claim = _safe_str(data.get("claim") or data.get("question") or data.get("text") or "Who are you?", MAX_CLAIM_CHARS)
     kind = _safe_str(data.get("kind") or "", 120)
-    return _ok(run_self_identity_query(claim=claim, kind=kind, source=_safe_str(data.get("source") or "api.self.identity.query", 120), meta=data.get("meta") if isinstance(data.get("meta"), dict) else {}))
+    caller_meta = dict(data.get("meta")) if isinstance(data.get("meta"), dict) else {}
+    caller_meta.pop("configured_avatar_asset", None)  # local bridge observation only
+    return _ok(run_self_identity_query(claim=claim, kind=kind, source=_safe_str(data.get("source") or "api.self.identity.query", 120), meta=caller_meta))
 
 
 @bp.route("/api/self/embodiment", methods=["GET", "OPTIONS"])

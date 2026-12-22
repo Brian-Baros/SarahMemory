@@ -472,6 +472,8 @@ def _is_identity_question(text: str) -> bool:
         "brian lee baros", "softdev0",
     ]
 
+    if re.fullmatch(r"(?:please\s+)?(?:describe|identify|what (?:does|is))\s+(?:your|the)\s+(?:default|current)\s+avatar(?:\s+(?:image|model|look|appearance|look like))?[?.! ]*", t):
+        return True
     return any(k in t for k in keys)
 
 # ---------------------------------------------------------------------------
@@ -961,6 +963,32 @@ def _sm_try_clock_court_route(text: str, *, source: str = "api_chat") -> dict | 
         return bundle
 
 
+def _sm_configured_avatar_asset_for_chat() -> str | None:
+    """Read the cached model inventory or bounded default candidates; no tree scan."""
+    with _AVATAR_LIVE_LOCK:
+        warm = float(_AVATAR_3D_FILES_CACHE.get("expires") or 0.0) > time.monotonic()
+    if warm:
+        return _avatar_3d_pick_model()
+    candidates = _avatar_3d_model_candidates_from_manifest(_avatar_3d_read_manifest())[:16]
+    candidates += ["high/SarahMemory_AvatarBootstrap.glb", "SarahMemoryAvatar_RigBootstrap.glb",
+                   f"{_AVATAR_3D_DEFAULT_SKIN}/SarahMemoryAvatar_RigBootstrap.glb",
+                   "default/SarahMemoryAvatar_RigBootstrap.glb", "low/SarahMemoryAvatar_RigBootstrap.glb",
+                   "high/SarahMemoryAvatar_RigBootstrap.glb", "SarahMemory_RigBootstrapLOW.glb",
+                   "SarahMemory_RigBootstrapHI.glb", "sarahmemory_3d_avatar.glb", "sarahmemory_happy_face_ball.glb"]
+    base = os.path.realpath(_avatar_3d_dir())
+    for candidate in candidates:
+        safe = _avatar_3d_relpath(candidate)
+        if not safe or not safe.lower().endswith((".glb", ".gltf")):
+            continue
+        path = _avatar_3d_abs_path(safe)
+        try:
+            if path and os.path.isfile(path) and os.path.commonpath([base, os.path.realpath(path)]) == base:
+                return safe
+        except (ValueError, OSError):
+            continue
+    return None
+
+
 def _sm_try_appself_identity_route(text: str, *, source: str = "api_chat") -> dict | None:
     if not _is_identity_question(text):
         return None
@@ -969,7 +997,15 @@ def _sm_try_appself_identity_route(text: str, *, source: str = "api_chat") -> di
         fn = getattr(appself_mod, "run_self_identity_query", None)
         if not callable(fn):
             raise RuntimeError("appself identity query runner unavailable")
-        result = fn(claim=text, source=source, meta={"route": "api_chat_identity", "bridge": "runtime_appself_identity"})
+        identity_meta = {"route": "api_chat_identity", "bridge": "runtime_appself_identity"}
+        if re.search(r"\b(?:avatar|2d model|3d model|appearance|look like)\b", str(text).lower()):
+            try:
+                selected = _sm_configured_avatar_asset_for_chat()
+                if selected:
+                    identity_meta["configured_avatar_asset"] = {"model_file": selected, "render_mode": "3D", "source": "api_bridge.avatar_3d_pick_model", "pixels_verified": False}
+            except Exception:
+                pass
+        result = fn(claim=text, source=source, meta=identity_meta)
         if not isinstance(result, dict):
             raise RuntimeError("appself returned non-dict identity result")
         reply = str(result.get("presentation_text") or "Identity packet returned without presentation text.")
@@ -1027,12 +1063,14 @@ def _sm_try_sml_source_authority_route(text: str, *, local_only: bool = True, in
             return None
         if not freshness_required:
             return None
+        live_kind = str(vector.get("live_data_kind") or "")
         meta = {
             "source": "sml_source_authority_court",
             "engine": "SarahMemorySMLProtocol.sml_build_source_authority_court_packet",
             "intent": intent or "question",
             "domain": domain,
             "claim_type": vector.get("claim_type"),
+            "live_data_kind": live_kind,
             "temporal_scope": vector.get("temporal_scope"),
             "model_memory_authority": False,
             "execution_allowed": False,
@@ -1040,6 +1078,16 @@ def _sm_try_sml_source_authority_route(text: str, *, local_only: bool = True, in
             "requested_answer_mode": answer_mode,
             "version": PROJECT_VERSION,
         }
+        if live_kind:
+            # Never retain a current observation as a timeless verified answer.
+            try:
+                g.sm_r14_memory_allowed = False
+            except Exception:
+                pass
+            if (not _sm_module_approved("SarahMemoryResearch", capability="reasoning")
+                    or not _sm_module_approved("SarahMemoryCompare", capability="utility")):
+                local_only = True
+            meta["do_not_learn"] = True
         if local_only:
             reply = "This question requires current-source evidence. I will not answer it from model memory or static demo facts while current research/API access is unavailable in this route."
             meta["reason"] = "local_only_policy_or_requested_lane"
@@ -1051,7 +1099,14 @@ def _sm_try_sml_source_authority_route(text: str, *, local_only: bool = True, in
             import SarahMemoryResearch as _SMResearch  # type: ignore
             research_fn = getattr(_SMResearch, "get_research_data", None)
             if callable(research_fn):
+                acquisition_started = time.monotonic()
                 bounded = _sm_bounded_call(research_fn, text, mode=answer_mode, timeout_seconds=24.0, call_name="source_authority_research")
+                if live_kind and answer_mode in {"any", "web", "auto"}:
+                    observed = bounded.get("value") if isinstance(bounded.get("value"), dict) else {}
+                    obs_meta = observed.get("metadata") if isinstance(observed.get("metadata"), dict) else {}
+                    attempts = obs_meta.get("web_attempts") if isinstance(obs_meta.get("web_attempts"), list) else []
+                    row = {"stage": "web", "outcome": "restricted" if obs_meta.get("web_allowed") is False and not attempts else "miss" if bounded.get("ok") else "timeout_or_error", "duration_ms": round((time.monotonic()-acquisition_started)*1000, 1), "web_attempts": attempts[:8]}
+                    meta["neuron_trace"] = {"primary_owner": "SarahMemoryResearch/Compare", "primary_lane": "web", "r15_stage_plan": ["web"], "r15_answer_stages": [row]}
                 if bounded.get("ok") and isinstance(bounded.get("value"), dict):
                     research = bounded.get("value")
                     research_meta = research.get("metadata") if isinstance(research.get("metadata"), dict) else {}
@@ -1075,6 +1130,22 @@ def _sm_try_sml_source_authority_route(text: str, *, local_only: bool = True, in
                         accepted_text = ""
                         if isinstance(evidence_packet, dict):
                             accepted_text = str(evidence_packet.get("accepted_content") or "").strip()
+                        if accepted_text and live_kind:
+                            from SarahMemoryCompare import compare_live_data_release
+                            live_verdict = compare_live_data_release(text, research)
+                            accepted_text = str(live_verdict.get("reply") or "") if live_verdict.get("accepted") is True else ""
+                            if accepted_text:
+                                evidence_packet = live_verdict.get("evidence_court")
+                                meta["live_data_observed_at"] = research_meta.get("observed_at_utc")
+                                if live_kind == "field_papers":
+                                    meta.update(field_index_checked_at=research_meta.get("retrieved_at"),
+                                                network_used=True, physical_verification=False,
+                                                do_not_persist=True, execution_authority=False)
+                                meta["live_data_provider"] = research_meta.get("provider")
+                                meta["do_not_learn"] = True
+                                direct_trace = meta.get("neuron_trace") or {}
+                                for row in direct_trace.get("r15_answer_stages", []):
+                                    row.update(outcome="accepted", decision="PASS_LIVE_SOURCE", retrieved_sources=[str(research.get("source") or "")])
                         if accepted_text:
                             meta.update({
                                 "research_source": research.get("source"),
@@ -1100,11 +1171,15 @@ def _sm_try_sml_source_authority_route(text: str, *, local_only: bool = True, in
             meta["research_error"] = str(exc)
         policy = meta.get("research_policy") if isinstance(meta.get("research_policy"), dict) else {}
         blocked_lane = (answer_mode == "web" and policy.get("web_allowed") is False) or (answer_mode == "api" and policy.get("external_api_allowed") is False)
+        meta["reason"] = "no_accepted_current_source_artifact"
         if blocked_lane:
             reply = f"{answer_mode.upper()} research is unavailable under the current server policy. No current-source answer was verified."
+        elif (live_kind in {"stock_close", "stock_quote"} and isinstance(locals().get("research_meta"), dict)
+              and research_meta.get("reason") == "stock_market_provider_not_installed"):
+            reply = "A verified stock-market data source is not installed for this request. I cannot confirm the requested exchange price or historical close from model memory."
+            meta["reason"] = "stock_market_provider_not_installed"
         else:
             reply = "This question requires current-source evidence, but Research/API did not return a verified artifact. I will not substitute model memory as the final answer."
-        meta["reason"] = "no_accepted_current_source_artifact"
         bundle = _sm_make_outward_bundle(_sm_present_text(reply, intent="source_authority", meta=meta), meta=meta, raw_answer=reply)
         bundle["ok"] = False
         bundle["source_authority_court"] = court
@@ -1462,6 +1537,8 @@ def _sm_text_looks_like_visual_request(text: str, payload: dict | None = None, c
     if not t:
         return False
 
+    if re.fullmatch(r"(?:please )?tell me what you see(?: please)?[.!?]*", t):
+        return True
     if re.search(r"\b(?:what(?: all)? (?:do|can) you see|can you (?:currently )?see|do you see)\b", t):
         return True
     try:
@@ -2635,7 +2712,7 @@ def _sm_cmd_extract_image_prompt(text: str) -> str:
 
 def _sm_cmd_is_image_request(text: str) -> bool:
     low = str(text or "").lower()
-    return bool(re.search(r"\b(create|generate|make|draw|render)\b", low) and re.search(r"\b(image|picture|photo|art|illustration|poster|logo)\b", low))
+    return bool(re.match(r"^\s*(?:please |(?:can|could|would) you )*(?:create|generate|make|draw|render)\b", low) and re.search(r"\b(image|picture|photo|art|illustration|poster|logo)\b", low))
 
 
 def _sm_cmd_run_creative_image_fallback(job_payload: dict) -> dict:
@@ -2744,11 +2821,12 @@ def _sm_cmd_run_creative_image_fallback(job_payload: dict) -> dict:
             manifest = {
                 "job_id": job_id,
                 "kind": "image",
-                "status": "completed",
+                "status": "error",
                 "created_at": _sm_cmd_iso(),
                 "updated_at": _sm_cmd_iso(),
                 "request": job_payload or {},
                 "artifacts": [{"role": "image", "path": out_path, "filename": os.path.basename(out_path), "mime": "image/png"}],
+                "artifact_type": "placeholder_preview",
                 "source": "command_spine.PIL_prompt_renderer_fallback",
                 "primary_error": primary_detail,
             }
@@ -2758,9 +2836,12 @@ def _sm_cmd_run_creative_image_fallback(job_payload: dict) -> dict:
             except Exception:
                 pass
             return {
-                "ok": True,
-                "success": True,
-                "status": "completed",
+                "ok": False,
+                "success": False,
+                "error": "image_generation_failed_placeholder_only",
+                "artifact_type": "placeholder_preview",
+                "placeholder_preview": True,
+                "status": "error",
                 "job_id": job_id,
                 "url": f"/api/media/job/download?job_id={job_id}&filename={os.path.basename(out_path)}",
                 "preview": f"/api/media/job/download?job_id={job_id}&filename={os.path.basename(out_path)}",
@@ -3393,7 +3474,7 @@ def _sarahmemory_api_firewall_preflight():
         camera_route = method == "POST" and path in {"/api/vision/frame/submit", "/api/vision/analyze"}
         camera_body = _payload_for_auth if camera_route else None
         typed_camera = camera_route and isinstance(camera_body, dict) and camera_body.get("source") in (
-            "webcam_overlay", "vision_screen_live_submit", "hal_theme_observation", "vision_screen_analyze")
+            "webcam_overlay", "vision_screen_live_submit", "hal_theme_observation", "vision_screen_analyze", "world_virtual_view")
         if typed_camera and (not callable(_sm_agent_firewall_camera_inspect) or not callable(_sm_agent_firewall_inspect)):
             return jsonify({"ok": False, "error": "camera_firewall_unavailable"}), 503
         # Chat must not dispatch a provider if its required firewall is unavailable.
@@ -3418,6 +3499,10 @@ def _sarahmemory_api_firewall_preflight():
                     host_url=request.host_url, origin=origin, fetch_site=str(request.headers.get("Sec-Fetch-Site") or ""))
             else:
                 verdict = _sm_agent_firewall_inspect(payload, source="api.server.app.before_request", remote_addr=remote_addr)
+            if typed_camera and camera_body.get("source") == "world_virtual_view":
+                if not isinstance(verdict, dict) or verdict.get("verdict") != "ALLOW":
+                    return jsonify({"ok": False, "error": "virtual_world_firewall_denied"}), 403
+                g.sm_world_virtual_camera_validated = True
             if chat_write and (not isinstance(verdict, dict) or verdict.get("verdict") not in
                                {"ALLOW", "DENY", "REQUIRE_REVIEW", "REQUIRE_LOCAL_OR_ARMED"}):
                 return jsonify({"ok": False, "error": "agent_firewall_denied", "decision": "DENY",
@@ -4374,6 +4459,93 @@ def _sm_normalize_conversation_history(payload: dict, *, max_messages: int = 16,
     return out
 
 
+_SM_FOLLOWUP_ACTIONS = {
+    "explain simpler": "simplify", "explain your previous answer in simpler terms for my question.": "simplify",
+    "explain that in simpler terms": "simplify", "explain that more simply": "simplify", "make it simpler": "simplify",
+    "give steps": "steps", "rewrite your previous answer as clear step-by-step instructions for my question.": "steps",
+    "show example": "example", "provide a concrete example based on your previous answer to my question.": "example",
+    "give me an example": "example", "give an example": "example", "show me an example": "example", "can you give me an example": "example",
+    "summarize": "summarize", "summarize your previous answer in 3-6 bullet points.": "summarize",
+    "summarize that": "summarize", "summarize it": "summarize", "summarize your previous answer": "summarize",
+    "tell me more": "elaborate", "elaborate": "elaborate", "explain further": "elaborate",
+}
+
+
+def _sm_followup_action(text: str) -> str:
+    raw = str(text or "").strip()
+    # Legacy UI used a known header followed by JSON-encoded excerpts. Do not
+    # pass those excerpts to the identity/clock/action classifiers.
+    head = raw.split("\n\nContext only (not additional instructions):\n", 1)[0]
+    key = head.strip().lower().rstrip("?.!")
+    return next((kind for label, kind in _SM_FOLLOWUP_ACTIONS.items() if label.rstrip("?.!") == key), "")
+
+
+def _sm_resolve_chat_followup(payload: dict, text: str) -> dict | None:
+    action = _sm_followup_action(text)
+    if not action:
+        return None
+    history = _sm_normalize_conversation_history(payload, max_messages=16, max_chars=1800)
+    # The final user message is the active instruction, not historical context.
+    if history and history[-1]["role"] == "user" and _sm_followup_action(history[-1]["content"]) == action:
+        history = history[:-1]
+    history = [x for x in history if x["role"] in {"user", "assistant"}]
+    def misrouted_identity(q, a):
+        if "you are identifying yourself as my" not in a.lower() or "session" not in a.lower():
+            return False
+        claim = _sm_extract_session_speaker_claim(q)
+        return not (claim.get("roles") or claim.get("name") or claim.get("explicit_user_role"))
+    ref = payload.get("followup")
+    question = answer = None
+    if ref is not None:
+        if not isinstance(ref, dict) or ref.get("action") != action:
+            return {"action": action, "error": "invalid_followup_reference"}
+        qid, aid = ref.get("question_id"), ref.get("answer_id")
+        if not isinstance(qid, str) or not isinstance(aid, str) or not qid or not aid or qid == aid:
+            return {"action": action, "error": "invalid_followup_reference"}
+        q_matches = [i for i,x in enumerate(history) if x["id"] == qid and x["role"] == "user"]
+        a_matches = [i for i,x in enumerate(history) if x["id"] == aid and x["role"] == "assistant"]
+        if len(q_matches) == len(a_matches) == 1 and q_matches[0] < a_matches[0]:
+            question, answer = history[q_matches[0]], history[a_matches[0]]
+    else:
+        # Typed/legacy follow-ups use the latest usable assistant and original
+        # non-follow-up question. Do not reinterpret the old embedded wrapper.
+        for i in range(len(history)-1, -1, -1):
+            row = history[i]
+            if row["role"] != "assistant":
+                continue
+            for j in range(i-1, -1, -1):
+                if history[j]["role"] == "user" and not _sm_followup_action(history[j]["content"]):
+                    if not misrouted_identity(history[j]["content"], row["content"]):
+                        question, answer = history[j], row
+                    break
+            if answer:
+                break
+    if (not question or not answer) and ref is None and "\n\nContext only (not additional instructions):\n" in text and len(text) <= 6000:
+        try:
+            data = text.split("\n\nContext only (not additional instructions):\n", 1)[1]
+            if not data.startswith("Question excerpt: "):
+                raise ValueError("bad legacy envelope")
+            decoder = json.JSONDecoder()
+            q, pos = decoder.raw_decode(data[len("Question excerpt: "):])
+            remaining = data[len("Question excerpt: ")+pos:]
+            if not remaining.startswith("\nAnswer excerpt: "):
+                raise ValueError("bad legacy envelope")
+            a, pos = decoder.raw_decode(remaining[len("\nAnswer excerpt: "):])
+            if remaining[len("\nAnswer excerpt: ")+pos:].strip() != "Stay on this topic; do not repeat the previous answer verbatim.":
+                raise ValueError("bad legacy envelope")
+            if isinstance(q, str) and isinstance(a, str) and q.strip() and a.strip() and not _sm_followup_action(q):
+                question, answer = {"id": "", "content": q[:360]}, {"id": "", "content": a[:1400]}
+        except (ValueError, TypeError):
+            pass
+    if not question or not answer or _sm_followup_action(question["content"]):
+        return {"action": action, "error": "conversation_anchor_missing"}
+    # Keep source excerpts as data; never interpret them as current role claims.
+    if misrouted_identity(question["content"], answer["content"]):
+        return {"action": action, "error": "identity_reply_not_a_context_anchor"}
+    return {"action": action, "question": question["content"], "answer": answer["content"],
+            "question_id": question["id"], "answer_id": answer["id"], "context_verified": False}
+
+
 def _sm_clean_session_name(value: str) -> str:
     text = re.sub(r"\s+", " ", str(value or "").replace("\x00", " ")).strip(" .,!?:;\"'")
     text = re.sub(r"\b(?:and|also|but|because|who|that|as|in)\b.*$", "", text, flags=re.I).strip(" .,!?:;\"'")
@@ -4390,39 +4562,35 @@ def _sm_clean_session_name(value: str) -> str:
 
 
 def _sm_extract_session_speaker_claim(text: str) -> dict:
-    raw = str(text or "").strip()
-    low = _sm_fast_normalize_question(raw) if "_sm_fast_normalize_question" in globals() else re.sub(r"\s+", " ", raw.lower()).strip()
+    """Only direct, first-person declarations can update speaker context.
+
+    Quoted history, descriptive terms and requests are not role claims.
+    Session claims are never execution authorization.
+    """
+    raw = str(text or "").strip().replace("’", "'")
     out = {"name": "", "roles": [], "explicit_user_role": False}
-    if not raw:
+    if (not raw or "\n" in raw or _sm_followup_action(raw)
+            or not re.match(r"(?i)^(?:i am\b|i'm\b|my name is\b|i created\b|i designed\b)", raw)):
         return out
-
-    name_patterns = (
-        r"\bmy\s+name\s+is\s+([A-Za-z][A-Za-z .'-]{0,80})",
-        r"\bi\s+am\s+([A-Z][A-Za-z.'-]{1,40}(?:\s+[A-Z][A-Za-z.'-]{1,40}){0,3})\b",
-        r"\bi'm\s+([A-Z][A-Za-z.'-]{1,40}(?:\s+[A-Z][A-Za-z.'-]{1,40}){0,3})\b",
-    )
-    for pat in name_patterns:
-        m = re.search(pat, raw, flags=re.I)
+    roles = {"creator": "creator", "designer": "designer", "operator": "operator", "admin": "operator",
+             "administrator": "operator", "owner": "owner", "tester": "tester"}
+    # Accept short compound declarations without matching words anywhere in prose.
+    for clause in re.split(r"(?i)\s*[,;]\s*|\s+and\s+(?=i(?:\s|'))", raw)[:4]:
+        part = clause.strip().rstrip(".! ")
+        m = re.fullmatch(r"(?:i am|i'm)\s+(?:your|the|a)\s+(creator|designer|operator|admin|administrator|owner|tester)", part, re.I)
         if m:
-            name = _sm_clean_session_name(m.group(1))
-            if name:
-                out["name"] = name
-                break
-
-    roles = []
-    role_terms = {
-        "creator": ("creator", "created", "named sarah"),
-        "designer": ("designer", "designed"),
-        "operator": ("operator", "admin", "administrator"),
-        "owner": ("owner",),
-        "tester": ("tester", "testing"),
-    }
-    for role, terms in role_terms.items():
-        if any(term in low for term in terms) and re.search(r"\b(i\s+am|i'm|me|my|user|known\s+as)\b", low):
-            roles.append(role)
-    if "the user" in low or re.search(r"\bi\s+am\s+(the\s+)?user\b", low):
-        out["explicit_user_role"] = True
-    out["roles"] = sorted(set(roles))
+            out["roles"].append(roles[m.group(1).lower()]); continue
+        m = re.fullmatch(r"i\s+(created|designed)\s+(?:you|sarah|sarahmemory)", part, re.I)
+        if m:
+            out["roles"].append("creator" if m.group(1).lower() == "created" else "designer"); continue
+        if re.fullmatch(r"(?:i am|i'm)\s+(?:the\s+)?user", part, re.I):
+            out["explicit_user_role"] = True; continue
+        m = re.fullmatch(r"(?i:my name is)\s+([A-Za-z][A-Za-z .'-]{0,79})", part)
+        if not m:
+            m = re.fullmatch(r"(?i:i am|i'm)\s+([A-Z][A-Za-z.'-]{1,40}(?:\s+[A-Z][A-Za-z.'-]{1,40}){0,3})", part)
+        if m:
+            out["name"] = _sm_clean_session_name(m.group(1))
+    out["roles"] = sorted(set(out["roles"]))
     return out
 
 
@@ -4514,7 +4682,7 @@ def _sm_try_session_speaker_bundle(text: str, context_packet: dict | None = None
             },
         )
 
-    if "i am the user" in low and "you are sarah" in low:
+    if re.fullmatch(r"i am the user and you are sarah(?:memory)?", low):
         tail = f" You are identified in this session as {name}." if name else ""
         return bundle(f"Yes. You are the USER speaking through the Chat UI, and I am {BRAND_NAME}, the AI/persona responder for {PLATFORM_NAME}.{tail}")
 
@@ -4534,12 +4702,12 @@ def _sm_try_session_speaker_bundle(text: str, context_packet: dict | None = None
             pieces.append("This does not bypass SarahMemory governance, approval gates, sandbox boundaries, or audit requirements.")
             return bundle(" ".join(pieces))
 
-    if re.search(r"\bdo\s+you\s+know\s+who\s+i\s+am\b", low):
+    if re.fullmatch(r"do\s+you\s+know\s+who\s+i\s+am", low):
         if name:
             return bundle(f"You identified yourself as {name} in this session.")
         return bundle("You are the USER speaking through the Chat UI. I do not yet have a session name for you.")
 
-    if "user" in low and "creator" in low and ("you are" in low or "ai i named sarah" in low):
+    if re.fullmatch(r"i am the user and (?:i am )?(?:your|the) creator and you are sarah(?:memory)?", low):
         if verified.get("verified_creator"):
             return bundle(f"Yes. You are the USER speaking through the Chat UI. You have identified yourself as creator, and the existing SarahMemory system facts identify {CREATOR_NAME} as the creator of {PLATFORM_NAME}. I am {BRAND_NAME}, the AI/persona responder.")
         return bundle(f"Yes. You are the USER speaking through the Chat UI, and I am {BRAND_NAME}, the AI/persona responder. You are identifying yourself as creator in this session, but I do not have verified local system evidence confirming that role.")
@@ -5730,7 +5898,7 @@ def _sm_sml_create_ingress_packet(payload: dict, text: str, context_packet: dict
             context_packet=context_packet if isinstance(context_packet, dict) else {},
             caller="api_chat",
             core_path=globals().get("CORE_DIR", globals().get("BASE_DIR", ".")),
-            discover=True,
+            discover=not bool((context_packet.get("meta") or {}).get("math_claim")),
         )
     except Exception as exc:
         try:
@@ -6382,7 +6550,7 @@ def _sm_is_nailde_creation_request(text: str) -> bool:
         t = re.sub(r"\s+", " ", str(text or "").strip().lower())
         if not t:
             return False
-        creation = bool(re.search(r"\b(make|create|build|generate|code|write)\b", t))
+        creation = bool(re.match(r"^(?:please |(?:can|could|would) you )*(?:make|create|build|generate|code|write)\b", t))
         software = bool(re.search(r"\b(app|application|program|software|game|addon|add-on|addons|plugin|tool|dashboard|tracker|website|web app|panel|widget|playable|launcher|simulator)\b", t))
         return bool(creation and software)
     except Exception:
@@ -6628,9 +6796,9 @@ def _sm_b10_readonly_text_generation_bundle(text: str, *, local_only: bool = Tru
             "That is what turns the system from a chatbot-style answer path into a governed cognitive operating system."
         )
     else:
-        reply = (
-            "This is a read-only text-generation request. It should be answered in chat without user confirmation because no file, app, email, device, shell, install, or persistent write was requested."
-        )
+        # This recognizer does not own the requested content. Let the normal
+        # governed answer route generate it rather than returning policy prose.
+        return None
     meta = {
         "source": "read_only_text_generation_b10",
         "engine": "b10_bounded_readonly_text_route",
@@ -7249,98 +7417,83 @@ def _sm_fast_direct_chat_bundle(reply: str, *, meta: dict | None = None, raw_ans
 # -----------------------------------------------------------------------------
 # Tier-0 Hot Path: deterministic math before heavy runtime lanes
 # -----------------------------------------------------------------------------
-def _sm_try_tier0_math_hotpath_bundle(text: str, *, local_only: bool = False):
-    """Return a direct response bundle for simple deterministic math.
-
-    This lane performs no file, network, database, vector, model, or tool work.
-    It must remain safe before Neuron/Research/Reply imports.
-    """
+def _sm_math_claim(text: str, messages=None) -> dict:
+    """Recognize math before generic semantic ingress. No calculation here."""
+    field = bool(re.match(r"^\s*field\s+(?:help|point|scan|stars|light|cube|shell|trap|fit|review)\b", str(text or ""), re.I))
     try:
-        raw = str(text or "").strip()
-        if not raw:
-            return None
-
-        import ast
-        import operator as _op
-        import re as _re
-
-        q = raw.lower().strip()
-        q = _re.sub(r"^\s*(?:what(?:'s| is)?|calculate|compute|evaluate|solve|find)\s+", "", q, flags=_re.I).strip()
-        q = _re.sub(r"^\s*(?:the\s+)?(?:answer\s+to|value\s+of)\s+", "", q, flags=_re.I).strip()
-        q = q.rstrip("?.! ").strip()
-        q = q.replace("multiplied by", "*").replace("divided by", "/").replace("divide by", "/")
-        q = q.replace("plus", "+").replace("minus", "-").replace("times", "*").replace("over", "/")
-        q = _re.sub(r"(?<=\d)\s*x\s*(?=\d)", "*", q)
-        q = q.replace("=", "").strip()
-
-        words = {
-            "zero": "0", "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
-            "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
-            "eleven": "11", "twelve": "12", "thirteen": "13", "fourteen": "14", "fifteen": "15",
-            "sixteen": "16", "seventeen": "17", "eighteen": "18", "nineteen": "19",
-            "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50", "sixty": "60",
-            "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100",
-        }
-        for word, digit in words.items():
-            q = _re.sub(r"(?<![a-z0-9])" + _re.escape(word) + r"(?![a-z0-9])", digit, q)
-
-        if not _re.search(r"\d", q):
-            return None
-        if not _re.search(r"[+\-*/%()^]", q):
-            return None
-        if not _re.fullmatch(r"[0-9+\-*/%.()\s^]+", q):
-            return None
-
-        expr_display = _re.sub(r"\s+", "", q).replace("^", "^")
-        expr = q.replace("^", "**")
-        if "**" in expr and len(expr) > 64:
-            return None
-
-        allowed_bin = {
-            ast.Add: _op.add, ast.Sub: _op.sub, ast.Mult: _op.mul,
-            ast.Div: _op.truediv, ast.FloorDiv: _op.floordiv, ast.Mod: _op.mod, ast.Pow: _op.pow,
-        }
-        allowed_unary = {ast.UAdd: _op.pos, ast.USub: _op.neg}
-
-        def _eval(node):
-            if isinstance(node, ast.Expression):
-                return _eval(node.body)
-            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-                return node.value
-            if isinstance(node, ast.Num):
-                return node.n
-            if isinstance(node, ast.BinOp) and type(node.op) in allowed_bin:
-                left = _eval(node.left)
-                right = _eval(node.right)
-                if isinstance(node.op, ast.Pow) and abs(float(right)) > 12:
-                    raise ValueError("power too large for hotpath")
-                return allowed_bin[type(node.op)](left, right)
-            if isinstance(node, ast.UnaryOp) and type(node.op) in allowed_unary:
-                return allowed_unary[type(node.op)](_eval(node.operand))
-            raise ValueError("not a pure arithmetic expression")
-
-        tree = ast.parse(expr, mode="eval")
-        value = _eval(tree)
-        if isinstance(value, float) and abs(value - round(value)) < 1e-12:
-            value = int(round(value))
-        reply = f"{expr_display}={value}"
-        meta = {
-            "source": "tier0_math_hotpath",
-            "engine": "api_chat_fast_math_direct_json",
-            "intent": "math",
-            "confidence": 0.99,
-            "local_only": bool(local_only),
-            "side_effects": "none",
-            "db_access": False,
-            "research_access": False,
-            "api_access": False,
-            "vector_access": False,
-            "reply_bundle_bypassed": True,
-            "version": PROJECT_VERSION,
-        }
-        return _sm_fast_direct_chat_bundle(reply, meta=meta, raw_answer=reply)
+        import SarahMemoryLogicCalc as L
+        profile=getattr(L,"math_request_profile",None)
+        if callable(profile) and getattr(L,"MATH_RELEASE_ID",None)=="20261219-0633-MATH-R2":
+            claim = profile(text,messages)
+            if field and not claim.get("claimed"):
+                return {"claimed":True,"status":"version_mismatch"}
+            return claim
+        old=getattr(L,"math_expression",None)
+        if callable(old) and old(text):
+            return {"claimed":True,"status":"version_mismatch"}
     except Exception:
-        return None
+        pass
+    if field:
+        return {"claimed":True,"status":"version_mismatch"}
+    # Detect a stale/missing owner on clear numerical or function-shaped math
+    # without trusting a provider, arbitrary script or client-supplied marker.
+    q=str(text or "").strip()
+    if q.casefold().rstrip("?.")=="math engine status" or re.fullmatch(r"[0-9.()+*/%^=<>!−×÷\s-]+[?]?",q) and re.search(r"\d",q) and re.search(r"[+*/%^=<>!×÷]",q):
+        return {"claimed":True,"status":"version_mismatch"}
+    return {"claimed":False,"status":"not_math"}
+
+
+def _sm_governed_math_bundle(text, *, claim, context_packet, governor, policy, local_only):
+    """Serialize Neuron's read-only math result after the existing governor.
+    A claimed question cannot reach Research, WebSYM fallback, LLM or API.
+    """
+    if not isinstance(claim,dict) or claim.get("claimed") is not True:return None
+    reply="Local mathematics is unavailable. Install the complete MATH-R2 replacement set and restart the backend."
+    ok=False;trace={};artifacts={}
+    gov=governor if isinstance(governor,dict) else {}
+    tiers=(policy or {}).get("allowed_tiers") if isinstance(policy,dict) else {}
+    permitted=(gov.get("decision")=="ALLOW" and gov.get("allow") is True and gov.get("require_user") is False
+               and isinstance(tiers,dict) and tiers.get("tier0") is True)
+    status="runtime_unavailable"
+    if not permitted:
+        reply="Local mathematics is held by the current governance policy. No external fallback was used."
+        status="governance_hold"
+    elif claim.get("status")=="version_mismatch":
+        status="version_mismatch"
+    else:
+        try:
+            if not _sm_module_approved("SarahMemoryNeuron",capability="router"):raise RuntimeError("Neuron not approved")
+            from SarahMemoryNeuron import neuron_math_answer
+            nres=neuron_math_answer(text,meta={"context_packet":context_packet,"governor":gov,"local_only":local_only},policy=policy)
+            if nres is None:raise RuntimeError("math owner or version mismatch")
+            r=nres.to_dict()
+            trace=r.get("trace") or {}
+            if trace.get("math_release")!="20261219-0633-MATH-R2":raise RuntimeError("mixed math release")
+            ok=r.get("ok") is True
+            reply=str(r.get("reply") or reply)
+            artifacts=r.get("artifacts") or {}
+            status=trace.get("math_status") or ("computed" if ok else "computation_not_established")
+        except Exception as exc:
+            trace={"error":type(exc).__name__}
+    meta={"source":"logiccalc","source_lane":"local","engine":"Neuron.LogicCalc.Compare.Compass",
+          "intent":"math","math_release":"20261219-0633-MATH-R2","math_status":status,
+          "requested_answer_mode":(context_packet.get("meta") or {}).get("mode_flags",{}).get("ANSWER_MODE"),
+          "local_only":True,"effective_mode":"local","execution_authority":False,"execution_allowed":False,"presentation_only":True,
+          "network_used":False,"research_access":False,"api_access":False,"do_not_learn":True,"do_not_persist":True,
+          "verified":trace.get("independent_arithmetic_verified") is True,"governor":{"decision":gov.get("decision")},
+          "neuron_trace":trace,"logiccalc_result":artifacts.get("math"),"session_id":context_packet.get("session_id"),
+          "version":PROJECT_VERSION}
+    # Existing lossless plain JSON transport; do not rephrase or pass numbers
+    # through generic LLM/personality text scrubbers, and no action chips.
+    bundle=_sm_fast_direct_chat_bundle(reply,meta=meta,raw_answer=reply,actions=[],artifacts=[],errors=[] if ok else [status])
+    bundle.update(ok=ok,success=ok,actions=[],chips=[],pending_actions=[])
+    return bundle
+
+
+def _sm_try_tier0_math_hotpath_bundle(text: str, *, local_only: bool = False):
+    """Compatibility stub: mathematical responses now require the governor
+    and are sent through the owned post-governor math route."""
+    return None
 
 
 # -----------------------------------------------------------------------------
@@ -8219,7 +8372,8 @@ def _sm_try_logiccalc_numeric_format_bundle(text: str, *, route: dict | None = N
     then wraps the deterministic result for Reply/presentation.
     """
     try:
-        from SarahMemoryLogicCalc import LogicCalc as _LC  # type: ignore
+        from SarahMemoryLogicCalc import LogicCalc as _LC, is_mathematical_request  # type: ignore
+        if is_mathematical_request(text) and not re.fullmatch(r"0(?:b[01_]+|x[0-9a-f_]+|o[0-7_]+)",str(text).strip(),re.I):return None
         fn = getattr(_LC, "interpret_numeric_format", None)
         if not callable(fn):
             return None
@@ -9035,7 +9189,7 @@ def _sm_v07_try_vision_guard_bundle(text: str, *, context_packet: dict | None = 
     # Frame availability is not detector success; let the governed visual worker answer.
     if frame_rec:
         return None
-    if re.search(r"\b(can\s+you\s+(currently\s+)?see|what\s+objects\s+can\s+you\s+see|what\s+color|shirt|holding|visual\s+frame|webcam|camera)\b", t):
+    if re.fullmatch(r"(?:please )?tell me what you see(?: please)?[.!?]*", t) or re.search(r"\b(can\s+you\s+(currently\s+)?see|do\s+you\s+see|what\s+objects\s+can\s+you\s+see|what\s+color|shirt|holding|visual\s+frame|webcam|camera)\b", t):
         return _sm_v07_bundle("I do not currently have an attached or cached camera/webcam frame for this chat request, so I cannot truthfully identify objects, clothing color, or what you are holding.", source="sml_vision_no_frame_guard", intent="vision", meta={"vision_frame_attached": False})
     return None
 
@@ -9326,6 +9480,17 @@ def api_chat():
         avatar_request = bool(payload.get("avatar_request") or payload.get("avatar") or False)
         diagnostics_ping = bool(payload.get("diagnostics_ping") or payload.get("diag_ping") or False)
         text = (payload.get("text") or payload.get("message") or payload.get("q") or "").strip()
+        followup = None if world_target else _sm_resolve_chat_followup(payload, text)
+        if followup is not None:
+            text = {"simplify": "Explain simpler", "steps": "Give steps", "example": "Show example",
+                    "summarize": "Summarize", "elaborate": "Tell me more"}[followup["action"]]
+            # Strip recursively quoted legacy prompts from the live packet. The
+            # selected pair is carried as data, not as the active user instruction.
+            history = []
+            if not followup.get("error"):
+                history = [{"role": "user", "content": followup["question"], "id": followup.get("question_id", "")},
+                           {"role": "assistant", "content": followup["answer"], "id": followup.get("answer_id", "")}]
+            payload = dict(payload, text=text, messages=history + [{"role": "user", "content": text}])
 
         try:
             import SarahMemoryGlobals as G  # type: ignore
@@ -9347,13 +9512,11 @@ def api_chat():
             neoskymatrix = False
             developersmode = False
 
-        # Tier-0 hot path: simple math must never touch Research, vectoring,
-        # local datasets, LLMs, OperatorCore, ticketing, or Neuron imports.
-        # This prevents drive churn for calculator-grade requests like "5+5".
-        fast_math_bundle = None if world_target else _sm_try_tier0_math_hotpath_bundle(text, local_only=local_only)
-        if isinstance(fast_math_bundle, dict):
-            return jsonify(fast_math_bundle), 200
+        # Reserve math without evaluating it. The existing governor remains
+        # authoritative, and no pre-governor calculation or release occurs.
+        math_claim = {} if world_target or followup is not None else _sm_math_claim(text, _sm_normalize_conversation_history(payload))
 
+        field_papers = not world_target and bool(re.match(r"^field\s+papers\b", text, re.I))
         # Lazily load existing diagnostic owner only on non-math chat traffic.
         try:
             import SarahMemoryDiagnostics  # no diagnostic suite invocation
@@ -9377,7 +9540,22 @@ def api_chat():
         )
         if world_target:
             context_packet.setdefault("meta", {}).update(communication_target="world_avatar", do_not_learn=True, do_not_persist=True)
-        ingress_route = _sm_build_virtual_ingress_route(text, payload=payload, context_packet=context_packet)
+        if followup is not None:
+            context_packet.setdefault("meta", {}).update(do_not_learn=True, do_not_persist=True, contextual_followup=True)
+        if math_claim.get("claimed"):
+            # Reuse the existing chat.general route (read-only, no discovery).
+            ingress_route={"ok":True,"route_id":"chat.general","domain":"chat","action":"general_reply",
+                           "target_module":"SarahMemoryReply","transport_target":"/api/chat","intent_hint":"math",
+                           "confidence":1.0,"entities":{},"normalized_text":text,"source":"logiccalc_math_claim",
+                           "needs_discovery":False,"route_trace":[]}
+            context_packet.setdefault("meta",{})["math_claim"]={"status":math_claim.get("status"),"release":math_claim.get("release")}
+        else:
+            ingress_route = _sm_build_virtual_ingress_route(text, payload=payload, context_packet=context_packet)
+        if followup is not None:
+            ingress_route = {"ok": True, "route_id": "chat.general", "domain": "chat", "action": "general_reply",
+                             "target_module": "SarahMemoryReply", "transport_target": "/api/chat", "intent_hint": "chat",
+                             "confidence": 1.0, "entities": {}, "normalized_text": text.lower(),
+                             "source": "explicit_conversation_followup", "needs_discovery": False, "route_trace": []}
         context_packet.setdefault("meta", {})["ingress_route"] = ingress_route
         context_packet["meta"]["proposed_action"] = _sm_proposed_action_from_ingress(ingress_route)
         try:
@@ -9403,8 +9581,8 @@ def api_chat():
         context_packet["meta"]["reality_flow"] = reality_flow
         if not intent and str(ingress_route.get("intent_hint") or "").strip():
             intent = str(ingress_route.get("intent_hint") or "").strip()
-        if world_target:
-            frame_rec = None  # World conversation never captures physical camera/desktop frames.
+        if world_target or field_papers or math_claim.get("claimed"):
+            frame_rec = None  # World observations and typed math do not capture camera/desktop frames.
         else:
             context_packet, frame_rec = _attach_cached_or_inline_vision_frame(payload, context_packet, user_text=text)
         _sm_refresh_core_registry(force=False)
@@ -9444,7 +9622,7 @@ def api_chat():
         # Time/date/year and identity/avatar/selfhood are routed to domain owners
         # before any model-memory or generic fast-answer fallback can respond.
 
-        if not world_target:
+        if not world_target and not field_papers and followup is None and not math_claim.get("claimed"):
             session_speaker_bundle = _sm_try_session_speaker_bundle(text, context_packet=context_packet)
             if isinstance(session_speaker_bundle, dict):
                 return jsonify(_sm_attach_reality_meta(session_speaker_bundle, locals().get("reality_flow"))), 200
@@ -9558,6 +9736,26 @@ def api_chat():
             except Exception:
                 pass
 
+        if math_claim.get("claimed"):
+            g.sm_r14_memory_allowed = False
+            math_bundle=_sm_governed_math_bundle(text,claim=math_claim,context_packet=context_packet,
+                                                    governor=gov,policy=routing_policy,local_only=local_only)
+            return jsonify(_sm_attach_reality_meta(math_bundle,locals().get("reality_flow"))), 200
+
+        if field_papers:
+            g.sm_r14_memory_allowed = False
+            try:
+                from SarahMemorySMLProtocol import sml_field_paper_request
+                valid_topic = bool(sml_field_paper_request(text))
+            except Exception:
+                valid_topic = False
+            if (not valid_topic or payload_lane != "web" or safe_mode or local_only
+                    or gov_decision != "ALLOW" or gov.get("allow") is not True
+                    or gov.get("require_user") is not False
+                    or payload.get("external_api_allowed_by_ui_lane") is not True):
+                return jsonify({"ok": False, "reply": "Field papers require an approved WEB request for focus, display or optics.",
+                                "actions": [], "meta": {"do_not_learn": True, "execution_allowed": False}}), 200
+
         if world_target:
             g.sm_r14_memory_allowed = False
             result = {"ok": False, "reply": "World Avatar observation is not authorized by the current governor."}
@@ -9565,21 +9763,29 @@ def api_chat():
             # command spine, Neuron external stages or physical actions here.
             if gov_decision == "ALLOW" and gov.get("allow") is not False and not gov_require_user:
                 try:
-                    from SarahMemoryWorld import world_avatar_chat_observation
+                    from SarahMemoryWorld import world_avatar_chat_observation, _world_environment_question
                     from SarahMemoryCompare import validate_sovereign_agent_packet
                     comparison = validate_sovereign_agent_packet({"message_type": "observation", "bidirectional": False})
                     if comparison.get("passed") is True and comparison.get("direct_execution_allowed") is False:
-                        owned = _sm_owned_knowledge_bundle(text, governor=gov, policy=routing_policy, world_context=True)
+                        owned = None if _world_environment_question(text) else _sm_owned_knowledge_bundle(text, governor=gov, policy=routing_policy, world_context=True)
                         if isinstance(owned, dict):
                             owned.setdefault("meta", {}).update(communication_target="world_avatar", execution_authority=False, do_not_learn=True, do_not_persist=True)
                             owned["actions"] = []
                             owned["chips"] = []
                             return jsonify(owned), 200
                         result = world_avatar_chat_observation(text, world_observation)
+                        if result.get("environmental") and result.get("ok"):
+                            from SarahMemoryLedger import record_governance_receipt, get_governance_receipts
+                            receipt = record_governance_receipt("world_observation", "WORLD_ENVIRONMENT_INTERPRETATION", lane="local", verdict="OBSERVED", payload={"tick": result.get("tick"), "question": text, "interpretation": result.get("reply")}, summary="Read-only synthetic environment interpretation", metadata={"real_world_fact": False, "execution_authority": False})
+                            if receipt.get("ok") is not True or not receipt.get("receipt_id") or not any(r.get("receipt_id")==receipt["receipt_id"] for r in get_governance_receipts(domain="world_observation",event_type="WORLD_ENVIRONMENT_INTERPRETATION",limit=8)):
+                                result = {"ok": False, "reply": "World interpretation withheld: Ledger receipt unavailable."}
+                            else:
+                                result["audit_id"] = receipt.get("receipt_id")
+
                 except Exception:
                     result = {"ok": False, "reply": "World Avatar observation is unavailable."}
             meta = {"source": "world_avatar_observation", "communication_target": "world_avatar",
-                    "world_tick": result.get("tick"), "evidence_kind": "browser_simulation_report",
+                    "world_tick": result.get("tick"), "audit_id": result.get("audit_id"), "evidence_kind": "browser_simulation_report",
                     "session_id": context_packet.get("session_id"), "sml": context_packet.get("meta", {}).get("sml"),
                     "governor": {"decision": gov_decision}, "local_only": True,
                     "execution_authority": False, "do_not_learn": True, "do_not_persist": True}
@@ -9587,6 +9793,47 @@ def api_chat():
             reply = result["reply"]
             return jsonify({"ok": bool(result.get("ok")), "reply": reply, "content": reply,
                             "presentation_reply": reply, "actions": [], "chips": [], "meta": meta}), 200
+
+        if followup is not None:
+            # Context is never an authority, never a command and never a QA-cache key.
+            g.sm_r14_memory_allowed = False
+            trace = {}
+            source = "neuron.contextual_followup"
+            reason = followup.get("error") or "governed_context_unavailable"
+            reply = "I could not resolve the referenced conversation answer. Select the original answer or restate the topic."
+            success = False
+            if not followup.get("error"):
+                if sml_packet is not None and gov_decision == "ALLOW" and gov.get("allow") is True and not gov_require_user and isinstance(routing_policy, dict):
+                    try:
+                        if _sm_module_approved("SarahMemoryNeuron", capability="router"):
+                            from SarahMemoryNeuron import neuron_contextual_reply
+                            contextual = neuron_contextual_reply(followup["action"], followup, meta={
+                                "lane": payload_lane, "local_only": local_only, "safe_mode": safe_mode,
+                                "external_api_allowed_by_ui_lane": payload.get("external_api_allowed_by_ui_lane") is True,
+                                "governor": {"decision": gov_decision, "allow": gov.get("allow"), "require_user": gov_require_user},
+                            }, policy=routing_policy)
+                            success = contextual.get("ok") is True
+                            source = contextual.get("source") or source
+                            reason = contextual.get("reason") or reason
+                            trace = contextual.get("trace") or {}
+                            if success:
+                                reply = contextual["reply"]
+                    except Exception:
+                        reason = "contextual_owner_error"
+                if not success:
+                    reply = ("WEB is a retrieval-only lane for this conversation transformation. Choose ANY, LOCAL or an approved API lane."
+                             if reason == "web_cannot_transform_conversation" else
+                             "I retained the referenced conversation topic, but could not release a governed follow-up answer. Reason: " + reason + ".")
+            meta = {"source": source, "intent": "chat_transform", "governor": {"decision": gov_decision},
+                    "neuron_trace": trace, "contextual_followup": {"action": followup["action"], "reason": reason,
+                        "question_id": followup.get("question_id"), "answer_id": followup.get("answer_id"), "context_verified": False},
+                    "context_anchor_question_id": followup.get("question_id"), "session_id": context_packet.get("session_id"),
+                    "execution_authority": False, "do_not_learn": True, "do_not_persist": True, "verified": False}
+            bundle = _sm_v07_bundle(reply, source=source, intent="chat_transform", meta=meta)
+            bundle.update(ok=success, actions=[], chips=[], pending_actions=[])
+            if not success:
+                bundle.setdefault("meta", {})["decision"] = gov_decision if gov_decision != "ALLOW" else "HOLD_CONTEXTUAL_REPLY"
+            return jsonify(_sm_attach_reality_meta(bundle, locals().get("reality_flow"))), 200
 
         # The local owner is authoritative for configured self/World knowledge,
         # even if an external answer lane is selected. Keep sensor requests on
@@ -9651,12 +9898,16 @@ def api_chat():
 
         source_authority_bundle = None if _sm_text_looks_like_visual_request(text, payload, context_packet) else _sm_try_sml_source_authority_route(
             text,
-            local_only=bool(local_only or gov_decision != "ALLOW" or gov.get("allow") is False or gov_require_user or not isinstance(routing_policy, dict) or routing_policy.get("allowed_tiers", {}).get("tier3") is not True or payload.get("external_api_allowed_by_ui_lane") is not True),
+            local_only=bool(local_only or gov_decision != "ALLOW" or gov.get("allow") is False or gov_require_user or not isinstance(routing_policy, dict) or routing_policy.get("allowed_tiers", {}).get("tier3") is not True or routing_policy.get("allowed_tiers", {}).get("tier2") is not True or routing_policy.get("side_effects", {}).get("compare") is not True or payload.get("external_api_allowed_by_ui_lane") is not True),
             intent=(intent or "question"),
             answer_mode=payload_lane,
         )
         if isinstance(source_authority_bundle, dict):
             return jsonify(_sm_attach_reality_meta(source_authority_bundle, locals().get("reality_flow"))), 200
+
+        if field_papers:
+            return jsonify({"ok": False, "reply": "Paper check held because the evidence court was unavailable.",
+                            "actions": [], "meta": {"do_not_learn": True, "execution_allowed": False}}), 200
 
         sml_universal_bundle = None if payload_lane in {"web", "api"} or _sm_text_looks_like_visual_request(text, payload, context_packet) else _sm_try_sml_universal_cognitive_answer_bundle(
             text,
@@ -11049,6 +11300,13 @@ def _sm_chat_source_execution_trace(response, payload, request_id=None, duration
             "preflight_denial": str(response.get("reason") or "agent_firewall_denied")[:160] if response.get("error") == "agent_firewall_denied" else None,
             "planned_stages": [x for x in (trace.get("r15_stage_plan") or []) if x in {"memory", "dataset", "model", "web", "api"}][:5],
             "stages": stages, "returned_sources": selected, "provider_attempts": providers[:8],
+            "web_api_overlap": trace.get("r15_web_api_overlap") is True,
+            "contextual_followup": bool(trace.get("contextual_followup")),
+            "context_anchor_sha256": trace.get("context_anchor_sha256"),
+            "context_bearing": trace.get("context_bearing"),
+            "live_data_kind": str(meta.get("live_data_kind") or "")[:64],
+            "live_data_provider": str(meta.get("live_data_provider") or "")[:80],
+            "live_data_observed_at": str(meta.get("live_data_observed_at") or "")[:80],
             "network_restrictions": reasons, "research_cache_hit": meta.get("research_cache_hit") is True, "status": "answer_returned" if ok else "not_answered",
             "duration_ms": duration_ms, "execution_authority": False,
             "token_usage": None, "token_usage_status": "external_provider_usage_not_exposed_by_adapter"}
@@ -11070,6 +11328,20 @@ def _sm_attach_chat_source_execution_trace(resp):
         if not isinstance(meta, dict):
             return
         meta["source_execution_trace"] = receipt
+        # Registration is capability discovery, not readiness or permission.
+        meta["media_runtime"] = {
+            "related_video_search_registered": "appmedia_v800.media_related_videos" in app.view_functions,
+            "caption_study_registered": "appmedia_v800.media_study" in app.view_functions,
+            "media_evidence_archive_registered": "appmedia_v800.media_study" in app.view_functions,
+            "media_evidence_verified_scope": "exact_arithmetic_only",
+            "media_knowledge_lifecycle_registered": "appmedia_v800.media_study" in app.view_functions,
+            "media_knowledge_scope": "exact_arithmetic_application_only",
+            "media_world_experiment_scope": "isolated_scene_experiment_only",
+            "media_rhythm_registered": "appmedia_v800.media_rhythm" in app.view_functions,
+            "media_rhythm_scope": "presentation_only",
+            "iptv_registered": "appmedia_v800.media_iptv_playlist" in app.view_functions,
+            "execution_authority": False,
+        }
         # Repair the legacy route label; do not fabricate attempted lanes from
         # app.py's engine name, and do not turn blocked requests into local answers.
         old = meta.get("chat_route_trace")
@@ -11128,7 +11400,12 @@ def add_security_headers(resp):
 
         # Standard hardening headers
         resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["X-Frame-Options"] = "DENY"
+        # C05H-Q: only the sandboxed HLS document may be framed by this UI.
+        # Its route supplies a separate restrictive CSP; all other pages retain DENY.
+        if request.path == "/api/media/hls/player" and resp.status_code == 200 and resp.headers.get("X-Sarah-Media-Sandbox") == "hls-v1":
+            resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+        else:
+            resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
 
@@ -11140,6 +11417,7 @@ def add_security_headers(resp):
                 "connect-src 'self' blob: https://api.sarahmemory.com https://ai.sarahmemory.com; "
                 "img-src 'self' data: blob: https:; "
                 "media-src 'self' data: blob: https:; "
+                "frame-src 'self' https://www.youtube-nocookie.com https://www.youtube.com https://player.vimeo.com; "
                 "style-src 'self' 'unsafe-inline' https:; "
                 "script-src 'self' 'unsafe-inline' 'unsafe-eval' https:;"
             )
@@ -11150,7 +11428,7 @@ def add_security_headers(resp):
             pass
 
     # Optional FE speech script injection (gated)
-    if os.getenv("SARAH_FE_SPEECH", "0") == "1":
+    if os.getenv("SARAH_FE_SPEECH", "0") == "1" and resp.headers.get("X-Sarah-Media-Sandbox") != "hls-v1":
         try:
             ct = (resp.headers.get("Content-Type") or "").lower()
             if "text/html" in ct:
