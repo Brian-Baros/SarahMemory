@@ -236,12 +236,16 @@ def api_smugcc_build():
         },
         resources=payload.get("resources") if isinstance(payload.get("resources"), dict) else {
             "allowed_sources": payload.get("allowed_sources") or [],
+            "allowed_methods": payload.get("allowed_methods") or ["GET"],
         },
         governance=payload.get("governance") if isinstance(payload.get("governance"), dict) else {
             "risk_level": payload.get("risk_level") or "medium",
         },
+        **{key: payload[key] for key in ("authority", "passport", "payload", "return_contract", "audit")
+           if isinstance(payload.get(key), dict)},
     )
-    return jsonify({"ok": True, "schema": SCHEMA, "envelope": envelope, "validation": smugcc.validate_smugcc_envelope(envelope), "execution_authority": False}), 200
+    validation = smugcc.validate_smugcc_envelope(envelope)
+    return jsonify({"ok": bool(validation.get("ok")), "schema": SCHEMA, "envelope": envelope, "validation": validation, "execution_authority": False}), 200
 
 
 @appsmugcc_bp.post("/api/smugcc/trace")
@@ -280,9 +284,13 @@ def api_smugcc_mission_stage():
             mission=build_payload.get("mission") if isinstance(build_payload.get("mission"), dict) else {"objective": build_payload.get("objective") or build_payload.get("mission") or "", "intent": build_payload.get("intent") or "mission_stage", "requested_by": build_payload.get("requested_by")},
             governance=build_payload.get("governance") if isinstance(build_payload.get("governance"), dict) else {"risk_level": build_payload.get("risk_level") or "medium"},
         )
+    validation = _safe_call("SarahMemorySMUGCC", "validate_smugcc_envelope", envelope)
+    if not validation.get("ok"):
+        return jsonify({"ok": False, "schema": SCHEMA, "validation": validation, "execution_authority": False}), 200
     operator = _safe_call("SarahMemoryOperatorCore", "stage_smugcc_action", envelope, mode=str(payload.get("mode") or "draft"))
-    receipt = _record_receipt("SMUGCC_MISSION_STAGED", envelope, str(operator.get("decision") or "STAGED"), "SMUGCC mission staged for governed review; no execution performed.")
-    return jsonify({"ok": bool(operator.get("ok", True)), "schema": SCHEMA, "envelope": envelope, "operator": operator, "receipt": receipt, "requires_approval": bool(operator.get("requires_approval", True)), "execution_authority": False}), 200
+    staged = bool(operator.get("ok") and operator.get("staged"))
+    receipt = _record_receipt("SMUGCC_MISSION_STAGED" if staged else "SMUGCC_MISSION_REJECTED", envelope, str(operator.get("decision") or "ERROR"), "SMUGCC mission reviewed; no execution performed.")
+    return jsonify({"ok": bool(staged and receipt.get("ok")), "schema": SCHEMA, "envelope": envelope, "operator": operator, "receipt": receipt, "requires_approval": bool(operator.get("requires_approval", True)), "execution_authority": False}), 200
 
 
 @appsmugcc_bp.get("/api/smugcc/receipts")

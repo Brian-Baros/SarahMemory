@@ -81,6 +81,7 @@ import time
 import uuid
 import zlib
 import threading
+import re
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from flask import Blueprint, jsonify, request
@@ -1916,6 +1917,13 @@ def net_file_start():
     if total_bytes <= 0 or total_bytes > MAX_TRANSFER_BYTES:
         return _err(f"Invalid total_bytes (max {MAX_TRANSFER_BYTES})")
 
+    if total_chunks != (total_bytes + chunk_bytes - 1) // chunk_bytes:
+        return _err("total_chunks does not match total_bytes/chunk_bytes")
+    if total_chunks > 8192:
+        return _err("transfer exceeds chunk count budget")
+    if file_sha256 and not re.fullmatch(r"[a-fA-F0-9]{64}", file_sha256):
+        return _err("Invalid file_sha256")
+    filename = _sanitize_filename(filename)
     transfer_id = _new_id("tx")
 
     _ensure_tables()
@@ -1923,6 +1931,9 @@ def net_file_start():
     try:
         con = _CONNECT_SQLITE(_META_DB)  # type: ignore[misc]
         cur = con.cursor()
+        ok_priv, reason = _privacy_allows(cur, to_node, from_node, "file")
+        if not ok_priv:
+            return _err("Recipient blocked or unavailable", 403, error_code=reason)
         cur.execute("""
             INSERT INTO net_file_transfers
               (transfer_id, from_node, to_node, filename, mime, total_chunks, chunk_bytes, total_bytes, created_ts, file_sha256, status)
@@ -1942,6 +1953,25 @@ def net_file_start():
                 con.close()
         except Exception:
             pass
+
+
+def _decode_transfer_chunk(chunk_b64: str, compression: str) -> bytes:
+    """Bound allocation and reject malformed/trailing compressed streams."""
+    if len(chunk_b64) > ((MAX_CHUNK_BYTES + 4096 + 2) // 3) * 4:
+        raise ValueError("encoded chunk over budget")
+    wire = base64.b64decode(chunk_b64, validate=True)
+    if compression == "zlib":
+        decoder = zlib.decompressobj()
+        plain = decoder.decompress(wire, MAX_CHUNK_BYTES + 1)
+        if not decoder.eof or decoder.unconsumed_tail or decoder.unused_data:
+            raise ValueError("incomplete, trailing or oversized compressed chunk")
+    elif compression == "":
+        plain = wire
+    else:
+        raise ValueError("unsupported compression")
+    if not 0 < len(plain) <= MAX_CHUNK_BYTES:
+        raise ValueError("invalid chunk size")
+    return plain
 
 
 @bp.post("/api/net/file/chunk")
@@ -1985,8 +2015,7 @@ def net_file_chunk_put():
         return _err("Invalid compression (use '' or 'zlib')")
 
     try:
-        wire_bytes = _b64d(chunk_b64)
-        plain = zlib.decompress(wire_bytes) if compression == "zlib" else wire_bytes
+        plain = _decode_transfer_chunk(chunk_b64, compression)
     except Exception as e:
         return _err("Bad chunk encoding", 400, detail=str(e))
 
@@ -2002,9 +2031,10 @@ def net_file_chunk_put():
         con = _CONNECT_SQLITE(_META_DB)  # type: ignore[misc]
         cur = con.cursor()
 
-        # Validate transfer exists + node pairing matches (prevents cross-talk)
+        # Serialize transfer state and duplicate writes.
+        cur.execute("BEGIN IMMEDIATE")
         cur.execute("""
-            SELECT from_node, to_node, total_chunks, status
+            SELECT from_node, to_node, total_chunks, status, chunk_bytes, total_bytes
             FROM net_file_transfers
             WHERE transfer_id=?
             LIMIT 1
@@ -2014,24 +2044,26 @@ def net_file_chunk_put():
             return _err("Unknown transfer_id", 404)
         if (row[0] or "") != from_node or (row[1] or "") != to_node:
             return _err("transfer_id node mismatch", 403)
-        if (row[3] or "") not in ("active", "sealed"):
-            return _err("transfer not active", 409)
-
         total_chunks = _as_int(row[2], 0)
-        if total_chunks > 0 and chunk_index >= total_chunks:
+        if chunk_index >= total_chunks:
             return _err("chunk_index out of range", 400)
+        expected_size = min(int(row[4]), int(row[5]) - chunk_index * int(row[4]))
+        if len(plain) != expected_size:
+            return _err("chunk length does not match transfer manifest", 400)
+        cur.execute("SELECT chunk_sha256,size_bytes FROM net_file_chunks WHERE transfer_id=? AND chunk_index=?", (transfer_id, chunk_index))
+        previous = cur.fetchone()
+        if previous:
+            if previous[0] != chunk_sha256 or int(previous[1]) != len(plain):
+                return _err("chunk revision conflict", 409)
+            return _ok(transfer_id=transfer_id, chunk_index=chunk_index, saved=True, duplicate=True, crc32=crc32, chunk_sha256=chunk_sha256, size_bytes=len(plain))
+        if (row[3] or "") != "active":
+            return _err("transfer not active", 409)
 
         # Store exactly what we received (chunk_b64 + compression)
         cur.execute("""
             INSERT INTO net_file_chunks
               (transfer_id, chunk_index, chunk_b64, compression, crc32, chunk_sha256, size_bytes, delivered, created_ts)
             VALUES (?,?,?,?,?,?,?,0,?)
-            ON CONFLICT(transfer_id, chunk_index) DO UPDATE SET
-              chunk_b64=excluded.chunk_b64,
-              compression=excluded.compression,
-              crc32=excluded.crc32,
-              chunk_sha256=excluded.chunk_sha256,
-              size_bytes=excluded.size_bytes
         """, (transfer_id, chunk_index, chunk_b64, compression, crc32, chunk_sha256, len(plain), _now()))
 
         con.commit()
@@ -2095,7 +2127,8 @@ def net_file_chunk_poll():
             cur.execute("""
                 SELECT t.transfer_id, t.from_node, t.to_node, t.filename, t.mime, t.total_chunks, t.chunk_bytes, t.total_bytes, t.file_sha256, t.status
                 FROM net_file_transfers t
-                WHERE t.to_node=?
+                WHERE t.to_node=? AND t.status IN ('active','sealed')
+                  AND EXISTS (SELECT 1 FROM net_file_chunks c WHERE c.transfer_id=t.transfer_id AND c.delivered=0)
                 ORDER BY t.created_ts ASC
                 LIMIT 1
             """, (to_node,))
@@ -2176,21 +2209,26 @@ def net_file_chunk_ack():
         con = _CONNECT_SQLITE(_META_DB)  # type: ignore[misc]
         cur = con.cursor()
 
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT total_chunks,status,to_node FROM net_file_transfers WHERE transfer_id=? LIMIT 1", (transfer_id,))
+        r = cur.fetchone()
+        if not r:
+            return _err("Unknown transfer_id", 404)
+        if data.get("to_node") and data.get("to_node") != r[2]:
+            return _err("transfer_id node mismatch", 403)
+        total = int(r[0])
         cur.execute("""
             UPDATE net_file_chunks
             SET delivered=1
             WHERE transfer_id=? AND chunk_index=?
         """, (transfer_id, chunk_index))
-
-        # completion check
-        cur.execute("SELECT total_chunks FROM net_file_transfers WHERE transfer_id=? LIMIT 1", (transfer_id,))
-        r = cur.fetchone()
-        total = int(r[0]) if r and r[0] else 0
+        if not cur.rowcount:
+            return _err("Unknown chunk", 404)
 
         cur.execute("SELECT COUNT(*) FROM net_file_chunks WHERE transfer_id=? AND delivered=1", (transfer_id,))
         delivered = int((cur.fetchone() or [0])[0])
 
-        if total > 0 and delivered >= total:
+        if total > 0 and delivered == total and r[1] == "sealed":
             cur.execute("UPDATE net_file_transfers SET status='complete' WHERE transfer_id=?", (transfer_id,))
 
         con.commit()
@@ -2228,9 +2266,39 @@ def net_file_finish():
     try:
         con = _CONNECT_SQLITE(_META_DB)  # type: ignore[misc]
         cur = con.cursor()
-        cur.execute("UPDATE net_file_transfers SET status='sealed' WHERE transfer_id=? AND status='active'", (transfer_id,))
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT from_node, total_chunks, total_bytes, file_sha256, status FROM net_file_transfers WHERE transfer_id=?", (transfer_id,))
+        header = cur.fetchone()
+        if not header:
+            return _err("Unknown transfer_id", 404)
+        if data.get("from_node") and data.get("from_node") != header[0]:
+            return _err("transfer_id node mismatch", 403)
+        if header[4] in ("sealed", "complete"):
+            return _ok(transfer_id=transfer_id, sealed=True, status=header[4])
+        if header[4] != "active":
+            return _err("transfer not active", 409)
+        cur.execute("SELECT chunk_index,chunk_b64,compression,chunk_sha256,delivered FROM net_file_chunks WHERE transfer_id=? ORDER BY chunk_index", (transfer_id,))
+        digest = hashlib.sha256()
+        count = size = delivered = 0
+        for idx, encoded, compression, chunk_hash, acked in cur:
+            if idx != count:
+                return _err("Missing transfer chunks", 409)
+            plain = _decode_transfer_chunk(encoded, compression or "")
+            if hashlib.sha256(plain).hexdigest() != chunk_hash:
+                return _err("Chunk integrity failure", 409)
+            digest.update(plain)
+            count += 1
+            size += len(plain)
+            delivered += bool(acked)
+        if count != int(header[1]) or size != int(header[2]):
+            return _err("Incomplete transfer", 409, received_chunks=count)
+        actual = digest.hexdigest()
+        if header[3] and actual != header[3].lower():
+            return _err("File SHA256 mismatch", 409)
+        status = "complete" if delivered == count else "sealed"
+        cur.execute("UPDATE net_file_transfers SET status=?,file_sha256=? WHERE transfer_id=?", (status, actual, transfer_id))
         con.commit()
-        return _ok(transfer_id=transfer_id, sealed=True)
+        return _ok(transfer_id=transfer_id, sealed=True, status=status, file_sha256=actual)
     except Exception as e:
         return _err("DB error sealing transfer", 500, detail=str(e))
     finally:

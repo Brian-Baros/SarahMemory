@@ -61,6 +61,7 @@ from __future__ import annotations
 # --- SARAHMETA END ---
 
 import json
+import math
 import logging
 import os
 import sqlite3
@@ -567,14 +568,21 @@ def _contact_upsert(data: Dict[str, Any]) -> Dict[str, Any]:
         "created_ts": now,
         "updated_ts": now,
     }
-    if not row["name"] and not row["email"] and not row["phone"]:
-        return {"ok": False, "error": "name_or_email_or_phone_required"}
-
     con = _db()
     try:
         cur = con.cursor()
-        cur.execute("SELECT created_ts FROM comm_contacts WHERE contact_id=? LIMIT 1", (contact_id,))
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT created_ts,user_id,name,email,phone,company,notes,tags_json,favorite FROM comm_contacts WHERE contact_id=? LIMIT 1", (contact_id,))
         existing = cur.fetchone()
+        if existing and existing[1] != user_id:
+            return {"ok": False, "error": "record_owner_mismatch"}
+        if existing:
+            for index, key in enumerate(("name", "email", "phone", "company", "notes", "tags_json", "favorite"), 2):
+                incoming_key = "tags" if key == "tags_json" else key
+                if incoming_key not in data:
+                    row[key] = existing[index]
+        if not row["name"] and not row["email"] and not row["phone"]:
+            return {"ok": False, "error": "name_or_email_or_phone_required"}
         created_ts = float(existing[0]) if existing else now
         row["created_ts"] = created_ts
         cur.execute(
@@ -582,7 +590,6 @@ def _contact_upsert(data: Dict[str, Any]) -> Dict[str, Any]:
             INSERT INTO comm_contacts(contact_id,user_id,name,email,phone,company,notes,tags_json,favorite,created_ts,updated_ts)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(contact_id) DO UPDATE SET
-                user_id=excluded.user_id,
                 name=excluded.name,
                 email=excluded.email,
                 phone=excluded.phone,
@@ -599,7 +606,9 @@ def _contact_upsert(data: Dict[str, Any]) -> Dict[str, Any]:
         )
         con.commit()
         _log_event(user_id, "contacts", "upsert", contact_id, {"email": row["email"], "phone": row["phone"]})
-        return {"ok": True, "contact": _contacts_list(user_id, query=row["email"] or row["name"], limit=1)[0]}
+        cur.execute("SELECT contact_id,user_id,name,email,phone,company,notes,tags_json,favorite,created_ts,updated_ts FROM comm_contacts WHERE contact_id=? AND user_id=?", (contact_id, user_id))
+        saved = cur.fetchone()
+        return {"ok": True, "contact": _contact_row_to_obj(saved)}
     finally:
         try:
             con.close()
@@ -708,8 +717,10 @@ def _reminder_upsert(data: Dict[str, Any]) -> Dict[str, Any]:
     if raw_due not in (None, ""):
         try:
             due_ts = float(raw_due)
-        except Exception:
-            due_ts = 0.0
+        except (ValueError, TypeError, OverflowError):
+            return {"ok": False, "error": "invalid_due_ts"}
+        if not math.isfinite(due_ts) or due_ts < 0:
+            return {"ok": False, "error": "invalid_due_ts"}
 
     now = _now()
     status = _sanitize_text(data.get("status"), 50) or "active"
@@ -722,15 +733,17 @@ def _reminder_upsert(data: Dict[str, Any]) -> Dict[str, Any]:
     con = _db()
     try:
         cur = con.cursor()
-        cur.execute("SELECT created_ts FROM comm_reminders WHERE reminder_id=? LIMIT 1", (reminder_id,))
+        cur.execute("BEGIN IMMEDIATE")
+        cur.execute("SELECT created_ts, user_id FROM comm_reminders WHERE reminder_id=? LIMIT 1", (reminder_id,))
         existing = cur.fetchone()
+        if existing and existing[1] != user_id:
+            return {"ok": False, "error": "record_owner_mismatch"}
         created_ts = float(existing[0]) if existing else now
         cur.execute(
             """
             INSERT INTO comm_reminders(reminder_id,user_id,title,body,due_ts,status,source,priority,related_type,related_id,created_ts,updated_ts,extra_json)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(reminder_id) DO UPDATE SET
-                user_id=excluded.user_id,
                 title=excluded.title,
                 body=excluded.body,
                 due_ts=excluded.due_ts,
@@ -746,7 +759,7 @@ def _reminder_upsert(data: Dict[str, Any]) -> Dict[str, Any]:
         )
         con.commit()
         _log_event(user_id, "reminders", "upsert", reminder_id, {"title": title, "status": status, "source": source})
-        return {"ok": True, "reminder": _reminders_list(user_id, status="", limit=MAX_REMINDERS_RETURN)[0] if False else {
+        return {"ok": True, "reminder": {
             "reminder_id": reminder_id,
             "user_id": user_id,
             "title": title,
@@ -867,7 +880,7 @@ def _call_update_status(data: Dict[str, Any]) -> Dict[str, Any]:
         updated = int(cur.rowcount or 0)
         con.commit()
         _log_event(user_id, "voip", "update_call", call_id, {"status": status, "updated": updated})
-        return {"ok": True, "updated": updated, "call_id": call_id, "status": status}
+        return {"ok": bool(updated), "updated": updated, "call_id": call_id, "status": status, **({} if updated else {"error": "call_not_found"})}
     finally:
         try:
             con.close()

@@ -1530,6 +1530,8 @@ def _sm_text_looks_like_visual_request(text: str, payload: dict | None = None, c
     context_packet = context_packet if isinstance(context_packet, dict) else {}
     meta = context_packet.get("meta") if isinstance(context_packet.get("meta"), dict) else {}
 
+    if _sm_cmd_is_generated_image_observation(text):
+        return False
     if bool(payload.get("force_latest_vision") or payload.get("use_latest_vision") or payload.get("vision_request")):
         return True
 
@@ -1960,7 +1962,10 @@ def save_state(state_or_key, value=None) -> None:
 _UI_ACTION_QUEUE_LOCK = threading.RLock()
 _UI_ACTION_QUEUE: list[dict] = []
 _UI_ACTION_SEQ = 0
-_UI_ACTION_MAX = int(os.getenv("SM_UI_ACTION_QUEUE_MAX", "300") or 300)
+try:
+    _UI_ACTION_MAX = max(1, min(1000, int(os.getenv("SM_UI_ACTION_QUEUE_MAX", "300") or 300)))
+except (ValueError, TypeError):
+    _UI_ACTION_MAX = 300
 
 def _browser_state_path() -> str:
     try:
@@ -1994,7 +1999,9 @@ def _queue_ui_actions(actions, *, source: str = "backend", target: str = "webui"
     out = []
     with _UI_ACTION_QUEUE_LOCK:
         for action in actions:
-            if not isinstance(action, dict) or not action.get("type"):
+            if len(_UI_ACTION_QUEUE) >= _UI_ACTION_MAX:
+                break  # preserve previously accepted actions; report accepted count
+            if not isinstance(action, dict) or not isinstance(action.get("type"), str) or not action["type"].strip():
                 continue
             _UI_ACTION_SEQ += 1
             item = {
@@ -2003,12 +2010,10 @@ def _queue_ui_actions(actions, *, source: str = "backend", target: str = "webui"
                 "source": str(source or "backend"),
                 "target": str(target or "webui"),
                 "type": str(action.get("type")),
-                "payload": action.get("payload") if isinstance(action.get("payload"), dict) else {},
+                "payload": action.get("payload") if isinstance(action.get("payload"), (dict, list)) else {},
             }
             _UI_ACTION_QUEUE.append(item)
             out.append(item)
-        if len(_UI_ACTION_QUEUE) > _UI_ACTION_MAX:
-            del _UI_ACTION_QUEUE[:-_UI_ACTION_MAX]
     return out
 
 def _normalize_panel_url(value: str) -> str:
@@ -2368,6 +2373,9 @@ def _sm_cmd_capabilities() -> list[dict]:
     return [
         {"capability": "ui.open_panel", "owner": "Chat UI", "type": "ui_panel", "risk": "low", "risk_tier": 0, "permission": "none", "available": True},
         {"capability": "creative_studios.generate_image", "owner": "appmedia.py/Creative Studios", "type": "media_generation", "risk": "medium", "risk_tier": 2, "permission": "user_present_local", "backend_route": "/api/creative/image", "available": True},
+        {"capability": "creative_studios.list_images", "owner": "appmedia.py/Creative Studios", "type": "media_presentation", "risk": "low", "risk_tier": 1, "permission": "user_present_local", "backend_route": "/api/media/job/images", "available": True},
+        {"capability": "creative_studios.generate_mesh", "owner": "appmedia.py/CanvasStudio", "type": "media_generation", "risk": "medium", "risk_tier": 2, "permission": "user_present_local", "backend_route": "/api/creative/image/reference", "available": True},
+        {"capability": "creative_studios.study_reference", "owner": "appmedia.py/CanvasStudio", "type": "visual_observation", "risk": "medium", "risk_tier": 2, "permission": "user_present_local", "backend_route": "/api/creative/image/reference", "available": True},
         {"capability": "nailde.create_project", "owner": "appsdk.py/SarahMemoryNAILDE.py", "type": "filesystem_write", "risk": "medium", "risk_tier": 2, "permission": "approve_once", "backend_route": "appsdk.run_governed_creation_mission", "sandbox_required": True, "available": True},
         {"capability": "research.open_url", "owner": "Research Browser", "type": "network_panel_open", "risk": "medium", "risk_tier": 2, "permission": "approve_once", "backend_route": "research_open UI action", "available": True},
         {"capability": "external_model.openai_agent", "owner": "OperatorCore/AgentFirewall", "type": "external_agent_network", "risk": "high", "risk_tier": 5, "permission": "approve_once", "backend_route": "governed_external_agent_bridge", "available": False},
@@ -2705,152 +2713,67 @@ def _sm_cmd_set_pending_status(pending_action_id: str, status: str) -> dict | No
 
 
 def _sm_cmd_extract_image_prompt(text: str) -> str:
-    prompt = re.sub(r"^\s*(please\s+)?(create|generate|make|draw|render)\s+(me\s+|an?\s+|some\s+)?", "", str(text or ""), flags=re.I).strip()
-    prompt = re.sub(r"^\s*(image|picture|photo|art|illustration|poster|logo)\s+(of|for|showing)?\s*", "", prompt, flags=re.I).strip()
-    return prompt or str(text or "").strip()
+    original = str(text or "").strip()
+    variant = re.match(r"^\s*(?:make|create|generate)\s+(?:a\s+)?variation\s+of\s+the\s+last\s+generated\s+image(?:\s*:\s*(.*))?\s*$", original, flags=re.I)
+    if variant:
+        return (variant.group(1) or "").strip()
+    prompt = re.sub(r"^\s*(?:(?:please|(?:can|could|would) you)\s+)*(?:create|generate|make|draw|render)\s+"
+                    r"(?:me\s+)?(?:an?\s+|some\s+)?(?:image|picture|photo|art|illustration|poster|logo)\b"
+                    r"\s*(?:(?:of|for|showing)\b\s*)?", "", original, flags=re.I).strip()
+    return prompt or original
 
 
-def _sm_cmd_is_image_request(text: str) -> bool:
+def _sm_cmd_is_3d_image_conversion(text: str) -> bool:
     low = str(text or "").lower()
-    return bool(re.match(r"^\s*(?:please |(?:can|could|would) you )*(?:create|generate|make|draw|render)\b", low) and re.search(r"\b(image|picture|photo|art|illustration|poster|logo)\b", low))
+    return bool(re.search(r"\b(?:image|picture|photo|artwork)\b", low) and
+                re.search(r"\b(?:into|to|as|convert|reconstruct)\b[^.!?]{0,60}\b(?:3[ -]?d (?:model|mesh|object)|glb|fbx|gltf|obj file)\b", low))
 
+
+def _sm_cmd_image_edit_instruction(text: str, payload: dict | None = None) -> str | None:
+    raw = str(text or "").strip()
+    if _sm_cmd_is_3d_image_conversion(raw):
+        return None
+    variant = re.fullmatch(r"\s*(?:make|create|generate)\s+(?:a\s+)?variation\s+of\s+the\s+last\s+generated\s+image(?:\s*:\s*(.*))?\s*", raw, re.I)
+    if variant:
+        return (variant.group(1) or "").strip()
+    explicit = re.match(r"^(?:(?:please|(?:can|could|would) you)\s+)*(?:edit|modify|adjust|refine|enhance|improve|change|update|redo|revise|recolor|retouch)\s+(?:(?:the|this|that|my)\s+)?(?:(?:last|previous|generated|current|selected)\s+)*(?:image|picture|photo|artwork)\b\s*(.*)$", raw, re.I)
+    if explicit:
+        return explicit.group(1).strip(" :,-") or raw
+    if re.match(r"^(?:(?:please|(?:can|could|would) you)\s+)*(?:make|turn)\s+(?:the|this|that)\s+(?:(?:last|previous|generated|current|selected)\s+)*(?:image|picture|photo|artwork)\b",raw,re.I):
+        return raw
+    # The structured artifact reference is still only a candidate: ownership
+    # and bytes are verified by appmedia before any mutation or GPU work.
+    messages = (payload or {}).get("messages", [])
+    prior = any(isinstance(m,dict) and m.get("role")=="assistant" and re.match(
+        r"^(?:Here it is! I used this creative direction:|Creative Studios generated the image for:|Creative Studios refined the image|\[Image Generated\])",
+        str(m.get("content") or ""),re.I) for m in (messages[-16:] if isinstance(messages,list) else []))
+    if not prior and not (payload or {}).get("creative_source_job_id"):
+        return None
+    if re.search(r"\b(?:file|files|folder|folders|calendar|event|account|password|program|software)\b|\d\s*[+*/=]\s*\d",raw,re.I):
+        return None
+    # Accept ordinary possessive and anatomy references. A model cannot grant authority.
+    if re.match(r"^(?:(?:please|(?:can|could|would) you)\s+)*(?:(?:fix|make|change|turn|adjust|modify|refine|enhance|improve|recolor|retouch|update|correct)\s+(?:it\b|(?:(?:the|her|his|its|their|that|this|(?:the )?(?:woman|man|person)[’']?s)\s+)?(?:(?:left|right|upper|lower)\s+)?(?:background|foreground|lighting|color|colours|colors|subject|pose|outfit|clothes|shirt|blouse|top|t-shirt|jacket|coat|dress|hair|face|eyes?|hands?|arms?|legs?|feet|fingers?|mouth|nose|style|composition|camera|shadows|contrast|brightness|half|corner|side)\b)|(?:add|remove|replace)\s+.+)",raw,re.I):
+        return raw
+    return None
+
+
+def _sm_cmd_is_image_request(text: str, payload: dict | None = None) -> bool:
+    if _sm_cmd_is_3d_image_conversion(text):
+        return False
+    if _sm_cmd_image_edit_instruction(text,payload) is not None:
+        return True
+    low = str(text or "").lower()
+    return bool(re.match(r"^\s*(?:please |(?:can|could|would) you )*(?:create|generate|make|draw|render)\b", low) and re.search(r"\b(image|picture|photo|art|illustration|poster|logo|portrait|self-portrait)\b", low))
 
 def _sm_cmd_run_creative_image_fallback(job_payload: dict) -> dict:
-    prompt = str((job_payload or {}).get("prompt") or "").strip()
-    if not prompt:
-        return {"ok": False, "error": "missing_prompt", "status": "error"}
-    job_id = _sm_cmd_id("imgjob")
-    export_root = os.path.join(DATA_DIR, "media", "exports", "jobs", job_id)
-    out_path = os.path.join(export_root, "chat_image.png")
+    """Compatibility entrypoint: use the same job owner, never generate a substitute poster."""
     try:
-        import SarahMemoryCanvasStudio as CS  # type: ignore
-        studio_cls = getattr(CS, "CanvasStudio", None)
-        if studio_cls is None:
-            raise RuntimeError("CanvasStudio_class_missing")
-        os.makedirs(export_root, exist_ok=True)
-        studio = studio_cls()
-        canvas = studio.generate_from_prompt(
-            prompt,
-            width=int((job_payload or {}).get("width") or 1024),
-            height=int((job_payload or {}).get("height") or 1024),
-            style=(job_payload or {}).get("style") or "default",
-            quality=(job_payload or {}).get("quality") or "standard",
-        )
-        if canvas is None:
-            raise RuntimeError("canvas_generation_returned_none")
-        ok = studio.export_canvas(canvas, out_path, format="PNG", quality=90, flatten=True)
-        if not ok:
-            raise RuntimeError("canvas_export_failed")
-        if not os.path.isfile(out_path) and os.path.isfile(out_path + ".png"):
-            out_path = out_path + ".png"
-        manifest = {
-            "job_id": job_id,
-            "kind": "image",
-            "status": "completed",
-            "created_at": _sm_cmd_iso(),
-            "updated_at": _sm_cmd_iso(),
-            "request": job_payload or {},
-            "artifacts": [{"role": "image", "path": out_path, "filename": os.path.basename(out_path), "mime": "image/png"}],
-            "source": "command_spine.CanvasStudio_fallback",
-        }
-        try:
-            with open(os.path.join(export_root, "manifest.json"), "w", encoding="utf-8") as fh:
-                json.dump(manifest, fh, indent=2, sort_keys=True)
-        except Exception:
-            pass
-        return {
-            "ok": True,
-            "success": True,
-            "status": "completed",
-            "job_id": job_id,
-            "url": f"/api/media/job/download?job_id={job_id}&filename={os.path.basename(out_path)}",
-            "preview": f"/api/media/job/download?job_id={job_id}&filename={os.path.basename(out_path)}",
-            "path": out_path,
-            "manifest": manifest,
-        }
+        media=globals().get('_appmedia')
+        if media is None:import appmedia as media
+        return media.run_creative_image_job(job_payload)
     except Exception as exc:
-        primary_detail = str(exc)
-        try:
-            from PIL import Image, ImageDraw, ImageFont  # type: ignore
-            os.makedirs(export_root, exist_ok=True)
-            seed = hashlib.sha256(prompt.encode("utf-8", "ignore")).digest()
-            width = max(512, min(int((job_payload or {}).get("width") or 1024), 1536))
-            height = max(512, min(int((job_payload or {}).get("height") or 1024), 1536))
-            bg = (30 + seed[0] % 80, 25 + seed[1] % 70, 45 + seed[2] % 90)
-            accent = (130 + seed[3] % 90, 100 + seed[4] % 120, 150 + seed[5] % 90)
-            image = Image.new("RGB", (width, height), bg)
-            draw = ImageDraw.Draw(image)
-            for y in range(0, height, 12):
-                blend = y / max(1, height - 1)
-                color = tuple(int(bg[i] * (1 - blend) + accent[i] * blend) for i in range(3))
-                draw.rectangle((0, y, width, min(height, y + 12)), fill=color)
-            for idx in range(18):
-                x = int(seed[idx % len(seed)] / 255 * width)
-                y = int(seed[(idx + 7) % len(seed)] / 255 * height)
-                r = 24 + seed[(idx + 13) % len(seed)] % 90
-                outline = (220, 230, 255)
-                draw.ellipse((x - r, y - r, x + r, y + r), outline=outline, width=2)
-            try:
-                font_title = ImageFont.truetype("DejaVuSans-Bold.ttf", max(30, width // 24))
-                font_body = ImageFont.truetype("DejaVuSans.ttf", max(20, width // 40))
-            except Exception:
-                font_title = ImageFont.load_default()
-                font_body = ImageFont.load_default()
-            margin = max(36, width // 18)
-            draw.rounded_rectangle((margin, margin, width - margin, height - margin), radius=24, fill=(8, 10, 18), outline=(235, 240, 255), width=2)
-            draw.text((margin + 28, margin + 28), "Creative Studios", font=font_title, fill=(245, 248, 255))
-            words = prompt.split()
-            lines = []
-            line = ""
-            max_chars = max(24, width // 24)
-            for word in words:
-                candidate = f"{line} {word}".strip()
-                if len(candidate) > max_chars and line:
-                    lines.append(line)
-                    line = word
-                else:
-                    line = candidate
-            if line:
-                lines.append(line)
-            y = margin + 100
-            for line in lines[:12]:
-                draw.text((margin + 32, y), line, font=font_body, fill=(230, 235, 245))
-                y += max(26, height // 32)
-            draw.text((margin + 32, height - margin - 56), "Prompt-render fallback: optional image engine dependency unavailable.", font=font_body, fill=(190, 200, 220))
-            image.save(out_path, "PNG")
-            manifest = {
-                "job_id": job_id,
-                "kind": "image",
-                "status": "error",
-                "created_at": _sm_cmd_iso(),
-                "updated_at": _sm_cmd_iso(),
-                "request": job_payload or {},
-                "artifacts": [{"role": "image", "path": out_path, "filename": os.path.basename(out_path), "mime": "image/png"}],
-                "artifact_type": "placeholder_preview",
-                "source": "command_spine.PIL_prompt_renderer_fallback",
-                "primary_error": primary_detail,
-            }
-            try:
-                with open(os.path.join(export_root, "manifest.json"), "w", encoding="utf-8") as fh:
-                    json.dump(manifest, fh, indent=2, sort_keys=True)
-            except Exception:
-                pass
-            return {
-                "ok": False,
-                "success": False,
-                "error": "image_generation_failed_placeholder_only",
-                "artifact_type": "placeholder_preview",
-                "placeholder_preview": True,
-                "status": "error",
-                "job_id": job_id,
-                "url": f"/api/media/job/download?job_id={job_id}&filename={os.path.basename(out_path)}",
-                "preview": f"/api/media/job/download?job_id={job_id}&filename={os.path.basename(out_path)}",
-                "path": out_path,
-                "manifest": manifest,
-                "fallback_used": True,
-            }
-        except Exception as final_exc:
-            return {"ok": False, "success": False, "status": "error", "error": "creative_image_fallback_failed", "detail": primary_detail, "final_detail": str(final_exc), "job_id": job_id}
+        return {"ok": False, "status": "error", "error": "creative_image_route_failed",
+                "detail": type(exc).__name__, "execution_authority": False}
 
 
 def _sm_cmd_is_approval_text(text: str) -> bool:
@@ -2944,11 +2867,26 @@ def _sm_cmd_make_pending_card(pending: dict, message: str | None = None) -> dict
 
 def _sm_cmd_generate_image_bundle(text: str, *, payload: dict | None = None, context_packet: dict | None = None) -> dict:
     prompt = _sm_cmd_extract_image_prompt(text)
+    self_portrait = bool(re.fullmatch(r"(?:(?:please|can you|could you|would you) )?(?:draw|make|generate|create|render) (?:me )?(?:a |an |another |a new )?(?:picture|image|portrait|self-portrait|drawing)(?: of (?:yourself|your avatar|sarahmemory))?[?.!]*",str(text or "").strip(),re.I) and re.search(r"yourself|your avatar|sarahmemory|self-portrait",str(text or ""),re.I))
+    if self_portrait:
+        if not (payload or {}).get("creative_reference_sha256"):
+            reply="Open my compatible High 3D avatar and ask again so I can use a local rendered reference of myself. I won't invent my appearance."
+            bundle=_sm_make_outward_bundle(reply,meta={"source":"command_spine","intent":"creative_image_clarification","execution_authority":False,"do_not_learn":True},raw_answer=reply)
+            bundle["ok"]=True
+            return bundle
+        prompt="One full-body illustration of the same adult SarahMemory avatar in the reference, from head to feet. Preserve the face, hair, clothing, and silhouette. Single subject, neutral background."
+    if _sm_cmd_unspecified_image(text) and not (payload or {}).get("creative_reference_sha256"):
+        reply="Of course! What would you like me to draw? You can describe the subject, or say 'surprise me'."
+        bundle=_sm_make_outward_bundle(reply,meta={"source":"command_spine","intent":"creative_image_clarification","execution_authority":False,"do_not_learn":True},raw_answer=reply)
+        bundle["ok"]=True
+        return bundle
     cap = _sm_cmd_find_capability("creative_studios.generate_image")
     task = _sm_cmd_create_task(source="chat_ui", capability="creative_studios.generate_image", target="creative_studios", status="running", current_step="creative_image_generation", payload={"prompt": prompt})
     result = None
+    edit_instruction = _sm_cmd_image_edit_instruction(text,payload)
     try:
-        import appmedia as _sm_appmedia  # type: ignore
+        _sm_appmedia=globals().get('_appmedia')
+        if _sm_appmedia is None:import appmedia as _sm_appmedia  # type: ignore
         run_job = getattr(_sm_appmedia, "run_creative_image_job", None)
         if not callable(run_job):
             raise RuntimeError("appmedia.run_creative_image_job unavailable")
@@ -2956,51 +2894,149 @@ def _sm_cmd_generate_image_bundle(text: str, *, payload: dict | None = None, con
             "prompt": prompt,
             "style": (payload or {}).get("style") or "default",
             "quality": (payload or {}).get("quality") or "standard",
-            "width": int((payload or {}).get("width") or 1024),
-            "height": int((payload or {}).get("height") or 1024),
+            "generation_mode": (payload or {}).get("generation_mode","cooperative"),
+            # Omitted dimensions request the local model's native profile.
+            # Preserve explicitly supplied dimensions and backend validation.
+            **{k: (payload or {})[k] for k in ("width","height","negative_prompt") if k in (payload or {})},
             "format": "png",
             "filename": "chat_image.png",
             "source": "api_chat.command_spine",
             "thread_id": _sm_cmd_thread_id(payload, context_packet),
         }
-        result = run_job(job_payload)
+        if self_portrait:
+            job_payload.update(generation_mode="single",width=768,height=768,
+                negative_prompt="collage, multiple people, cropped head, cropped feet, duplicate face, disconnected body parts, close-up")
+        # Reuse the canonical image job identity for Chat progress/stop.
+        # Older clients omit it and retain the existing server-generated ID.
+        chat_job_id = (payload or {}).get("creative_image_job_id")
+        if chat_job_id is not None and (
+                not isinstance(chat_job_id, str) or not re.fullmatch(r"chatimg_[A-Za-z0-9_-]{1,100}", chat_job_id)):
+            result = {"ok": False, "error": "invalid_image_job_id"}
+        else:
+            if chat_job_id:
+                job_payload["job_id"] = chat_job_id
+            selected_reference=(payload or {}).get("creative_reference_sha256")
+            if selected_reference is not None:
+                if not isinstance(selected_reference,str) or not re.fullmatch(r"[a-f0-9]{64}",selected_reference):
+                    result={"ok":False,"error":"invalid_reference_sha256"}
+                elif not _sm_appmedia._local_image_library_access(write=True):
+                    result={"ok":False,"error":"image_reference_unauthorized"}
+                else:
+                    if edit_instruction is not None and not self_portrait:
+                        prompt=edit_instruction or prompt or "Create a variation of the selected visual reference"
+                    job_payload.update(prompt=prompt,reference_sha256=selected_reference,strength=.25 if self_portrait else .45)
+                    if edit_instruction is not None and not self_portrait:
+                        job_payload["edit_context"]={"instruction":edit_instruction[:1400],"kind":"contextual_edit"}
+                    result=run_job(job_payload)
+            elif edit_instruction is not None:
+                if not _sm_appmedia._local_image_library_access(write=True):
+                    result={"ok":False,"error":"image_reference_unauthorized"}
+                else:
+                    requested_job=(payload or {}).get("creative_source_job_id")
+                    if requested_job is not None:
+                        try:
+                            pinned, artifact, _, _ = _sm_appmedia._completed_image_artifact(requested_job)
+                            if (pinned.get("request") or {}).get("thread_id") != job_payload["thread_id"] or job_payload["thread_id"]=="default_thread":
+                                raise ValueError("image_reference_thread_mismatch")
+                            source={"job_id":pinned["job_id"],"filename":artifact["filename"]}
+                        except (ValueError,OSError,TypeError,KeyError):
+                            source=None
+                    else:
+                        source=_sm_appmedia._latest_thread_image_reference(job_payload["thread_id"])
+                    if source:
+                        prior,_,_,_=_sm_appmedia._completed_image_artifact(source["job_id"],source["filename"])
+                        prior_req=prior.get("request") or {}
+                        prior_gen=prior.get("generation") or {}
+                        # The existing explicit variation contract is retained.
+                        is_variation=bool(re.match(r"^\s*(?:make|create|generate)\s+(?:a\s+)?variation\b",str(text or ""),re.I))
+                        if is_variation:
+                            prompt=edit_instruction or str(prior_req.get("prompt") or "")
+                        else:
+                            # Put new instructions first (short text encoders may truncate tails).
+                            # The previous pixels, earlier prompt and current request are distinct evidence.
+                            prompt=(f"{edit_instruction[:1400]}. Preserve original subject, composition and unchanged details. "
+                                    f"Previous visual description: {str(prior_req.get('prompt') or '')[:2400]}")[:4000]
+                        job_payload.update(prompt=prompt,source_image=source,
+                                           edit_context={"instruction":edit_instruction[:1400],"kind":"variation" if is_variation else "contextual_edit"},
+                                           strength=.65 if is_variation else .45)
+                        if not any(k in (payload or {}) for k in ("width","height")):
+                            w,h=prior_gen.get("width"),prior_gen.get("height")
+                            if all(type(v) is int and 256<=v<=1024 and v%16==0 for v in (w,h)):
+                                job_payload.update(width=w,height=h)
+                        if "style" not in (payload or {}) and isinstance(prior_req.get("style"),str):
+                            job_payload["style"]=prior_req["style"]
+                        if "negative_prompt" not in (payload or {}) and isinstance(prior_req.get("negative_prompt"),str):
+                            job_payload["negative_prompt"]=prior_req["negative_prompt"]
+                        if "quality" not in (payload or {}) and prior_req.get("quality") in {"draft","standard","high"}:
+                            job_payload["quality"]=prior_req["quality"]
+                        result=run_job(job_payload)
+                    else:
+                        result={"ok":False,"error":"no_completed_image_in_this_conversation_select_studio_output"}
+            else:
+                result = run_job(job_payload)
     except Exception as exc:
-        fallback = _sm_cmd_run_creative_image_fallback({
-            "prompt": prompt,
-            "style": (payload or {}).get("style") or "default",
-            "quality": (payload or {}).get("quality") or "standard",
-            "width": int((payload or {}).get("width") or 1024),
-            "height": int((payload or {}).get("height") or 1024),
-            "source": "api_chat.command_spine_fallback",
-            "primary_error": str(exc),
-        })
-        result = fallback if fallback.get("ok") else {"ok": False, "error": "creative_image_route_failed", "detail": str(exc), "fallback": fallback}
-    status = "completed" if isinstance(result, dict) and result.get("ok") else "error"
+        result = {"ok": False, "error": "creative_image_route_failed", "detail": type(exc).__name__}
+
+    if not isinstance(result, dict):
+        result = {"ok": False, "error": "invalid_result"}
+    status = "completed" if (isinstance(result, dict) and result.get("ok") is True
+            and result.get("artifact_type") in {"generated_unverified", "verified_generated_image"}
+            and result.get("url") and (result.get("artifact") or {}).get("sha256")) else "error"
     task = _sm_cmd_update_task(task["task_id"], status=status, current_step=status, result=result if isinstance(result, dict) else {"error": "invalid_result"})
     _sm_cmd_record_audit("creative_image_generate", capability="creative_studios.generate_image", target="creative_studios", task_id=task.get("task_id", ""), payload={"prompt_hash": hashlib.sha256(prompt.encode("utf-8", "ignore")).hexdigest(), "status": status})
     if status == "completed":
-        url = str((result or {}).get("preview") or (result or {}).get("url") or "")
-        reply = f"Creative Studios generated the image for: {prompt}."
+        url = str((result or {}).get("url") or "")
+        preview = str((result or {}).get("preview") or url)
+        reply = (f"Creative Studios refined the image: {edit_instruction or 'variation'}. Original preserved as a separate artifact."
+                 if edit_instruction is not None else f"Here it is! I used this creative direction: {prompt}.")
+        if result.get("artifact_type") == "generated_unverified":
+            reply += "\n\nGenerated locally; semantic match has not been independently verified."
+        generation = result.get("generation") or {}
+        cooperation = generation.get("cooperation") or {}
+        if cooperation.get("executed") == "cooperative":
+            names = [str(p.get("model") or p.get("model_id") or "local model")[:120] for p in cooperation.get("passes",[])][:2]
+            reply += "\n\nLocal model collaboration: " + " → ".join(names) + "."
+        elif cooperation.get("requested") == "cooperative":
+            reply += "\n\nThe first local model produced a saved image. A second refinement pass was unavailable, so I kept the completed result."
+        if isinstance(generation.get("regional_edit"),dict):
+            regional=generation["regional_edit"]
+            if regional.get("kind")=="mask":reply+="\n\nI applied a local color adjustment to the measured garment candidate, using "+str(regional.get("pixel_count",0))+" pixels. The target is an inferred region, not a certified garment segmentation."
+            reply += "\n\nProtected pixels outside the evidenced edit region were preserved exactly; the semantic change remains subject to review."
+        observation=result.get("visual_observation")
+        if isinstance(observation,dict) and observation.get("source_sha256")!=(result.get("artifact") or {}).get("sha256"):
+            observation=None
+        reply+="\n\n"+_sm_cmd_image_observation_summary(observation)
+        reply+="\n\nWhat do you think of it? Would you like me to refine it or try another version?"
         if url:
-            reply += f"\n\n![Generated image]({url})"
+            reply += f"\n\n![Generated image]({preview})"
         actions = [
             {"type": "navigate", "payload": {"screen": "studio", "app": "studio", "reason": "creative_image_generated"}},
             {"type": "desktop.set_app", "payload": {"app": "studio", "reason": "creative_image_generated"}},
             {"type": "window.open", "payload": {"id": "studio", "reason": "creative_image_generated"}},
-            {"type": "creative.cache.add", "payload": {"type": "image", "url": url, "preview": url, "title": prompt[:80], "status": "complete", "job_id": (result or {}).get("job_id")}},
-            {"type": "preview.show_image", "payload": {"url": url, "title": prompt[:80], "mediaId": (result or {}).get("job_id")}},
+            {"type": "creative.cache.add", "payload": {"type": "image", "url": url, "preview": preview, "title": prompt[:80], "status": "complete", "job_id": (result or {}).get("job_id"),
+                "itemType": "image", "item": {"type": "image", "prompt": prompt, "url": url, "preview": preview,
+                "metadata": {"job_id": result.get("job_id"), "filename": result["artifact"]["filename"], "sha256": result["artifact"]["sha256"], "artifact_type": result.get("artifact_type"), "cooperation": cooperation,
+                             "model":generation.get("model"),"seed":generation.get("seed"),"width":generation.get("width"),"height":generation.get("height")}}}},
+            {"type": "preview.show_image", "payload": {"url": preview, "title": prompt[:80], "mediaId": (result or {}).get("job_id")}},
         ]
         chips = [
             _sm_cmd_chip("Open Creative Studios", "open_panel", actions=actions[:3]),
-            _sm_cmd_chip("Make Variation", "send_prompt", prompt=f"Make a variation of the last generated image: {prompt}"),
+            _sm_cmd_chip("Make Variation", "send_prompt", prompt="Make a variation of the last generated image"),
             _sm_cmd_chip("Show Task", "show_task", task_id=task.get("task_id")),
         ]
         bundle = _sm_make_outward_bundle(reply, meta={"source": "command_spine", "engine": "appmedia.run_creative_image_job", "intent": "generate_image", "schema": _SM_COMMAND_SPINE_SCHEMA, "execution_authority": False, "version": PROJECT_VERSION}, raw_answer=reply, actions=actions)
         bundle["ok"] = True
-        bundle["images"] = [{"id": str((result or {}).get("job_id") or task.get("task_id")), "type": "image", "url": url, "preview": url, "title": prompt, "status": "complete"}] if url else []
+        bundle["images"] = [{"id": str((result or {}).get("job_id") or task.get("task_id")), "type": "image", "url": url, "preview": preview, "title": prompt, "status": "complete"}] if url else []
         return _sm_cmd_set_card(bundle, response_type="creative_result_card", chips=chips, capability=cap, task=task)
-    detail = str((result or {}).get("detail") or (result or {}).get("error") or "unknown_error")
+    detail = str((result or {}).get("detail") or (result or {}).get("error") or "invalid_image_result")
     reply = f"Creative Studios could not complete the image job. Reason: {detail}"
+    diagnostic = (result or {}).get("diagnostics")
+    if isinstance(diagnostic, dict):
+        missing = diagnostic.get("missing")
+        if isinstance(missing, list) and missing:
+            reply += "\n\nMissing: " + ", ".join(str(x)[:100] for x in missing[:16])
+        if diagnostic.get("ignored_incompatible_selection"):
+            reply += "\n\nThe incompatible saved image selection was not used."
     chips = [_sm_cmd_chip("Open Creative Studios", "open_panel", actions=_chat_organ_route_actions("open creative studios")), _sm_cmd_chip("Show Task", "show_task", task_id=task.get("task_id"))]
     bundle = _sm_make_outward_bundle(reply, meta={"source": "command_spine", "engine": "creative_image_error", "intent": "generate_image", "schema": _SM_COMMAND_SPINE_SCHEMA, "error": detail, "version": PROJECT_VERSION}, raw_answer=reply, errors=[detail])
     bundle["ok"] = False
@@ -3188,12 +3224,76 @@ def _sm_cmd_resume_pending_action(pending_action_id: str, *, approved: bool = Tr
     return _sm_cmd_set_card(bundle, response_type="command_error_card", chips=[_sm_cmd_chip("Show Pending", "show_pending_actions")], pending_action_id=pending_action_id)
 
 
+def _sm_cmd_unspecified_image(text: str) -> bool:
+    return bool(re.fullmatch(r"(?:(?:please|(?:can|could|would) you)\s+)*(?:create|generate|make|draw|render)\s+(?:me\s+)?(?:an?\s+|some\s+)?(?:image|picture|photo|art|illustration|poster|logo)\s*(?:please)?[.!?]*",str(text or "").strip(),re.I))
+
+
+def _sm_cmd_image_observation_summary(obs):
+    if not isinstance(obs,dict) or obs.get("status")!="observed":
+        return "I saved the image, but my local vision analysis wasn't available. I can't honestly describe its contents yet."
+    labels=[v for v in (obs.get("subjects") or [])[:8] if isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,79}",v)]
+    comp=obs.get("composition") or {}
+    color=obs.get("color") or {}
+    bits=[]
+    if labels:bits.append("My local detector suggests "+", ".join(labels)+". These are estimated object classes, not confirmed identities.")
+    else:bits.append("I inspected the pixels, but couldn't establish reliable object labels.")
+    resolution=comp.get("resolution")
+    if isinstance(resolution,(list,tuple,str)) and len(str(resolution))<=40:
+        bits.append("The saved image is "+(" × ".join(str(x) for x in resolution) if isinstance(resolution,(list,tuple)) else resolution)+".")
+    for key,label in (("mean_brightness","brightness"),("mean_saturation","saturation"),("detail_density","detail density")):
+        v=(comp if key=="detail_density" else color).get(key)
+        if type(v) in (int,float) and 0<=v<=1:
+            if key=="mean_brightness":bits.append("The overall image looks "+("bright" if v>=.65 else "softly lit" if v>=.35 else "dark")+" based on pixel brightness.")
+            if key=="mean_saturation":bits.append("The colors are "+("vivid" if v>=.55 else "muted" if v<.22 else "moderately saturated")+".")
+    return " ".join(bits)+" I haven't independently verified the subject or artistic quality."
+
+
+def _sm_cmd_is_generated_image_observation(text: str) -> bool:
+    t=str(text or "").strip().lower().rstrip(".?!")
+    if re.search(r"\b(?:camera|webcam|frame|video)\b",t):return False
+    if re.fullmatch(r"(?:what (?:is|was)(?: (?:that|this|the))? (?:picture|image|artwork|photo)(?: of| about)?|what(?:'s| is) in (?:that|this|the) (?:picture|image|artwork|photo)|(?:describe|explain|analyze|analyse) (?:that|this|the) (?:picture|image|artwork|photo)|(?:the )?one you (?:just )?(?:drew|made|created|generated)|what did you (?:just )?(?:draw|create|generate)|what (?:is|was) the (?:picture|image) you (?:just )?(?:drew|made|created|generated)(?: of)?)",t):
+        return True
+    return bool(re.search(r"\b(?:describe|analy[sz]e|inspect|identify|explain|study|what (?:is|was|did))\b",t)
+                and re.search(r"\b(?:last|previous|latest|just generated)\b",t)
+                and re.search(r"\b(?:image|picture|artwork|photo)\b",t)
+                and re.search(r"\b(?:generated|created|made)\b",t))
+
+
+def _sm_cmd_describe_generated_image(thread_id):
+    try:
+        media=globals().get('_appmedia')
+        if media is None:import appmedia as media
+        result=media.describe_thread_generated_image(thread_id)
+    except Exception:
+        result={"ok":False,"error":"image_observation_unavailable"}
+    if result.get("ok"):
+        obs=result["observation"]
+        reply="I inspected the saved image from this conversation. "+_sm_cmd_image_observation_summary(obs)
+        reply+="\n\nWhat do you think of it? I can make a variation if you'd like."
+    else:
+        reason={"no_completed_image_in_this_conversation":"no completed, intact image was found in this conversation",
+                "image_reference_unauthorized":"local same-origin access is required",
+                "local_image_model_busy":"the local image engine is busy; try again after its current job",
+                "image_artifact_unavailable":"the stored artifact failed verification",
+                "image_analysis_unavailable":"the local image analysis engine could not read the artifact"}.get(result.get("error"),"the local image observation is unavailable")
+        reply="I could not inspect the last generated image in this conversation: "+reason+". I have not substituted a camera frame."
+    _sm_cmd_record_audit("creative_image_observe",capability="creative_studios.study_reference",target="creative_studios",
+                         payload={"status":"observed" if result.get("ok") else "unavailable","job_id":result.get("job_id")})
+    bundle=_sm_make_outward_bundle(reply,meta={"source":"command_spine","engine":"appmedia.describe_thread_generated_image",
+        "intent":"generated_image_observation","verified":False,"do_not_learn":True,"execution_authority":False,
+        "visual_observation":result.get("observation") or {},"job_id":result.get("job_id")},raw_answer=reply)
+    bundle["ok"]=bool(result.get("ok"))
+    return bundle
+
+
 def _sm_try_command_execution_spine_route(text: str, *, payload: dict | None = None, context_packet: dict | None = None) -> dict | None:
     raw = str(text or "").strip()
     low = raw.lower()
     if not raw:
         return None
     thread_id = _sm_cmd_thread_id(payload, context_packet)
+    if _sm_cmd_is_generated_image_observation(raw):
+        return _sm_cmd_describe_generated_image(thread_id)
     pending_id = str((payload or {}).get("pending_action_id") or "").strip()
     if pending_id and _sm_cmd_is_approval_text(raw):
         return _sm_cmd_resume_pending_action(pending_id, approved=True)
@@ -3205,7 +3305,43 @@ def _sm_try_command_execution_spine_route(text: str, *, payload: dict | None = N
         return _sm_cmd_pending_list_bundle(thread_id=thread_id)
     if re.search(r"\b(what|show|list|view)\b.*\b(running|task|tasks|agents|jobs|missions)\b", low) or low in {"task status", "show tasks", "show running tasks"}:
         return _sm_cmd_task_list_bundle()
-    if _sm_cmd_is_image_request(raw):
+    mesh_conversion=_sm_cmd_is_3d_image_conversion(raw)
+    mesh_creation=re.match(r"^\s*(?:(?:please|(?:can|could|would) you)\s+)*(?:create|make|generate|build)\s+(?:me\s+)?(?:an?\s+)?3[ -]?d\s+(?:model|mesh|object)\s+(?:of\s+)?(.+?)\s*[.!?]*$",raw,re.I)
+    if (mesh_conversion and re.match(r"^\s*(?:(?:please|(?:can|could|would) you)\s+)*(?:create|make|generate|update|convert|turn|reconstruct|transform)\b",raw,re.I)) or mesh_creation:
+        actions=_chat_organ_route_actions("open creative studios")
+        cap=_sm_cmd_find_capability("creative_studios.generate_mesh")
+        result={}
+        try:
+            media=globals().get("_appmedia")
+            if media is None:import appmedia as media
+            if not media._local_image_library_access(write=True):
+                result={"error":"local_same_origin_required"}
+            elif mesh_conversion:
+                image_ref=media._latest_thread_image_reference(thread_id)
+                if not image_ref:result={"error":"no_verified_image_in_this_conversation"}
+                else:result=media._studio_mesh_operation({"mesh_action":"start","consent":True,"mode":"neural","source_image":image_ref})
+            else:
+                subject=re.sub(r"^(?:an?|the)\s+","",mesh_creation.group(1).strip().lower())
+                aliases={"traffic light":"traffic_light","traffic signal":"traffic_light","street lamp":"street_lamp","street light":"street_lamp",
+                         "tree":"tree","bench":"bench","chair":"chair","building":"building","car":"car","crate":"crate"}
+                kind=aliases.get(subject)
+                if kind:result=media._studio_mesh_operation({"mesh_action":"start","consent":True,"mode":"procedural","kind":kind})
+                else:result={"error":"generate_an_isolated_object_image_first"}
+        except Exception:result={"error":"mesh_request_failed"}
+        if result.get("ok"):
+            reply=f"Creative Studios started 3D mesh job {result.get('job_id')}. Open the 3D Models tab to track it, inspect the geometry and download its GLB after verification."
+        else:
+            reason={"triposr_not_configured":"The local TripoSR reconstruction runtime and its approved weights are not configured.",
+                    "no_verified_image_in_this_conversation":"No verified generated image is available in this conversation.",
+                    "generate_an_isolated_object_image_first":"For this subject, generate an isolated object image first, then reconstruct it using the local neural 3D option.",
+                    "local_graphics_busy":"The local graphics engine is busy.",
+                    "local_same_origin_required":"Local same-origin operator access is required."}.get(result.get("error"),"The mesh request could not be started.")
+            reply=reason+" No 3D artifact was reported as generated."
+        _sm_cmd_record_audit("creative_mesh_request",capability="creative_studios.generate_mesh",target="creative_studios",payload={"job_id":result.get("job_id"),"status":result.get("status") or result.get("error")})
+        bundle=_sm_make_outward_bundle(reply,meta={"source":"command_spine","engine":"creative_studio_mesh","mesh_job_id":result.get("job_id"),"execution_authority":False,"version":PROJECT_VERSION},raw_answer=reply,actions=actions)
+        bundle["ok"]=bool(result.get("ok"))
+        return _sm_cmd_set_card(bundle,response_type="command_result_card" if result.get("ok") else "command_error_card",capability=cap,chips=[_sm_cmd_chip("Open Creative Studios","open_panel",actions=actions)])
+    if _sm_cmd_is_image_request(raw, payload):
         return _sm_cmd_generate_image_bundle(raw, payload=payload, context_packet=context_packet)
     if _sm_is_nailde_creation_request(raw):
         return _sm_cmd_stage_nailde_approval(raw, payload=payload, context_packet=context_packet)
@@ -3323,22 +3459,136 @@ except Exception:  # pragma: no cover
     arile_emit = None  # type: ignore
     get_arile_runtime_status = None  # type: ignore
 
+def _sm_local_file_form():
+    """Grant file transport only to the direct local UI. Never infer trust from a form field."""
+    from urllib.parse import urlsplit
+    if (getattr(request, "mimetype", "") != "multipart/form-data"
+            or request.method != "POST" or request.path not in {
+                "/api/files/upload", "/api/files/analyze", "/api/ingest/eat_this",
+                "/api/creative/image", "/api/creative/image/reference", "/api/media/job/render"}):
+        return False
+    host = urlsplit(request.host_url)
+    origin = request.headers.get("Origin", "").rstrip("/")
+    # Non-browser general file clients can also use the local multipart path.
+    direct_cli=(request.path in {"/api/files/upload","/api/ingest/eat_this","/api/files/analyze"}
+                and "Origin" not in request.headers and "Sec-Fetch-Site" not in request.headers)
+    return (request.remote_addr in {"127.0.0.1", "::1"}
+            and host.scheme in {"http","https"} and host.hostname in {"127.0.0.1","localhost","::1"}
+            and (direct_cli or origin == request.host_url.rstrip("/"))
+            and request.headers.get("Sec-Fetch-Site", "") in {"","same-origin"}
+            and not any(request.headers.get(k) for k in (
+                "Forwarded","X-Forwarded-For","X-Forwarded-Host","X-Forwarded-Proto","X-Real-IP",
+                "X-Sarah-Signature","X-SarahMemory-Agent-Id","X-SarahMemory-Agent-Signature",
+                "X-SarahMemory-Agent-Passport-Id","X-SarahMemory-Passport-Id","X-SarahMemory-Return-Nonce")))
+
+
+def _sm_parse_file_form():
+    """Parse once through Werkzeug's spooled file parser. Screen all non-file controls."""
+    from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
+    path = request.path
+    if request.args:
+        raise BadRequest("Unexpected upload query")
+    fields = request.form
+    parts = request.files
+    if not parts or any(len(fields.getlist(k)) != 1 for k in fields):
+        raise BadRequest("Missing file or duplicate field")
+    if path in {"/api/files/upload", "/api/ingest/eat_this", "/api/files/analyze"}:
+        permitted = {"/api/files/upload":{"target_dir","path"}, "/api/ingest/eat_this":{"text","command","cmd"},
+                     "/api/files/analyze":set()}[path]
+        if (set(fields)-permitted or len(parts)!=1 or next(iter(parts)) not in {"files","file"}
+                or (path=="/api/files/analyze" and (set(parts)!={"file"} or len(parts.getlist("file"))!=1))):
+            raise BadRequest("Invalid file fields")
+        body = fields.to_dict()
+    else:
+        if set(fields)!={"payload"} or len(fields["payload"].encode("utf-8"))>12000:
+            raise BadRequest("Invalid upload metadata")
+        try:
+            body = json.loads(fields["payload"])
+        except (TypeError, ValueError, RecursionError):
+            raise BadRequest("Invalid upload JSON")
+        if not isinstance(body,dict) or any(len(parts.getlist(k)) != 1 for k in parts):
+            raise BadRequest("Ambiguous upload")
+        if path=="/api/media/job/render":
+            rows=body.get("source_items")
+            if (set(body)-{"job_id","kind","prompt","source_items","video"} or body.get("kind")!="video"
+                    or not isinstance(rows,list) or len(rows)>8 or any(not isinstance(row,dict) for row in rows)):
+                raise BadRequest("Invalid composition")
+            opts=body.get("video")
+            if opts is not None and (not isinstance(opts,dict) or set(opts)!={"engine","quality"} or opts.get("engine")!="wan_vace" or opts.get("quality") not in ("preview","standard") or len(rows)>1 or any(r.get("type")!="image" for r in rows)):
+                raise BadRequest("Invalid Wan options")
+            expected=set()
+            for index,row in enumerate(rows):
+                key="source_"+str(index)
+                if "upload_field" in row:
+                    if row["upload_field"]!=key or set(row)!={"upload_field","type","suffix"}:
+                        raise BadRequest("Invalid composition file")
+                    expected.add(key)
+                elif set(row)!={"job_id","filename","type"}:
+                    raise BadRequest("Invalid composition reference")
+            if set(parts)!=expected:
+                raise BadRequest("Composition files do not match")
+        else:
+            if set(parts)!={"seed_image"} or "seed_image" in body:
+                raise BadRequest("Expected a single seed image")
+            body["seed_image"]=parts["seed_image"]
+    # Optional operator policy applies to actual part sizes, never framing overhead.
+    maximum=int(os.environ.get("SARAHMEMORY_MAX_UPLOAD_BYTES") or 0)
+    if maximum<0:
+        raise ValueError("negative upload policy")
+    for _,part in parts.items(multi=True):
+        if not part.filename or any(ord(ch)<32 for ch in part.filename):
+            raise BadRequest("Invalid upload name")
+        length=part.stream.seek(0,2)
+        part.stream.seek(0)
+        if maximum and length>maximum:
+            raise RequestEntityTooLarge("Local operator upload policy")
+    return body
+
+
+def _sm_screen_file_parts(path, remote_addr):
+    """Inspect filenames and the original leading text window apart from binary file data."""
+    for field,part in request.files.items(multi=True):
+        info={"field":field,"filename":part.filename,"mime":part.mimetype,"bytes":part.stream.seek(0,2)}
+        part.stream.seek(0)
+        prefix=part.stream.read(12000)
+        part.stream.seek(0)
+        # Scan the full leading window of ordinary text in overlapping bounded
+        # segments. Encoded media is never expanded into the instruction envelope.
+        sample=prefix.decode("utf-8","replace").replace("\x00","") if path in {
+            "/api/files/upload","/api/ingest/eat_this","/api/files/analyze"} else ""
+        for start in range(0,max(1,len(sample)),1600):
+            verdict=_sm_agent_firewall_inspect({"path":path,"method":"POST","json":info,
+                "text":"".join(c if c.isprintable() else " " for c in sample[start:start+1800])},source="api.server.app.before_request",remote_addr=remote_addr)
+            if not isinstance(verdict,dict) or verdict.get("verdict")!="ALLOW":
+                return jsonify({"ok":False,"error":"agent_firewall_denied",
+                                "reason":verdict.get("reason","denied") if isinstance(verdict,dict) else "invalid_verdict"}),403
+    return None
+
+
 @app.before_request
 def _arile_api_boundary_preflight():
     try:
+        local_form = _sm_local_file_form()
+        if local_form and not callable(arile_endpoint_guard):
+            return jsonify({"ok": False, "error":"upload_boundary_unavailable"}),503
         if callable(arile_endpoint_guard):
             decision = arile_endpoint_guard(
                 endpoint_name=str(getattr(request, "path", "")),
                 request_meta={
                     "method": getattr(request, "method", ""),
                     "content_length": getattr(request, "content_length", 0) or 0,
+                    "local_file_form": local_form,
                     "remote_addr": getattr(request, "remote_addr", ""),
                 },
                 risk="medium" if str(getattr(request, "path", "")).startswith("/api/devbridge") else "low",
             )
             if decision == "block":
                 return jsonify({"ok": False, "error": "request_blocked_by_arile"}), 429
+            if local_form:
+                request.environ["sarah.file_boundary"] = True
     except Exception:
+        if getattr(request,"mimetype","")=="multipart/form-data":
+            return jsonify({"ok":False,"error":"upload_boundary_unavailable"}),503
         return None
     return None
 
@@ -3351,12 +3601,14 @@ def _arile_api_boundary_preflight():
 try:
     from SarahMemoryAgentFirewall import inspect_payload as _sm_agent_firewall_inspect
     from SarahMemoryAgentFirewall import inspect_local_camera_payload as _sm_agent_firewall_camera_inspect
+    from SarahMemoryAgentFirewall import inspect_local_creative_seed_payload as _sm_agent_firewall_seed_inspect
     from SarahMemoryAgentFirewall import build_local_task_envelope as _sm_build_local_task_envelope
     from SarahMemoryAgentFirewall import guard_internal_organ_request as _sm_guard_internal_organ_request
     from SarahMemoryAgentFirewall import classify_local_task_intent as _sm_classify_local_task_intent
 except Exception:
     _sm_agent_firewall_inspect = None  # type: ignore
     _sm_agent_firewall_camera_inspect = None  # type: ignore
+    _sm_agent_firewall_seed_inspect = None  # type: ignore
     _sm_build_local_task_envelope = None  # type: ignore
     _sm_guard_internal_organ_request = None  # type: ignore
     _sm_classify_local_task_intent = None  # type: ignore
@@ -3465,8 +3717,31 @@ def _sarahmemory_api_firewall_preflight():
 
         if local_only and not online_armed and not local_peer and write_method and not safe_public_ui_write:
             return jsonify({"ok": False, "error": "local_only_remote_write_blocked", "path": path}), 403
+        multipart = getattr(request,"mimetype","")=="multipart/form-data"
+        local_form = multipart and request.environ.get("sarah.file_boundary") is True and _sm_local_file_form()
+        if multipart and path in {"/api/files/upload","/api/ingest/eat_this"} and not local_form:
+            if (local_peer or path=="/api/ingest/eat_this"
+                    or os.environ.get("SARAHMEMORY_ALLOW_SERVER_FILES","0").strip().lower() not in {"1","true","yes","on"}):
+                return jsonify({"ok":False,"error":"file_upload_requires_local_bridge"}),403
+        if multipart and path in {"/api/creative/image","/api/creative/image/reference","/api/media/job/render","/api/files/analyze"} and not local_form:
+            return jsonify({"ok":False,"error":"local_file_form_requires_direct_same_origin"}),403
+        if local_form:
+            if not callable(_sm_agent_firewall_inspect):
+                return jsonify({"ok":False,"error":"upload_firewall_unavailable"}),503
+            from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
+            try:
+                upload_body = _sm_parse_file_form()
+            except RequestEntityTooLarge:
+                return jsonify({"ok":False,"error":"upload_policy_or_form_limit"}),413
+            except BadRequest as exc:
+                return jsonify({"ok":False,"error":"invalid_file_form","reason":exc.description}),400
+            except OSError:
+                return jsonify({"ok":False,"error":"upload_temporary_storage_unavailable"}),507
+            failure = _sm_screen_file_parts(path,remote_addr)
+            if failure is not None:
+                return failure
         if write_method:
-            _payload_for_auth = request.get_json(silent=True) if request.is_json else {}
+            _payload_for_auth = upload_body if local_form else request.get_json(silent=True) if request.is_json else {}
             _authority_response = _sm_v9_action_authority_preflight(path, method, _payload_for_auth if isinstance(_payload_for_auth, dict) else {})
             if _authority_response is not None:
                 return _authority_response
@@ -3474,7 +3749,13 @@ def _sarahmemory_api_firewall_preflight():
         camera_route = method == "POST" and path in {"/api/vision/frame/submit", "/api/vision/analyze"}
         camera_body = _payload_for_auth if camera_route else None
         typed_camera = camera_route and isinstance(camera_body, dict) and camera_body.get("source") in (
-            "webcam_overlay", "vision_screen_live_submit", "hal_theme_observation", "vision_screen_analyze", "world_virtual_view")
+            "webcam_overlay", "vision_screen_live_submit", "hal_theme_observation", "vision_screen_analyze", "world_virtual_view", "media_player_frame")
+        typed_seed = method == "POST" and path in {"/api/creative/image","/api/creative/image/reference"} and isinstance(_payload_for_auth, dict) and bool(_payload_for_auth.get("seed_image"))
+        reference_metadata = method=="POST" and path in {"/api/creative/image","/api/creative/image/reference"} and isinstance(_payload_for_auth,dict) and any(k in _payload_for_auth for k in ("capture_current_view","reference_sha256"))
+        if reference_metadata and not callable(_sm_agent_firewall_inspect):
+            return jsonify({"ok":False,"error":"visual_reference_firewall_unavailable"}),503
+        if typed_seed and (not callable(_sm_agent_firewall_seed_inspect) or not callable(_sm_agent_firewall_inspect)):
+            return jsonify({"ok": False, "error": "creative_seed_firewall_unavailable"}), 503
         if typed_camera and (not callable(_sm_agent_firewall_camera_inspect) or not callable(_sm_agent_firewall_inspect)):
             return jsonify({"ok": False, "error": "camera_firewall_unavailable"}), 503
         # Chat must not dispatch a provider if its required firewall is unavailable.
@@ -3487,8 +3768,8 @@ def _sarahmemory_api_firewall_preflight():
                 "path": path,
                 "method": method,
                 "args": request.args.to_dict(flat=False),
-                "json": request.get_json(silent=True) if request.is_json else None,
-                "text": "" if typed_camera else request.get_data(as_text=True)[:12000] if write_method else "",
+                "json": upload_body if local_form else request.get_json(silent=True) if request.is_json else None,
+                "text": "" if local_form or typed_camera or typed_seed else request.get_data(as_text=True)[:12000] if write_method else "",
             }
             if typed_camera:
                 # Camera input is a strictly validated binary-data schema, not an
@@ -3497,12 +3778,35 @@ def _sarahmemory_api_firewall_preflight():
                     return jsonify({"ok": False, "error": "agent_camera_transport_denied"}), 403
                 verdict = _sm_agent_firewall_camera_inspect(payload, remote_addr=remote_addr,
                     host_url=request.host_url, origin=origin, fetch_site=str(request.headers.get("Sec-Fetch-Site") or ""))
+            elif typed_seed:
+                if any(request.headers.get(k) for k in ("X-SarahMemory-Agent-Id", "X-SarahMemory-Agent-Signature", "X-SarahMemory-Passport-Id", "X-SarahMemory-Return-Nonce", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto")):
+                    return jsonify({"ok": False, "error": "creative_seed_agent_transport_denied"}), 403
+                verdict = _sm_agent_firewall_seed_inspect(payload, remote_addr=remote_addr,
+                    host_url=request.host_url, origin=origin, fetch_site=str(request.headers.get("Sec-Fetch-Site") or ""))
             else:
                 verdict = _sm_agent_firewall_inspect(payload, source="api.server.app.before_request", remote_addr=remote_addr)
+            if local_form:
+                if not isinstance(verdict,dict) or verdict.get("verdict")!="ALLOW":
+                    return jsonify({"ok":False,"error":"creative_seed_firewall_denied" if typed_seed else "agent_firewall_denied",
+                                    "reason":verdict.get("reason","denied") if isinstance(verdict,dict) else "invalid_verdict"}),403
+                if typed_seed:
+                    evidence=verdict.get("seed_evidence")
+                    if not isinstance(evidence,dict) or not evidence.get("sha256"):
+                        return jsonify({"ok":False,"error":"missing_upload_evidence"}),403
+                    request.environ["sarah.seed_evidence"]=evidence
+                request.environ["sarah.file_payload"]=upload_body
+            if reference_metadata and (not isinstance(verdict,dict) or verdict.get("verdict")!="ALLOW"):
+                return jsonify({"ok":False,"error":"visual_reference_firewall_denied","reason":(verdict or {}).get("reason","denied")}),403
+            if typed_seed and (not isinstance(verdict, dict) or verdict.get("verdict") != "ALLOW"):
+                return jsonify({"ok": False, "error": "creative_seed_firewall_denied", "reason": (verdict or {}).get("reason", "denied")}), 403
             if typed_camera and camera_body.get("source") == "world_virtual_view":
                 if not isinstance(verdict, dict) or verdict.get("verdict") != "ALLOW":
                     return jsonify({"ok": False, "error": "virtual_world_firewall_denied"}), 403
                 g.sm_world_virtual_camera_validated = True
+            if typed_camera and camera_body.get("source") == "media_player_frame":
+                if not isinstance(verdict,dict) or verdict.get("verdict")!="ALLOW":
+                    return jsonify({"ok":False,"error":"media_player_frame_firewall_denied"}),403
+                g.sm_media_player_frame_validated=True
             if chat_write and (not isinstance(verdict, dict) or verdict.get("verdict") not in
                                {"ALLOW", "DENY", "REQUIRE_REVIEW", "REQUIRE_LOCAL_OR_ARMED"}):
                 return jsonify({"ok": False, "error": "agent_firewall_denied", "decision": "DENY",
@@ -3573,16 +3877,20 @@ def _sarahmemory_api_firewall_preflight():
                 return jsonify({"ok": False, "error": "remote_trigger_requires_local_or_armed_session", "decision": "REQUIRE_LOCAL_OR_ARMED"}), 403
 
         if write_method:
-            _payload_for_auth = request.get_json(silent=True) if request.is_json else {}
+            _payload_for_auth = upload_body if local_form else request.get_json(silent=True) if request.is_json else {}
             _authority_response = _sm_v9_action_authority_preflight(path, method, _payload_for_auth if isinstance(_payload_for_auth, dict) else {})
             if _authority_response is not None:
                 return _authority_response
     except Exception:
+        if getattr(request,"mimetype","")=="multipart/form-data":
+            return jsonify({"ok":False,"error":"upload_firewall_inspection_failed"}),503
         if str(getattr(request, "method", "") or "").upper() == "POST" and getattr(request, "path", "") in {"/api/chat", "/api/v1/chat", "/chat"}:
             return jsonify({"ok": False, "error": "agent_firewall_denied", "decision": "DENY",
                             "reason": "firewall_preflight_failed"}), 403
         if getattr(request, "path", "") in {"/api/vision/frame/submit", "/api/vision/analyze"}:
             return jsonify({"ok": False, "error": "camera_firewall_inspection_failed"}), 503
+        if getattr(request,"path","") in {"/api/creative/image","/api/creative/image/reference"} and str(getattr(request,"method","")).upper()=="POST":
+            return jsonify({"ok":False,"error":"creative_firewall_inspection_failed"}),503
         return None
     return None
 
@@ -3654,10 +3962,13 @@ else:
 @app.route("/api/ui/actions", methods=["POST"])
 def api_ui_actions_enqueue():
     try:
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"ok": False, "error": "JSON object required"}), 400
         actions = data.get("actions") if isinstance(data.get("actions"), list) else data.get("action")
         queued = _queue_ui_actions(actions, source=str(data.get("source") or "api"), target=str(data.get("target") or "webui"))
-        return jsonify({"ok": True, "queued": len(queued), "items": queued}), 200
+        requested = len(actions) if isinstance(actions, list) else int(actions is not None)
+        return jsonify({"ok": bool(queued) or requested == 0, "queued": len(queued), "items": queued, "not_queued": requested - len(queued)}), (200 if queued or not requested else 429)
     except Exception as e:
         return jsonify({"ok": False, "error": str(e)}), 500
 
@@ -3673,13 +3984,13 @@ def api_ui_actions_poll():
         keep = []
         for item in _UI_ACTION_QUEUE:
             target = str(item.get("target") or "webui")
-            if len(picked) < limit and target in ("webui", surface, "all", "*"):
+            if len(picked) < limit and target in (surface, "all", "*"):
                 picked.append(item)
             else:
                 keep.append(item)
         _UI_ACTION_QUEUE[:] = keep
-    actions = [{"type": i.get("type"), "payload": i.get("payload") or {}} for i in picked]
-    return jsonify({"ok": True, "count": len(actions), "actions": actions, "items": picked}), 200
+    actions = [{"type": i.get("type"), "payload": i.get("payload") if i.get("payload") is not None else {}} for i in picked]
+    return jsonify({"ok": True, "count": len(actions), "actions": actions, "items": picked}), 200, {"Cache-Control": "no-store, private"}
 
 
 
@@ -5467,19 +5778,22 @@ def api_session_bootstrap():
     Single canonical handshake endpoint used by Web UI (app.js) at startup.
     Aligns client and server runtime identity and exposes core feature flags.
     """
-    try:
-        payload = request.get_json(silent=True) or {} # jsonify handles non-JSON, no need for force=True
-    except Exception as e:
-        app_logger.warning(f"Failed to parse JSON for bootstrap, proceeding with empty payload: {e}")
+    payload = request.get_json(silent=True)
+    if payload is None:
+        if getattr(request, "is_json", False):
+            return jsonify({"ok": False, "error": "JSON object required"}), 400
         payload = {}
-
-    client_info = {
-        "env": (payload.get("client_env") or request.args.get("client_env") or "").strip(),
-        "platform": (payload.get("platform") or request.args.get("platform") or "").strip(),
-        "ui_version": (payload.get("ui_version") or request.args.get("ui_version") or "").strip(),
-        "agent_name": (payload.get("agent_name") or request.args.get("agent_name") or "").strip(),
-        "bridge": (payload.get("bridge") or request.args.get("bridge") or "").strip(),
-    }
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "JSON object required"}), 400
+    client_info = {}
+    for key, field in (("env", "client_env"), ("platform", "platform"),
+                       ("ui_version", "ui_version"), ("agent_name", "agent_name"), ("bridge", "bridge")):
+        value = payload.get(field, request.args.get(field, ""))
+        if value is None:
+            value = ""
+        if not isinstance(value, str) or len(value) > 256:
+            return jsonify({"ok": False, "error": "Invalid bootstrap field: " + field}), 400
+        client_info[key] = value.strip()
 
     runtime = _get_runtime_meta_safe()
 
@@ -6532,7 +6846,8 @@ def _sm_execute_quick_route(
 def _sm_emit_avatar_event_safe(event: dict, *, source: str = "api_chat") -> dict:
     """Best-effort B08 avatar embodiment event; never changes authority."""
     try:
-        import appmedia as _sm_appmedia  # type: ignore
+        _sm_appmedia=globals().get('_appmedia')
+        if _sm_appmedia is None:import appmedia as _sm_appmedia  # type: ignore
         fn = getattr(_sm_appmedia, "run_avatar_event_packet", None)
         if callable(fn):
             return fn(dict(event or {}), source=source, meta={"caller": "app.py"})
@@ -7722,7 +8037,11 @@ def _sm_phase1_low_risk_chat_bundle(text: str, *, gov_decision: str, gov_reasons
     """
     if not _sm_phase1_is_low_risk_salutation(text):
         return None
-    reply = "Hello. SarahMemory bridge is online and the governed local chat contract is responding."
+    salutation=_sm_fast_normalize_question(text)
+    reply={"good morning":"Good morning! I hope your day is off to a good start. What are we working on today?",
+           "good afternoon":"Good afternoon! How's your day going?",
+           "good evening":"Good evening! What would you like to do?"}.get(salutation,
+           "I'm Sarah, online and ready." if salutation not in {"test","ping"} else "SarahMemory bridge is online and responding.")
     meta = {
         "source": "phase1_low_risk_chat",
         "engine": "phase1_bridge_ui_contract",
@@ -8002,6 +8321,8 @@ def _sm_r14_local_llm_once(question: str, *, intent: str, route: str) -> tuple[s
         if not callable(fn):
             return None, {"local_llm_status": "unavailable", "local_llm_error": "send_to_api missing"}
 
+        from SarahMemorySMLProtocol import sml_conversation_history, sml_conversation_prompt
+        history = sml_conversation_history(getattr(g, 'sm_conversation_history', []), question)
         procedural = _sm_fast_is_procedural_howto(question)
         style = (
             "Answer this as a practical step-by-step how-to using local model knowledge only."
@@ -8012,7 +8333,7 @@ def _sm_r14_local_llm_once(question: str, *, intent: str, route: str) -> tuple[s
             f"{style} Do not use web access. Do not claim current/live facts. "
             "Return only the final user-facing answer. Do not include <think>, analysis, route diagnostics, raw JSON, or hidden reasoning. "
             "Keep the answer clear, concise, and useful.\n\n"
-            f"Question: {question}"
+            f"Question: {sml_conversation_prompt(question, history)}"
         )
         try:
             from SarahMemoryLLM import managed_model_policy, managed_local_text_candidate
@@ -8021,10 +8342,11 @@ def _sm_r14_local_llm_once(question: str, *, intent: str, route: str) -> tuple[s
         managed = None
         model_deadline = time.monotonic() + 40.0
         if managed_model_policy().get("mode") != "legacy":
-            managed = managed_local_text_candidate(question, intent=intent, budget_seconds=40)
+            managed = managed_local_text_candidate(question, intent=intent, budget_seconds=40, conversation_history=history)
             answer = _SMAPI._sm_sanitize_llm_text(managed.get("answer", ""))
             if managed.get("ok") and answer and not _sm_fast_is_low_quality_answer(answer, question):
-                return answer, {"local_llm_status": "hit", "local_llm_source": "managed_local_ollama_candidate",
+                return answer, {"local_llm_status": "hit", "local_llm_source": managed.get("source","managed_local"),
+                    "model_comparison": managed.get("comparison"),
                     "local_llm_model": managed.get("model_used"), "model_passes": managed.get("passes", []),
                     "candidate_only": True, "verified": False, "do_not_learn": True}
             managed_error = managed.get("error", "empty_or_unusable_candidate")
@@ -8039,7 +8361,7 @@ def _sm_r14_local_llm_once(question: str, *, intent: str, route: str) -> tuple[s
                 intent=("howto" if procedural else (intent or "question")),
                 tone="clear",
                 complexity="adult",
-                max_tokens=360 if procedural else 300,
+                max_tokens=512 if history or procedural else 384,
                 temperature=0.30,
                 do_not_persist=True, no_cache=True,
                 meta={
@@ -8139,8 +8461,11 @@ def _sm_try_tier1_general_local_llm_fastpath_bundle(text: str, *, local_only: bo
         logiccalc_gate = _sm_logiccalc_lane_guard_for_answer(text, "answer")
         cache_written = False
 
+        from SarahMemorySMLProtocol import sml_conversation_history, sml_conversation_dependent
+        history = sml_conversation_history(getattr(g, 'sm_conversation_history', []), text)
+        dependent = sml_conversation_dependent(text, history)
         source_attempts.append("advcu_verified_exact_memory")
-        answer, adv_meta = _sm_fast_advcu_local_answer(text, intent=intent or "question", allow_learning_record=False)
+        answer, adv_meta = (None,{}) if dependent else _sm_fast_advcu_local_answer(text, intent=intent or "question", allow_learning_record=False)
         if answer:
             source = "verified_local_qa_cache"
             source_meta.update(adv_meta or {})
@@ -8153,7 +8478,7 @@ def _sm_try_tier1_general_local_llm_fastpath_bundle(text: str, *, local_only: bo
                 source_meta["source_type"] = "local_llm_candidate"
                 source_meta["candidate_only"] = True
 
-        if not answer and bool(globals().get("SM_ENABLE_QA_CACHE_RETRIEVAL", False)):
+        if not answer and not dependent and bool(globals().get("SM_ENABLE_QA_CACHE_RETRIEVAL", False)):
             source_attempts.append("trusted_qa_cache")
             cache_answer, cache_meta = _sm_fast_cache_lookup(norm)
             if cache_answer:
@@ -8165,7 +8490,12 @@ def _sm_try_tier1_general_local_llm_fastpath_bundle(text: str, *, local_only: bo
             return None
 
         compare_started = time.monotonic()
-        release = _sm_validate_fast_candidate_with_neuron(text, answer, source=source, intent=(intent or "question"), meta=source_meta)
+        if dependent:
+            from SarahMemoryCompare import compare_conversation_candidate
+            release = compare_conversation_candidate(text, history, answer, intent=intent or 'question')
+            source_meta.update(do_not_learn=True, conversation_context_count=len(history))
+        else:
+            release = _sm_validate_fast_candidate_with_neuron(text, answer, source=source, intent=(intent or "question"), meta=source_meta)
         _sm_r14_record("compare", "accepted" if (release or {}).get("accepted") is True else "rejected", compare_started)
         if not bool((release or {}).get("accepted") or (release or {}).get("ok")):
             return None
@@ -9417,6 +9747,429 @@ def _sm_owned_knowledge_bundle(text, *, governor, policy, world_context=False):
         return None
 
 
+
+def _sm_media_control_request(text):
+    """Explicit, bounded user intent; never interpret arbitrary model output as a command."""
+    q = str(text or "").strip().rstrip(".!?").strip()
+    m = re.fullmatch(r"(?:(?:hey\s+)?sarah[, ]+)?(?:(?:please|can you|could you|would you)\s+)*(pause|resume|un[ -]?pause|continue|play|stop)\s+(?:the\s+)?(?:media player|virtual tv|music|video|tv|playback)(?:\s+please)?", q, re.I)
+    if m:
+        return {"command": "play" if m[1].lower().replace(" ","").replace("-","") in {"resume","unpause","continue","play"} else m[1].lower(), "topic": ""}
+    m = re.fullmatch(r"(?:please\s+)?(?:(?:sarah[, ]+)?(?:choose|watch|play)(?: me)? (?:a |an )?(?:(?:youtube|educational|music|public) )?video(?:s)? (?:about|on)|(?:find|search) (?:youtube|public videos)(?: for| about))\s+([^\r\n]{1,240})", q, re.I)
+    if m:
+        topic = m[1].strip()
+        # Search subjects only: do not accept URLs, commands, or file references.
+        if topic and not re.search(r"[:/\\<>\x00-\x1f]", topic):
+            return {"command": "search" if re.match(r"(?:please\s+)?(?:find|search)", q, re.I) else "choose", "topic": topic}
+    return None
+
+
+def _sm_media_control_bundle(control, payload, gov, policy, *, local_only, safe_mode):
+    """Issue a presentation request only after local-user, governor and Ledger verification.
+    The existing media bridge independently rechecks network and playback permission.
+    """
+    from urllib.parse import urlsplit
+    def reply(message, action=None, receipt_id=""):
+        return _sm_make_outward_bundle(message, raw_answer=message, meta={
+            "source":"media_control", "do_not_learn":True, "do_not_persist":True,
+            "execution_authority":False, "playback_verified":False, "audit_id":receipt_id,
+            "governor":{"decision":gov.get("decision")}}, actions=[action] if action else [])
+    host = urlsplit("//" + request.host).hostname
+    origin = request.headers.get("Origin")
+    if (request.remote_addr not in {"127.0.0.1","::1","::ffff:127.0.0.1"}
+            or host not in {"127.0.0.1","localhost","::1"}
+            or any(request.headers.get(h) for h in ("Forwarded","X-Forwarded-For","X-Forwarded-Host","X-Forwarded-Proto","X-SarahMemory-Agent-Id","X-SarahMemory-Agent-Signature","X-SarahMemory-Passport-Id","X-SarahMemory-Return-Nonce"))
+            or (origin and origin != request.host_url.rstrip("/"))
+            or request.headers.get("Sec-Fetch-Site","same-origin") not in {"same-origin","none"}):
+        return reply("Media control requires the local SarahMemory interface.")
+    if gov.get("allow") is not True or str(gov.get("decision")).upper() != "ALLOW" or gov.get("require_user"):
+        return reply("The governor did not authorize this media request.")
+    command = control["command"]
+    network = command in {"choose","search"}
+    if network:
+        try:
+            from SarahMemoryResearch import _external_research_allowed
+            allowed = (not local_only and not safe_mode and payload.get("external_api_allowed_by_ui_lane") is True
+                       and (policy or {}).get("allowed_tiers",{}).get("tier3") is True
+                       and not (policy or {}).get("flags",{}).get("LOCAL_ONLY_MODE")
+                       and _external_research_allowed("web"))
+        except Exception:
+            allowed = False
+        if not allowed:
+            return reply("External video discovery is blocked by your current source policy. For online video discovery, select AUTO or an authorized web lane and enable network permission. I will not change your policy automatically. Local playback remains available.")
+    try:
+        from SarahMemoryCompare import validate_sovereign_agent_packet
+        from SarahMemoryCognitiveServices import govern_interop_broker_request
+        env={"protocol":"local","message_type":"ui_event","bidirectional":False,"origin":"media_control",
+             "execution_mode":"draft","payload":{"ui_presentation_only":True,"command":command}}
+        review=validate_sovereign_agent_packet(env)
+        broker=govern_interop_broker_request(env,{"caller":"api_chat.media_control"})
+        if (review.get("passed") is not True or review.get("direct_execution_allowed") is not False
+                or broker.get("decision")!="ALLOW" or broker.get("allow") is not True
+                or broker.get("require_user") is not False or broker.get("direct_execution_allowed") is not False):
+            return reply("Media request withheld by the presentation governance gate.")
+        from SarahMemoryLedger import record_governance_receipt, get_governance_receipts
+        metadata = {"command":command,"network_requested":network,"execution_authority":False,"scope":"single_ui_media_request"}
+        receipt = record_governance_receipt("media_control","MEDIA_UI_REQUEST",lane="local",verdict="OBSERVED",
+            risk="low",retention_class="diagnostic",metadata=metadata,payload=control,
+            summary="Explicit local user media presentation request; no playback confirmation.")
+        rid = receipt.get("receipt_id")
+        if receipt.get("ok") is not True or not rid or not any(
+            r.get("receipt_id")==rid and r.get("metadata")==metadata and r.get("verdict")=="OBSERVED"
+            for r in get_governance_receipts(domain="media_control",event_type="MEDIA_UI_REQUEST",limit=8)):
+            return reply("Media request withheld: audit receipt unavailable.")
+    except Exception:
+        return reply("Media request withheld: audit service unavailable.")
+    msg = {"choose":"I’ll ask the Media Player to select one eligible public video on that topic.",
+           "search":"I’ll ask the Media Player to find eligible public videos.",
+           "play":"I’ve requested playback.", "pause":"I’ve requested a pause.", "stop":"I’ve requested stop."}[command]
+    return reply(msg+" Playback is not yet verified; publisher controls may require your interaction.",
+                 {"type":"media.command","payload":{**control,"receipt_id":rid}},rid)
+
+
+def _sm_media_playback_question(text):
+    """Reserve explicit observation questions, never commands or general research."""
+    q = re.sub(r"\s+", " ", text.strip().lower()).rstrip("?.!").strip().replace("’", "'")
+    if re.fullmatch(r"(?:(?:compare|contrast|compare and contrast) (?:(?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) (?:to|with|and|from) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|(?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) (?:to|with|and|from) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?))|how (?:does (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) compare (?:to|with) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|does (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) compare (?:to|with) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?)|is (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) (?:like|similar to|different from|related to) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|is (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) (?:like|similar to|different from|related to) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?))|what (?:are the (?:similarities|differences|similarities and differences|parallels) between (?:(?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) (?:to|with|and|from) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|(?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) (?:to|with|and|from) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?))|does (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) have in common with (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|does (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) have in common with (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?)))", q):
+        return "world_comparison"
+    if re.fullmatch(r"(?:(?:what|which) (?:is|'s) (?:the )?(?:current )?(?:movie|film|video|media|song|audio|music) (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?|what's (?:the )?(?:current )?(?:movie|film|video|media|song|audio|music) (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?)", q):
+        return "metadata"
+    if re.fullmatch(r"(?:(?:what|which) (?:(?:video|movie|film|media|song|audio|music) (?:is )?|is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?|what's (?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?|what (?:video|movie|film|media|song) (?:am i|are we) watching|what is the (?:current video|playback position|playback status|duration)(?: (?:in|of) the media player)?|is the (?:video|media player|movie) (?:paused|playing)|how (?:far into|long is) the (?:video|movie))", q):
+        return "metadata"
+    if re.fullmatch(r"(?:(?:describe|analyze|analyse) (?:the |this )?(?:current )?(?:video|movie)(?: (?:scene|frame))?|(?:describe|analyze|analyse) (?:the )?(?:current )?(?:scene|frame) (?:in|of) (?:the )?(?:video|movie|media player)|what (?:is happening|do you see) (?:in|on) (?:the|this) (?:current )?(?:video|movie|media player)|what's happening in (?:the|this) (?:video|movie|media player))", q):
+        return "scene"
+    if re.search(r"\b(?:the|this|current|playing|watching)\b", q) and re.fullmatch(r"(?:(?:explain|summari[sz]e|tell me about|give me (?:a |the )?(?:summary|overview|synopsis|plot) of) (?:(?:what )?(?:the |this )?(?:current )?(?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:i am|i'm|we are|we're) watching| (?:in|on) (?:the |my )?media player| is about)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?)|(?:what is|what's) (?:the |this )?(?:current )?(?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:in|on) (?:the |my )?media player)? about|(?:what is|what's) the (?:plot|story|synopsis|meaning) of (?:the |this )?(?:current )?(?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:in|on) (?:the |my )?media player)?|describe (?:the |this )?(?:current )?(?:movie|film|video) (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?)", q):
+        return "work"
+    return ""
+
+
+def _sm_media_comparison_followup_question(text):
+    """Only comparison references; never generic instructions or named topics."""
+    if not isinstance(text, str) or len(text) > 300:
+        return False
+    q = re.sub(r"\s+", " ", text.strip().lower()).rstrip("?.!").strip().replace("’", "'")
+    return re.fullmatch(r"(?:(?:what (?:are|is)|list|explain|describe|summari[sz]e) (?:the )?(?:similarities and differences|differences and similarities|similarities|differences|difference|parallels) (?:between|of) (?:them|the two(?: (?:simulations|worlds))?|these two(?: (?:simulations|worlds))?|both(?: (?:simulations|worlds))?|the two simulations)|how (?:are|do) (?:they|the two (?:simulations|worlds)|both (?:simulations|worlds)) (?:similar|different|alike|compare|differ)|what (?:do|does) (?:they|the two (?:simulations|worlds)|both (?:simulations|worlds)) have in common|(?:compare|contrast|compare and contrast) (?:them|the two(?: (?:simulations|worlds))?|these two(?: (?:simulations|worlds))?|both(?: (?:simulations|worlds))?|the two simulations))", q) is not None
+
+
+def _sm_media_comparison_context(context):
+    """Client-reported routing hint; no prior reply, authority, or evidence admitted."""
+    if not isinstance(context, dict) or set(context) != {"question", "title"}:
+        return None
+    q, title = context["question"], context["title"]
+    if not isinstance(q, str) or len(q) > 300 or not (_sm_media_playback_question(q) == "world_comparison" or _sm_media_comparison_followup_question(q)):
+        return None
+    if not isinstance(title, str) or not re.fullmatch(r"[\w][\w '\-]{1,95}(?: \((?:18|19|20)[0-9]{2}\))?", title):
+        return None
+    return title
+
+
+def _sm_media_work_title(title):
+    """Infer a work label from a local video filename, never establish identity."""
+    match = re.fullmatch(r"(.{1,160})\.(?:mp4|m4v|mkv|avi|mov|wmv|webm|mpg|mpeg|ts|flv|ogv)", title, re.I)
+    if not match:
+        return None
+    stem = match.group(1)
+    # A trailing release year may be followed by technical release tags. Do not
+    # treat arbitrary suffixes as known titles; ambiguous names remain unresolved.
+    parts = re.fullmatch(r"(.+?)[ ._(-]+((?:18|19|20)[0-9]{2})(?:\))?(?:[ ._-]+((?:720p|1080[pi]|2160p|480p|4k|8k|bluray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip|x26[45]|h26[45]|hevc|avc|aac|hdr|sdr|[a-z0-9]{1,20})(?:[ ._-]+[a-z0-9-]{1,25})*))?", stem, re.I)
+    year = None
+    if parts:
+        suffix = parts.group(3)
+        if suffix and not re.search(r"(?:^|[ ._-])(?:720p|1080[pi]|2160p|480p|4k|8k|bluray|brrip|bdrip|webrip|web[ ._-]?dl|hdtv|dvdrip|x26[45]|h26[45]|hevc|avc)(?:$|[ ._-])", suffix, re.I):
+            return None
+        stem, year = parts.group(1), parts.group(2)
+    elif re.search(r"\b(?:720p|1080[pi]|2160p|480p|bluray|webrip|x26[45]|h26[45])\b", stem, re.I):
+        return None
+    label = re.sub(r"\s+", " ", re.sub(r"[._]+", " ", stem)).strip(" -")
+    if not re.fullmatch(r"[\w][\w '\-]{1,95}", label, re.UNICODE) or not any(c.isalpha() for c in label):
+        return None
+    if (re.fullmatch(r"(?:video|movie|film|clip|sample|recording|untitled|output|capture|img|vid|dsc)(?:[ _-]*[0-9]+)?", label, re.I)
+            or re.search(r"(?i)(?:^|\b)(?:ignore|instructions|system prompt|execute|password|api key)(?:\b|$)", label)):
+        return None
+    return f"{label} ({year})" if year else label
+
+
+def _sm_media_playback_observation(snapshot, intent):
+    """Validate a bounded, client-reported local observation, not file identity."""
+    import math
+    if snapshot is None:
+        return {"ok": True, "reply": "No active Media Player observation is available in this desktop session. Open or select media in SarahMemory's Media Player.", "status": "unavailable"}
+    keys = {"capturedAtMs", "kind", "status", "title", "origin", "position", "duration"}
+    if not isinstance(snapshot, dict) or set(snapshot) != keys:
+        return {"ok": False, "reply": "Media Player observation was malformed.", "status": "invalid"}
+    def number(v):
+        return type(v) in (int, float) and math.isfinite(v)
+    stamp = snapshot["capturedAtMs"]
+    if not number(stamp) or abs(time.time()*1000-stamp) > 15000:
+        return {"ok": False, "reply": "The Media Player observation is stale. Ask again for a fresh reading.", "status": "stale"}
+    kind, status, title, origin = (snapshot[k] for k in ("kind","status","title","origin"))
+    if (not isinstance(kind,str) or kind not in {"video","audio","image","embed","none","camera"}
+            or not isinstance(status,str) or status not in {"playing","paused","ended","loading","error","unverified","displayed","idle"}
+            or not isinstance(origin,str) or origin not in {"local_file","local_decoder","creative_library","remote_source","none"}
+            or not isinstance(title,str) or len(title)>180 or any(ord(c)<32 for c in title)
+            or "://" in title or "/" in title or "\\" in title
+            or any(v is not None and (not number(v) or not 0<=v<=1e8) for v in (snapshot["position"],snapshot["duration"]))):
+        return {"ok": False, "reply": "The Media Player observation failed validation.", "status": "invalid"}
+    if kind in {"none","camera"}:
+        if status!="idle" or origin!="none" or title or snapshot["position"] is not None or snapshot["duration"] is not None:
+            return {"ok":False,"reply":"Media Player observation failed validation.","status":"invalid"}
+        reply = "The Media Player is displaying its camera, not a movie. I did not inspect the webcam." if kind=="camera" else "No media is currently selected in SarahMemory's Media Player."
+    else:
+        if origin=="none" or not title or status=="idle" or (kind=="embed" and status!="unverified") or (kind=="image" and status!="displayed") or (kind in {"video","audio"} and status=="displayed"):
+            return {"ok":False,"reply":"Media Player observation failed validation.","status":"invalid"}
+        label = {"local_file":"local filename","local_decoder":"local decoder filename","creative_library":"Creative Studios item label","remote_source":"selected publisher label"}[origin]
+        if status=="playing":
+            reply = f"SarahMemory's Media Player is playing {title} ({label})."
+        elif status=="unverified":
+            reply = f"SarahMemory's Media Player selected {title} ({label}); actual playback is not verified."
+        else:
+            reply = f"SarahMemory's Media Player: {title} ({label}) — {status}."
+        def clock(seconds):
+            n=int(seconds);return f"{n//3600:02d}:{n//60%60:02d}:{n%60:02d}"
+        if snapshot["position"] is not None:
+            reply += " Position: "+clock(snapshot["position"])+"."
+        if snapshot["duration"] is not None:
+            reply += " Duration: "+clock(snapshot["duration"])+"."
+    result={"ok":True,"reply":reply,"status":status,"kind":kind,"origin":origin,"captured_at_ms":stamp}
+    if intent in {"work","world_comparison"} and kind=="video" and status in {"playing","paused"} and origin in {"local_file","local_decoder"}:
+        result["title_candidate"]=_sm_media_work_title(title)
+    return result
+
+
+def _sm_media_chat_bundle(snapshot, intent, gov, policy, *, comparison_context=None, contextual=False):
+    result={"ok":False,"reply":"Media Player observation was withheld by governance.","status":"denied"}
+    audit_id=None
+    try:
+        if (gov.get("decision")=="ALLOW" and gov.get("allow") is True and not gov.get("require_user")
+                and isinstance(policy,dict) and policy.get("allowed_tiers",{}).get("tier0") is True):
+            from SarahMemoryCompare import validate_sovereign_agent_packet
+            from SarahMemoryCognitiveServices import govern_interop_broker_request
+            from SarahMemoryLedger import record_governance_receipt, get_governance_receipts
+            env={"protocol":"local","message_type":"observation","bidirectional":False,
+                 "origin":"media_player_state","execution_mode":"draft","payload":{"read_only":True,"media_only":True}}
+            review=validate_sovereign_agent_packet(env)
+            broker=govern_interop_broker_request(env,{"caller":"api_chat.media_player_state"})
+            if (review.get("passed") is True and review.get("direct_execution_allowed") is False
+                    and broker.get("decision")=="ALLOW" and broker.get("allow") is True and broker.get("require_user") is False
+                    and broker.get("direct_execution_allowed") is False):
+                result=_sm_media_playback_observation(snapshot,intent)
+                if result["ok"]:
+                    meta={"evidence_kind":"browser_media_player_state","status":result["status"],
+                          "kind":result.get("kind"),"media_only":True,"learning_allowed":False}
+                    receipt=record_governance_receipt("media_observation","MEDIA_PLAYBACK_OBSERVATION",
+                        lane="local",verdict="OBSERVED",risk="low",retention_class="diagnostic",
+                        metadata=meta,summary="Read-only browser playback report; no media content or filenames retained in receipt.")
+                    if (receipt.get("ok") is not True or not receipt.get("receipt_id") or not any(
+                            r.get("receipt_id")==receipt["receipt_id"] and r.get("metadata")==meta and r.get("verdict")=="OBSERVED"
+                            for r in get_governance_receipts(domain="media_observation",event_type="MEDIA_PLAYBACK_OBSERVATION",limit=8))):
+                        result={"ok":False,"reply":"Media Player observation withheld: Ledger receipt unavailable.","status":"audit_unavailable"}
+                    else:
+                        audit_id=receipt["receipt_id"]
+    except Exception:
+        result={"ok":False,"reply":"Media Player observation is unavailable.","status":"unavailable"}
+    meta={"source":"media_player_observation","evidence_kind":"browser_media_player_state",
+          "answer_mode":"local","effective_mode":"local","local_only":True,"network_used":False,
+          "do_not_learn":True,"do_not_persist":True,"execution_authority":False,
+          "governor":{"decision":gov.get("decision")},"audit_id":audit_id,
+          "playback_status":result["status"],"media_scene_requested":intent=="scene" and result.get("kind")=="video" and result["ok"]}
+    reply=result["reply"]
+    if intent=="scene" and not meta["media_scene_requested"] and result["ok"]:
+        reply += " No observable video frame was identified in the selected player."
+    elif meta["media_scene_requested"]:
+        reply += " Playback metadata alone does not identify the contents of the scene."
+    if intent in {"work","world_comparison"}:
+        comparing=intent=="world_comparison"
+        meta.update(media_work_requested=True,media_world_comparison_requested=comparing,media_title_verified=False,media_knowledge_verified=False,
+                    media_work_status="observation_unavailable",media_knowledge_source=None)
+        if contextual:
+            meta["media_contextual_followup"] = True
+            meta["media_context_binding"] = "client_reported_previous_title_fresh_match_required"
+        if result["ok"]:
+            title=result.get("title_candidate")
+            if contextual and (not comparison_context or not title or title != comparison_context):
+                reply = ("The current movie no longer matches the previous comparison. Ask me to compare the current movie with SarahMemory World Matrix."
+                         if title and comparison_context else
+                         "I cannot resolve the previous comparison against the current Media Player. Select the movie and ask me to compare it with SarahMemory World Matrix again.")
+                meta["media_work_status"] = "comparison_context_changed" if title and comparison_context else "comparison_context_unavailable"
+                if title and comparison_context:
+                    meta["media_context_binding"] = "changed"
+                return {"ok":False,"reply":reply,"content":reply,"presentation_reply":reply,"actions":[],"chips":[],"meta":meta}
+            if contextual:
+                meta["media_context_binding"] = "fresh_inferred_title_matches_client_reference"
+            if not title:
+                reply += "\n\nA movie title could not be reliably inferred from an active local video filename. Provide its title to discuss the work; no media contents were analyzed."
+                meta["media_work_status"]="title_unresolved"
+            else:
+                meta["media_title_candidate"]=title
+                reply=f"Likely movie title (inferred from the local filename, not verified): {title}. "
+                try:
+                    from SarahMemoryNeuron import neuron_media_work_reply
+                    info=neuron_media_work_reply(title,world_comparison=comparing,comparison_followup=contextual,meta={"governor":gov,"lane":"local","local_only":True,
+                        "do_not_learn":True,"do_not_persist":True,"external_api_allowed_by_ui_lane":False},policy=policy)
+                except Exception:
+                    info={"ok":False,"reason":"local_reasoning_unavailable"}
+                meta["media_work_status"]=info.get("reason","local_reasoning_unavailable")
+                if isinstance(info.get("trace"),dict):
+                    meta["neuron_trace"]=info["trace"]
+                if info.get("ok") is True:
+                    meta.update(media_knowledge_source=info.get("source"),media_model_used=info.get("model_used"),
+                                media_compare_audit_status=info.get("audit_status"),media_bearing=info.get("bearing"))
+                    if comparing:
+                        meta.update(media_world_owner_source=info.get("world_owner_source"),
+                                    media_world_configuration_checked=info.get("world_configuration_checked") is True,
+                                    media_world_live_observation=False)
+                        reply+="This compares the inferred movie with my configured World Matrix design, not live scene or audio analysis.\n\n"
+                    else:
+                        reply+="This explanation uses local model knowledge, not inspection of the movie's scenes or audio.\n\n"
+                    reply+=info["reply"]
+                else:
+                    reason=meta["media_work_status"]
+                    detail={
+                        "local_model_output_limit":"The local model reached its configured output-token limit and no complete local candidate was available.",
+                        "local_model_timeout":"The local model did not complete within the request budget.",
+                        "local_model_circuit_open":"The local model circuit is temporarily cooling down after a failure.",
+                        "local_model_call_already_in_flight":"The local model is already handling another request.",
+                        "local_model_unavailable":"No usable local model candidate was returned.",
+                        "local_model_policy_or_pin_changed":"The configured local model policy or artifact pin changed during generation; the candidate was withheld.",
+                        "world_owner_evidence_unavailable":"The configured World Matrix evidence could not be admitted.",
+                        "world_owner_evidence_changed":"The configured World Matrix evidence changed during the request.",
+                        "compare_held":"Compare withheld the unverified model candidate.",
+                        "comparison_anchor_missing":"The model candidate did not identify both comparison subjects.",
+                        "compass_or_permission_hold":"Compass or the current permissions withheld the answer.",
+                        "local_reasoning_not_permitted":"Local reasoning was not permitted by the current policy.",
+                    }.get(reason,"I could not release a reliable local explanation.")
+                    reply+=detail+" No web, webcam, or external provider was used. Expand Source for the local execution trace."
+    return {"ok":result["ok"],"reply":reply,"content":reply,"presentation_reply":reply,"actions":[],"chips":[],"meta":meta}
+
+
+def _sm_conversational_self_bundle(snapshot, requested, gov, policy, *, sml_packet):
+    """Local companion presentation. Same governance/Compare/receipt discipline
+    as media observation. No model, webcam, training or direct action dispatch."""
+    result = {"ok":False,"reply":"I can't access my private self-state under the current permissions.","status":"denied"}
+    intent = requested["kind"]
+    audit_id = None
+    proposal = None
+    eligible_world_design = False
+    try:
+        if (sml_packet is not None and gov.get("decision")=="ALLOW" and gov.get("allow") is True
+                and gov.get("require_user") is False and isinstance(policy,dict)
+                and policy.get("allowed_tiers",{}).get("tier0") is True):
+            from SarahMemoryCompare import validate_sovereign_agent_packet
+            from SarahMemoryCognitiveServices import govern_interop_broker_request
+            from SarahMemoryLedger import record_governance_receipt, get_governance_receipts
+            env={"protocol":"local","message_type":"observation","bidirectional":False,
+                 "origin":"conversational_self_state","execution_mode":"draft",
+                 "payload":{"read_only":True,"self_only":True}}
+            review=validate_sovereign_agent_packet(env)
+            broker=govern_interop_broker_request(env,{"caller":"api_chat.conversational_self_state"})
+            if (review.get("passed") is True and review.get("direct_execution_allowed") is False
+                    and broker.get("decision")=="ALLOW" and broker.get("allow") is True
+                    and broker.get("require_user") is False and broker.get("direct_execution_allowed") is False):
+                from SarahMemoryCognitiveSelf import conversational_self_evidence, conversational_rem_evidence
+                from SarahMemoryPersonality import present_conversational_self
+                import sys
+                profile=requested.get("profile")
+                evidence={} if profile=="cognitive_runtime" else conversational_self_evidence(snapshot)
+                # Only read an already-resident controller. Never initialize or wake REM here.
+                controller=getattr(sys.modules.get("UnifiedAvatarController"),"_UNIFIED_AVATAR_CONTROLLER_SINGLETON",None)
+                rem=conversational_rem_evidence(controller) if intent in {"dream","wellbeing","activity"} and profile!="cognitive_runtime" else {}
+                # Only an active, client-authorized camera AND the mounted Vision
+                # owner's fresh webcam frame may supply this read-only observation.
+                if requested.get("profile") in ("camera_position","camera_tree","camera_appearance","camera_shirt","camera_hat") and evidence.get("webcamActive") is True:
+                    camera={"fresh":False}
+                    try:
+                        rec=_get_latest_appvision_frame_for_chat(max_age_s=5)
+                        owner=_sm_get_appvision_proxy_from_flask_routes() or _sm_get_appvision_module_for_chat()
+                        if rec and rec.get("source")=="webcam_overlay" and owner:
+                            frame,_=owner._decode_frame({"imageBase64":rec["frame"]})
+                            if frame is not None:
+                                query={"camera_shirt":"What color is my shirt?","camera_appearance":"What color is my shirt?","camera_hat":"What color is my hat?"}.get(requested["profile"],"What objects can you see?")
+                                observation=owner._analyze_frame(query,frame,learning_allowed=False)
+                                camera["fresh"]=True
+                                if requested["profile"]=="camera_tree":
+                                    details=(observation.get("sobje") or {}).get("details") or {}
+                                    camera["tree"]=any(isinstance(d,dict) and str(d.get("label") or "").strip().lower() in ("christmas tree","christmas-tree") and type(d.get("confidence")) in (int,float) and d["confidence"]>=.5 for d in (details.get("detections") or [])[:32])
+                                if requested["profile"] in ("camera_shirt","camera_hat","camera_appearance"):
+                                    # Keep only allowlisted color words from the existing local SOBJE
+                                    # answer, not arbitrary model-generated descriptions or identity.
+                                    answer=str((observation.get("sobje") or {}).get("answer") or "").lower()
+                                    match=re.fullmatch(r"the color of your (?:shirt|hat|cap) looks (black|white|gray|grey|red|orange|yellow|green|blue|purple|pink|brown|cyan|magenta|beige|navy)\.?",answer.strip())
+                                    if match:camera["color"]=match.group(1)
+                                if requested["profile"] in ("camera_position","camera_appearance"):
+                                    face=(observation.get("facial") or {})
+                                    boxes=face.get("faces") or []
+                                    if face.get("ok") and len(boxes)==1 and isinstance(boxes[0],(list,tuple)) and len(boxes[0])==4:
+                                        x,y,w,h=map(float,boxes[0]); height,width=frame.shape[:2]
+                                        if 0<=x<x+w<=width and 0<=y<y+h<=height:
+                                            u,v=(x+w/2)/width,(y+h/2)/height
+                                            camera["position"]=("upper" if v<.33 else "lower" if v>.67 else "middle")+" "+("left" if u<.33 else "right" if u>.67 else "center")
+                    except Exception:
+                        camera={"fresh":False}
+                    evidence["camera"]=camera
+                profile=requested.get("profile")
+                if profile=="cognitive_runtime":
+                    from SarahMemoryCognitiveSelf import conversational_runtime_report
+                    reply,evidence=conversational_runtime_report()
+                else:
+                    reply=present_conversational_self(requested,evidence,rem)
+                eligible_world_design=False
+                if profile in ("world_interest","world_build"):
+                    try:
+                        media=globals().get("_appmedia")
+                        if media is None:import appmedia as media
+                        thread=_sm_cmd_thread_id(request.get_json(silent=True) or {},None)
+                        ref=media._latest_thread_image_reference(thread) if media._local_image_library_access(write=False) else None
+                        if ref:
+                            manifest,_,_,_=media._completed_image_artifact(ref["job_id"],ref["filename"],read_bytes=True)
+                            record=manifest.get("request") or {}
+                            prompt=str(record.get("prompt") or manifest.get("prompt") or "")[:2000].lower()
+                            eligible_world_design=record.get("thread_id")==thread and bool(re.search(r"\b(?:conservatory|greenhouse|botanical pavilion)\b",prompt))
+                        if eligible_world_design:
+                            reply=("That glass conservatory could make a lovely botanical garden. I have the saved artwork's original design prompt. My presentation suggestion is a 3D conservatory. " 
+                                   + ("I've prepared a conservatory blueprint suggestion in Avatar Options. Approve it there to generate a local 3D draft and preview it on the World guest plot." if profile=="world_build" else "Ask me to build this in 3D and add it into the SarahMemory World Matrix when you're ready.") 
+                                   + " The design is an original parametric interpretation of the prompt. I haven't verified a visual match or placed a building yet.")
+                        else:reply="I couldn't establish a matching conservatory blueprint from the current conversation. I can work from a completed local image; my presentation suggestion is to select an available blueprint in Creative Studios."
+                    except Exception:
+                        reply="I couldn't verify the saved image for this conversation. My presentation suggestion is to use Creative Studios to prepare a local 3D draft."
+                from SarahMemoryCognitiveCompass import review_conversation_bearing
+                anchors={"wellbeing":"ready", "activity":"talking World Matrix virtual home research right now", "body":"avatar body",
+                         "hair":"hair avatar", "outfit":"outfit color", "dance":"dance motion",
+                         "fun":"exploring practice", "date":"virtual date", "cook":"kitchen recipe",
+                         "dream":"REM research", "goals":"ambition improve", "confidence":"confidence abilities",
+                         "companionship":"companion trust", "problem_solving":"evidence objective", "personal_style":"presentation suggestion"}
+                profile_anchors={"cognitive_runtime":"cognitive cycle activity continuity", "greeting":"greeting good morning afternoon evening day ready talk", "appearance":"avatar appearance hair outfit", "spatial":"virtual camera avatar eye viewpoint", "clock":"local clock date calendar holiday", "camera_appearance":"webcam face appearance frame", "camera_shirt":"webcam frame shirt color", "camera_hat":"webcam frame hat color", "surroundings":"home observation virtual fixtures eye", "hands":"hands fingers virtual body rig", "food_preference":"virtual meals pasta soup", "cup_status":"cup dining observation", "eating_status":"eating meal", "cooking_status":"cooking kitchen World Matrix", "tv_status":"virtual cinema television TV movie watching playback", "portrait_feedback":"portrait feedback image avatar reference"}
+                bearing=review_conversation_bearing(profile_anchors.get(profile,anchors[intent]),"Local owner: "+intent,reply)
+                if bearing.get("hold_reply") is not False:
+                    return {"ok":False,"reply":"I couldn't confirm that my response stayed on the self-awareness topic.",
+                            "content":"I couldn't confirm that my response stayed on the self-awareness topic.","actions":[],"chips":[],
+                            "meta":{"source":"conversational_self_state","local_only":True,"execution_authority":False,"status":"compass_hold"}}
+                meta={"intent":intent,"evidence_kind":"resident_cognitive_runtime" if profile=="cognitive_runtime" else "bounded_desktop_and_resident_self_state",
+                      "body_reported":bool(evidence.get("body")),"world_reported":bool(evidence.get("world")),
+                      "rem_available":rem.get("available") is True,"learning_allowed":False}
+                if profile=="cognitive_runtime":meta.update(evidence)
+                receipt=record_governance_receipt("self_observation","CONVERSATIONAL_SELF_OBSERVATION",
+                    lane="local",verdict="OBSERVED",risk="low",retention_class="diagnostic",metadata=meta,
+                    summary="Read-only conversational self report; no conversation, appearance colors or REM contents retained.")
+                if (receipt.get("ok") is True and receipt.get("receipt_id") and any(
+                    r.get("receipt_id")==receipt["receipt_id"] and r.get("metadata")==meta and r.get("verdict")=="OBSERVED"
+                    for r in get_governance_receipts(domain="self_observation",event_type="CONVERSATIONAL_SELF_OBSERVATION",limit=8))):
+                    audit_id=receipt["receipt_id"]
+                    result={"ok":True,"reply":reply,"status":"observed" if (evidence.get("runtime_activity_observed") or evidence.get("continuity_observed") or evidence.get("reflection_observed") if profile=="cognitive_runtime" else evidence) else "configured_or_unavailable"}
+                    if intent=="outfit" and requested.get("color"):
+                        proposal=requested["color"]
+                else:
+                    result={"ok":False,"reply":"I couldn't verify my self-state report in the local Ledger, so I'm holding it.","status":"audit_unavailable"}
+    except ValueError:
+        result={"ok":False,"reply":"My local presentation reading wasn't valid or fresh. Please ask again.","status":"invalid_observation"}
+    except Exception:
+        result={"ok":False,"reply":"My local self-awareness information is unavailable right now.","status":"unavailable"}
+    return {"ok":result["ok"],"reply":result["reply"],"content":result["reply"],"presentation_reply":result["reply"],
+            "actions":[],"chips":[],"meta":{"source":"conversational_self_state","intent":intent,
+            "status":result["status"],"audit_id":audit_id,"local_only":True,"network_used":False,
+            "execution_authority":False,"do_not_learn":True,"do_not_persist":True,
+            "answer_mode":"local","effective_mode":"local","outfit_proposal":proposal,
+            "personal_proposal":requested.get("profile") if result["ok"] and audit_id and intent=="personal_style" and (requested.get("profile")!="wave" or (evidence.get("body") or {}).get("compatible") is True) and (requested.get("profile") not in ("world_interest","world_build") or (requested.get("profile")=="world_build" and eligible_world_design)) else None}}
+
+
 @app.route("/api/chat", methods=["GET", "POST"])
 def api_chat():
     """
@@ -9492,6 +10245,50 @@ def api_chat():
                            {"role": "assistant", "content": followup["answer"], "id": followup.get("answer_id", "")}]
             payload = dict(payload, text=text, messages=history + [{"role": "user", "content": text}])
 
+        media_control = None if world_target or followup is not None else _sm_media_control_request(text)
+        media_intent = "" if media_control or world_target or followup is not None else _sm_media_playback_question(text)
+        raw_media_context = payload.pop("media_comparison_context", None)
+        contextual_media = (not world_target and followup is None and not media_intent
+                            and raw_media_context is not None and _sm_media_comparison_followup_question(text))
+        if contextual_media:
+            media_intent = "world_comparison"
+        media_comparison_context = _sm_media_comparison_context(raw_media_context) if contextual_media else None
+        media_observation = payload.pop("media_observation", None)
+        self_observation = payload.pop("self_observation", None)
+        self_request = None
+        if not world_target and not media_intent and not media_control and followup is None:
+            try:
+                from SarahMemoryCognitiveSelf import classify_conversational_self
+                self_request = classify_conversational_self(text)
+            except Exception:
+                pass
+        if self_request:
+            from urllib.parse import urlsplit
+            host = urlsplit("//" + request.host).hostname
+            origin = request.headers.get("Origin")
+            if (request.remote_addr not in {"127.0.0.1","::1","::ffff:127.0.0.1"}
+                    or host not in {"127.0.0.1","localhost","::1"}
+                    or any(request.headers.get(h) for h in ("Forwarded","X-Forwarded-For","X-Forwarded-Host","X-Forwarded-Proto","X-SarahMemory-Agent-Id","X-SarahMemory-Agent-Signature","X-SarahMemory-Passport-Id","X-SarahMemory-Return-Nonce"))
+                    or (origin and origin != request.host_url.rstrip("/"))
+                    or request.headers.get("Sec-Fetch-Site","same-origin") not in {"same-origin","none"}):
+                return jsonify({"ok":False,"error":"self_observation_local_only"}),403
+            payload = {k:payload[k] for k in ("conversation_id","thread_id","communication_target") if k in payload}
+            payload.update(text=text,lane="local",local_only=True,external_api_allowed_by_ui_lane=False)
+            intent,tone,complexity,avatar_request="question","","",False
+        if media_intent:
+            from urllib.parse import urlsplit
+            host = urlsplit("//" + request.host).hostname
+            origin = request.headers.get("Origin")
+            if (request.remote_addr not in {"127.0.0.1","::1","::ffff:127.0.0.1"}
+                    or host not in {"127.0.0.1","localhost","::1"}
+                    or any(request.headers.get(h) for h in ("Forwarded","X-Forwarded-For","X-Forwarded-Host","X-Forwarded-Proto","X-SarahMemory-Agent-Id","X-SarahMemory-Agent-Signature","X-SarahMemory-Passport-Id","X-SarahMemory-Return-Nonce"))
+                    or (origin and origin != request.host_url.rstrip("/"))
+                    or request.headers.get("Sec-Fetch-Site","same-origin") not in {"same-origin","none"}):
+                return jsonify({"ok":False,"error":"media_player_local_only"}),403
+            payload = {k:payload[k] for k in ("conversation_id","thread_id","communication_target") if k in payload}
+            payload.update(text=text,lane="local",local_only=True,external_api_allowed_by_ui_lane=False)
+            intent,tone,complexity,avatar_request="question","","",False
+
         try:
             import SarahMemoryGlobals as G  # type: ignore
             payload_lane = _sm_chat_requested_answer_mode(payload, text)
@@ -9514,7 +10311,7 @@ def api_chat():
 
         # Reserve math without evaluating it. The existing governor remains
         # authoritative, and no pre-governor calculation or release occurs.
-        math_claim = {} if world_target or followup is not None else _sm_math_claim(text, _sm_normalize_conversation_history(payload))
+        math_claim = {} if world_target or media_control or media_intent or self_request or followup is not None else _sm_math_claim(text, _sm_normalize_conversation_history(payload))
 
         field_papers = not world_target and bool(re.match(r"^field\s+papers\b", text, re.I))
         # Lazily load existing diagnostic owner only on non-math chat traffic.
@@ -9538,11 +10335,19 @@ def api_chat():
             neoskymatrix=neoskymatrix,
             developersmode=developersmode,
         )
+        # Scoped to this request, never shared across users or threads.
+        g.sm_conversation_history = [] if world_target or self_request or media_control or media_intent or followup is not None else context_packet.get('messages', [])
         if world_target:
             context_packet.setdefault("meta", {}).update(communication_target="world_avatar", do_not_learn=True, do_not_persist=True)
         if followup is not None:
             context_packet.setdefault("meta", {}).update(do_not_learn=True, do_not_persist=True, contextual_followup=True)
-        if math_claim.get("claimed"):
+        if media_control or media_intent or self_request:
+            context_packet.setdefault("meta",{}).update(do_not_learn=True,do_not_persist=True)
+            ingress_route={"ok":True,"route_id":"chat.general","domain":"chat","action":"general_reply",
+                           "target_module":"SarahMemoryReply","transport_target":"/api/chat","intent_hint":"chat",
+                           "confidence":1.0,"entities":{},"normalized_text":text,"source":"conversational_self_state" if self_request else "media_playback_observation",
+                           "needs_discovery":False,"route_trace":[]}
+        elif math_claim.get("claimed"):
             # Reuse the existing chat.general route (read-only, no discovery).
             ingress_route={"ok":True,"route_id":"chat.general","domain":"chat","action":"general_reply",
                            "target_module":"SarahMemoryReply","transport_target":"/api/chat","intent_hint":"math",
@@ -9558,6 +10363,9 @@ def api_chat():
                              "source": "explicit_conversation_followup", "needs_discovery": False, "route_trace": []}
         context_packet.setdefault("meta", {})["ingress_route"] = ingress_route
         context_packet["meta"]["proposed_action"] = _sm_proposed_action_from_ingress(ingress_route)
+        if media_control:
+            context_packet["meta"]["proposed_action"].update(action=media_control["command"],target="media_player",
+                touches_network=media_control["command"] in {"search","choose"})
         try:
             memory_governance_spec = _sm_v07_memory_classify(text)
             if str(memory_governance_spec.get("kind") or "") == "write":
@@ -9577,11 +10385,20 @@ def api_chat():
         # SARAHMEMORY REALITY PATCH 2026-07-23:
         # Build read-only SEL/QIST/fast-lane metadata early so normal answers stay fast
         # while action/model/security requests carry an auditable governance contract.
-        reality_flow = _sm_build_reality_flow_metadata(text, context_packet, local_only=local_only)
+        # Strictly classified, local presentation requests are drafts, not host
+        # filesystem actions. Review the actual proposed scope while the SML
+        # ingress below retains original text. Never project world-build requests.
+        governance_text = text
+        if self_request and self_request.get("kind") == "personal_style" and self_request.get("profile") not in ("world_build", "world_interest"):
+            governance_text = "Provide a read-only local virtual avatar presentation suggestion."
+            context_packet["meta"]["presentation_scope"] = self_request.get("profile")
+        if self_request and self_request.get("kind")=="activity" and self_request.get("profile") in {"home_body","home_space","desk_chair","keyboard","home_tree","camera_call","camera_position","camera_tree","camera_identity","greeting","appearance","spatial","clock","camera_appearance","camera_shirt","camera_hat","cognitive_runtime"}:
+            governance_text = "Provide a read-only local virtual avatar activity and World Matrix observation."
+        reality_flow = _sm_build_reality_flow_metadata(governance_text, context_packet, local_only=local_only)
         context_packet["meta"]["reality_flow"] = reality_flow
         if not intent and str(ingress_route.get("intent_hint") or "").strip():
             intent = str(ingress_route.get("intent_hint") or "").strip()
-        if world_target or field_papers or math_claim.get("claimed"):
+        if world_target or media_control or media_intent or self_request or field_papers or math_claim.get("claimed") or _sm_cmd_unspecified_image(text) or _sm_cmd_is_generated_image_observation(text):
             frame_rec = None  # World observations and typed math do not capture camera/desktop frames.
         else:
             context_packet, frame_rec = _attach_cached_or_inline_vision_frame(payload, context_packet, user_text=text)
@@ -9622,7 +10439,7 @@ def api_chat():
         # Time/date/year and identity/avatar/selfhood are routed to domain owners
         # before any model-memory or generic fast-answer fallback can respond.
 
-        if not world_target and not field_papers and followup is None and not math_claim.get("claimed"):
+        if not world_target and not media_control and not media_intent and not self_request and not field_papers and followup is None and not math_claim.get("claimed"):
             session_speaker_bundle = _sm_try_session_speaker_bundle(text, context_packet=context_packet)
             if isinstance(session_speaker_bundle, dict):
                 return jsonify(_sm_attach_reality_meta(session_speaker_bundle, locals().get("reality_flow"))), 200
@@ -9671,7 +10488,7 @@ def api_chat():
             if _sm_module_approved("SarahMemoryCognitiveServices", capability="governor"):
                 from SarahMemoryCognitiveServices import govern_request  # type: ignore
                 gov = govern_request(
-                    text,
+                    governance_text,
                     caller="api_chat",
                     caller_context=context_packet,
                     user_present=True,
@@ -9735,6 +10552,18 @@ def api_chat():
                 context_packet.setdefault("meta", {})["sml"] = _sm_sml_summary(sml_packet)
             except Exception:
                 pass
+
+        if media_control:
+            g.sm_r14_memory_allowed = False
+            return jsonify(_sm_media_control_bundle(media_control,payload,gov,routing_policy,local_only=local_only,safe_mode=safe_mode)),200
+
+        if self_request:
+            g.sm_r14_memory_allowed = False
+            return jsonify(_sm_attach_reality_meta(_sm_conversational_self_bundle(self_observation,self_request,gov,routing_policy,sml_packet=sml_packet),locals().get("reality_flow"))),200
+
+        if media_intent:
+            g.sm_r14_memory_allowed = False
+            return jsonify(_sm_media_chat_bundle(media_observation,media_intent,gov,routing_policy,comparison_context=media_comparison_context,contextual=contextual_media)),200
 
         if math_claim.get("claimed"):
             g.sm_r14_memory_allowed = False
@@ -10210,6 +11039,9 @@ def api_chat():
             which is local/offline-safe.
             """
             if payload_lane in {"web", "api"}:
+                return None
+            from SarahMemorySMLProtocol import sml_conversation_dependent
+            if sml_conversation_dependent(text, context_packet.get("messages", [])):
                 return None
             try:
                 import SarahMemoryResearch as _SMResearch  # type: ignore
@@ -11261,7 +12093,7 @@ def _sm_chat_source_execution_trace(response, payload, request_id=None, duration
         record = {k: row.get(k) for k in ("stage", "outcome", "decision", "duration_ms")}
         fields = {"web_attempts": ("host", "outcome", "http_status"),
                   "provider_attempts": ("provider", "outcome", "model", "duration_ms", "candidate_received", "cached", "token_usage"),
-                  "model_attempts": ("provider", "reason", "model", "selected_model", "stage", "fallback_safe", "duration_ms", "ok"),
+                  "model_attempts": ("provider", "reason", "model", "selected_model", "stage", "fallback_safe", "duration_ms", "ok", "output_tokens", "output_limit", "thinking_suppression_requested"),
                   "model_passes": ("model", "digest", "role", "response_sha256", "prompt_tokens", "output_tokens", "duration_ms")}
         for key, names in fields.items():
             if isinstance(row.get(key), list):
@@ -15393,10 +16225,22 @@ def api_files_analyze_phase1_contract():
     except Exception:
         content_bytes = b""
         text_preview = ""
+    length=len(content_bytes)
+    if getattr(request,"mimetype","")=="multipart/form-data":
+        if "sarah.file_payload" not in request.environ:
+            return jsonify({"ok":False,"error":"upload_inspection_required"}),403
+        part=request.files["file"]
+        filename=part.filename
+        mime=part.mimetype or "application/octet-stream"
+        length=part.stream.seek(0,2)
+        part.stream.seek(0)
+        if mime.startswith("text/") or filename.lower().endswith((".txt",".md",".json",".csv",".py",".ts",".tsx",".js",".html",".css")):
+            text_preview=part.stream.read(12000).decode("utf-8","ignore")
+            part.stream.seek(0)
     analysis = {
         "filename": filename,
         "mime": mime,
-        "size_bytes": len(content_bytes),
+        "size_bytes": length,
         "text_preview_chars": len(text_preview),
         "local_analysis_only": True,
         "saved": False,

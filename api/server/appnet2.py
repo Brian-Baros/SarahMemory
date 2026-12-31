@@ -418,6 +418,11 @@ def _decode_key_material(value: str) -> bytes:
     if not text:
         return b""
     if prefix == "hex":
+        try:
+            return bytes.fromhex(text)
+        except ValueError:
+            return b""
+    if not prefix and len(text) in (64, 128) and all(ch in "0123456789abcdefABCDEF" for ch in text):
         return bytes.fromhex(text)
     if prefix in ("ed25519", "base64", "b64"):
         try:
@@ -532,9 +537,18 @@ def net2_node_register():
         cur = con.cursor()
         now = _now()
 
-        # housekeeping
+        # Preserve registered key material across heartbeats, and never replace
+        # another identity's enrolled key using only a broker API credential.
+        cur.execute("BEGIN IMMEDIATE")
         _purge_expired_challenges(cur)
-
+        cur.execute("SELECT pubkey FROM net2_nodes WHERE node_id=?", (node_id,))
+        previous = cur.fetchone()
+        old_key = str(previous[0] or "") if previous else ""
+        if old_key and pubkey and old_key != pubkey:
+            old_bytes, new_bytes = _decode_key_material(old_key), _decode_key_material(pubkey)
+            if not old_bytes or old_bytes != new_bytes:
+                return _err("Registered key differs; governed key rotation required", 409)
+        pubkey = old_key or pubkey
         cur.execute(
             "INSERT INTO net2_nodes(node_id,pubkey,created_ts,last_ts,meta_json) VALUES(?,?,?,?,?) "
             "ON CONFLICT(node_id) DO UPDATE SET pubkey=excluded.pubkey, last_ts=excluded.last_ts, meta_json=excluded.meta_json",
@@ -584,7 +598,9 @@ def net2_node_challenge():
 
         # housekeeping
         purged = _purge_expired_challenges(cur)
-
+        cur.execute("SELECT 1 FROM net2_nodes WHERE node_id=?", (node_id,))
+        if not cur.fetchone():
+            return _err("Unknown registered node", 404)
         cur.execute(
             "INSERT INTO net2_challenges(id,node_id,nonce,created_ts,expires_ts,used) VALUES(?,?,?,?,?,0)",
             (cid, node_id, nonce, now, expires),
@@ -694,7 +710,9 @@ def net2_node_attest():
         if not verified:
             _arile_api_emit("node_attestation_failed", "SarahNet node challenge signature verification failed.", severity=0.84, node_id=node_id, challenge_id=challenge_id, detail=verify_detail)
             return _err("Node attestation proof verification failed", 403, attested=False, verified=False, detail=verify_detail)
-        cur.execute("UPDATE net2_challenges SET used=1 WHERE id=? AND node_id=?", (challenge_id, node_id))
+        cur.execute("UPDATE net2_challenges SET used=1 WHERE id=? AND node_id=? AND used=0 AND expires_ts>=?", (challenge_id, node_id, _now()))
+        if cur.rowcount != 1:
+            return _err("Challenge expired or already used", 409)
         cur.execute("UPDATE net2_nodes SET last_ts=? WHERE node_id=?", (_now(), node_id))
         con.commit()
         return _ok(attested=True, verified=True, algorithm="ed25519", node_id=node_id, challenge_id=challenge_id, purged=purged, verification=verify_detail)

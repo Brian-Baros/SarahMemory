@@ -4497,6 +4497,18 @@ def self_simulation_learning_submit():
     global _SIMULATION_LAST_SUBMIT
     if not _simulation_learning_local(write=True): return jsonify({'ok':False,'error':'local_learning_authorization_required'}),403
     data=request.get_json(silent=True)
+    if type(data) is dict and set(data)=={"pqc_test","consent"} and data.get("pqc_test") is True and data.get("consent") is True:
+        if not _SIMULATION_LEARNING_LOCK.acquire(blocking=False):return jsonify({"ok":False,"error":"learning_busy"}),429
+        try:
+            now=_theme_time.monotonic()
+            if _SIMULATION_LAST_SUBMIT and now-_SIMULATION_LAST_SUBMIT<30:return jsonify({"ok":False,"error":"learning_rate_limit_30_seconds"}),429
+            _SIMULATION_LAST_SUBMIT=now
+            from SarahMemoryQuantumSafe import run_pqc_provider_self_test
+            result=run_pqc_provider_self_test(user_approved=True)
+            # This is proof of provider behavior, not evidence promotion or execution.
+            response=jsonify(result);response.headers["Cache-Control"]="no-store";return response
+        except Exception:return jsonify({"ok":False,"error":"pqc_provider_test_unavailable"}),503
+        finally:_SIMULATION_LEARNING_LOCK.release()
     if type(data) is not dict or set(data) not in ({'summary','actions','consent'},{'summary','weights','consent'}) or data.get('consent') is not True:
         return jsonify({'ok':False,'error':'explicit_consent_and_candidate_required'}),400
     if not _SIMULATION_LEARNING_LOCK.acquire(blocking=False): return jsonify({'ok':False,'error':'learning_busy'}),429
@@ -4539,7 +4551,7 @@ def self_theme_activity():
         origin = request.headers.get("Origin")
         local = (request.remote_addr in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
                  and host in {"127.0.0.1", "localhost", "::1"}
-                 and not any(request.headers.get(h) for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host"))
+                 and not any(request.headers.get(h) for h in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"))
                  and (not origin or origin == request.host_url.rstrip("/"))
                  and request.headers.get("Sec-Fetch-Site", "same-origin") in {"same-origin", "none"})
     except Exception:
@@ -4664,7 +4676,23 @@ def self_theme_activity():
             maintenance["audit"] = audit
     except Exception:
         pass
+    workloads = resources = None
+    try:
+        fn = getattr(modules["Diagnostics"], "get_theme_work_snapshot", None)
+        if callable(fn):
+            workloads = fn()
+    except Exception:
+        pass
+    try:
+        fn = getattr(modules["Compass"], "cognitive_workload_status", None)
+        if callable(fn):
+            status = fn()
+            if status.get("in_process_only") is True and status.get("execution_authority") is False:
+                resources = {key: status.get(key) for key in ("lane", "foreground", "foreground_grace", "leases")}
+    except Exception:
+        pass
     result = {"ok": True, "activityEpoch": _THEME_ACTIVITY_EPOCH, "circuits": circuits, "maintenance": maintenance,
+              "workloads": workloads, "resources": resources,
               "coreEntries": core_entries,
               "diagnostics": diagnostics,
               "memoryOps": memory_ops, "sampleCommits": sample_commits, "organs": {name: module is not None for name, module in modules.items()},

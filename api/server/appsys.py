@@ -255,6 +255,7 @@ def _operator_authorize_filesystem(
     rollback_plan: str = "Use the operation-specific reversible path when available; otherwise stop and report verification failure.",
     reason: str = "User-requested filesystem/domain mutation through appsys.",
     force_explicit_confirmation: bool = False,
+    upload_parts=None,
 ) -> Dict[str, Any]:
     """Authorize a domain-owned filesystem mutation through OperatorCore."""
     payload = data if isinstance(data, dict) else {}
@@ -284,6 +285,22 @@ def _operator_authorize_filesystem(
             "touches_filesystem": True,
             "apply": True,
         }
+        if upload_parts is not None and operation in ("upload","ingest_learning"):
+            import SarahMemoryGlobals as settings
+            downloads=Path(settings.DOWNLOADS_DIR)
+            target=downloads/("ingest" if operation=="ingest_learning" else ".")
+            if (downloads.is_symlink() or target.is_symlink() or target.resolve()==_get_base_dir()
+                    or not target.resolve().is_relative_to(_get_base_dir()) or clean_paths!=[str(target.resolve())]):
+                raise PermissionError("Invalid upload directory")
+            parts=[]
+            for part in upload_parts:
+                part.stream.seek(0)
+                digest=hashlib.sha256()
+                for block in iter(lambda:part.stream.read(1024*1024),b""):
+                    digest.update(block)
+                parts.append({"size":part.stream.tell(),"sha256":digest.hexdigest()})
+                part.stream.seek(0)
+            proposed["expected_witness"]={"parts":parts}
         return fn(
             f"Filesystem operation {operation}: {', '.join(clean_paths)[:1200]}",
             origin="api.server.appsys",
@@ -678,6 +695,85 @@ def files_rename():
         return _err("Rename failed", 500, detail=str(e))
 
 
+def _save_upload_part(part, folder: Path, witness):
+    """Stage and compare with the authorized input. OperatorCore reads back the final file."""
+    import tempfile
+    name = _sanitize_filename(part.filename or "file.bin")
+    if (not name or name in {".", ".."} or ":" in name or name.rstrip(". ")!=name
+            or _re.match(r"(?i)^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)",name)):
+        raise ValueError("Invalid upload filename")
+    local_form = request.environ.get("sarah.file_boundary") is True
+    if local_form and "sarah.file_payload" not in request.environ:
+        raise PermissionError("Missing upload inspection")
+    # Existing remote and legacy controls still apply. Zero means no local default ceiling.
+    policy = os.environ.get("SARAHMEMORY_MAX_UPLOAD_BYTES")
+    limit = int(policy or (0 if local_form else 200 * 1024 * 1024))
+    if limit < 0:
+        raise ValueError("Invalid SARAHMEMORY_MAX_UPLOAD_BYTES")
+    expected = part.stream.seek(0,2)
+    part.stream.seek(0)
+    if limit and expected > limit:
+        raise OverflowError("Upload exceeds configured byte policy")
+    digest = hashlib.sha256()
+    written = 0
+    stage = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="wb", prefix=".sm-upload-", suffix=".part",
+                                         dir=str(folder), delete=False) as out:
+            stage = Path(out.name)
+            for block in iter(lambda: part.stream.read(1024*1024), b""):
+                written += len(block)
+                if written > expected or out.write(block) != len(block):
+                    raise OSError("Incomplete upload write")
+                digest.update(block)
+            out.flush()
+            os.fsync(out.fileno())
+        if written != expected or stage.stat().st_size != expected:
+            raise OSError("Upload length verification failed")
+        if witness!={"size":written,"sha256":digest.hexdigest()}:
+            raise OSError("Upload digest verification failed")
+        while True:
+            destination=_unique_path_in_dir(folder,name)
+            if destination.is_symlink():
+                raise PermissionError("Invalid upload destination")
+            relative=str(destination.relative_to(_get_base_dir()))
+            stamp=stage.stat().st_mtime
+            try:
+                if os.name=="nt":
+                    # On Windows rename fails when the destination already exists.
+                    os.rename(stage,destination)
+                else:
+                    os.link(stage,destination)
+                break
+            except FileExistsError:
+                continue
+        return destination, {"name":destination.name,"path":relative,"size":written,
+                             "sha256":digest.hexdigest(),"modified":float(stamp)}
+    finally:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+
+
+def _save_authorized_uploads(parts, folder, auth, event):
+    saved=[]
+    paths=[]
+    for index,part in enumerate(parts):
+        try:
+            witness=auth["contract"]["expected_witness"]["parts"][index]
+            destination, receipt=_save_upload_part(part, folder, witness)
+            saved.append(receipt)
+            paths.append(str(destination))
+            log_file_event(event,str(destination),details={"size":receipt["size"],"sha256":receipt["sha256"]})
+        except Exception as exc:
+            code=413 if isinstance(exc,OverflowError) else 403 if isinstance(exc,PermissionError) else (
+                400 if isinstance(exc,ValueError) else 507 if getattr(exc,"errno",0)==28 else 500)
+            reason=str(exc) if code in (400,413) else "Insufficient upload storage" if code==507 else "Upload failed verification or storage"
+            logger.exception("Upload failed after %d verified files",len(saved))
+            audit=_operator_record_filesystem_result(auth,{"saved":saved,"error":reason},verified=False)
+            return paths,saved,_err(reason,code,saved=saved,count=len(saved),operator_audit=audit)
+    return paths,saved,None
+
+
 @bp.post("/api/files/upload")
 def files_upload():
     """Multipart + JSON base64 fallback upload. Saves to BASE_DIR/downloads with SHA256."""
@@ -690,7 +786,7 @@ def files_upload():
     files = []
     try:
         if request.files:
-            files = request.files.getlist("files") or [request.files.get("file")]
+            files = request.files.getlist("files") or request.files.getlist("file")
             files = [f for f in files if f and getattr(f, "filename", "")]
     except Exception:
         files = []
@@ -717,51 +813,17 @@ def files_upload():
     if not files:
         return _err("No files uploaded", 400)
 
-    max_bytes = int(os.getenv("SARAHMEMORY_MAX_UPLOAD_BYTES", str(200 * 1024 * 1024)))
-    auth = _operator_authorize_filesystem("upload", [str(dl_dir)], request.get_json(silent=True) or {}, rollback_plan="Delete only partially/newly uploaded files if verification fails.")
+    auth = _operator_authorize_filesystem("upload", [str(dl_dir)], request.get_json(silent=True) or {}, rollback_plan="Delete only partially/newly uploaded files if verification fails.", upload_parts=files)
     if not auth.get("domain_execution_authorized"):
         return _operator_block_response(auth, "upload")
-    saved = []
-
-    for f in files:
-        try:
-            orig_name = _sanitize_filename(getattr(f, "filename", "") or "file.bin")
-            dst_path = _unique_path_in_dir(dl_dir, orig_name)
-
-            sha256 = hashlib.sha256()
-            total = 0
-            with open(dst_path, "wb") as out_f:
-                while True:
-                    chunk = f.stream.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_bytes:
-                        out_f.close()
-                        try:
-                            dst_path.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                        return _err(f"Upload too large (max {max_bytes} bytes)", 413)
-                    sha256.update(chunk)
-                    out_f.write(chunk)
-
-            st = _safe_stat(str(dst_path))
-            result = {
-                "name": dst_path.name,
-                "path": str(dst_path.relative_to(_get_base_dir())),
-                "size": int(st.get("size", 0)),
-                "sha256": sha256.hexdigest(),
-                "modified": float(st.get("mtime", 0)),
-            }
-            saved.append(result)
-            log_file_event("upload", str(dst_path), details={"size": total, "sha256": result["sha256"]})
-        except Exception as e:
-            logger.exception("Upload failed")
-            return _err(f"Upload failed: {e}", 500)
+    _,saved,error=_save_authorized_uploads(files,dl_dir,auth,"upload")
+    if error is not None:
+        return error
 
     verified = bool(saved) and all(Path(_get_base_dir(), str(item.get("path") or "")).exists() for item in saved)
-    audit = _operator_record_filesystem_result(auth, {"saved": saved, "count": len(saved)}, verified=verified)
+    audit = _operator_record_filesystem_result(auth, {"ok":verified, "executed":bool(saved), "saved":saved, "count":len(saved)}, verified=verified)
+    if not audit.get("verified"):
+        return _err("Uploaded file verification failed. Review the saved paths before retrying.",409,saved=saved,operator_audit=audit)
     return _ok(saved=saved, count=len(saved), operator_audit=audit)
 
 
@@ -797,7 +859,7 @@ def ingest_eat_this():
     files = []
     try:
         if request.files:
-            files = request.files.getlist("files") or [request.files.get("file")]
+            files = request.files.getlist("files") or request.files.getlist("file")
             files = [f for f in files if f and getattr(f, "filename", "")]
     except Exception:
         files = []
@@ -808,7 +870,7 @@ def ingest_eat_this():
         "ingest_learning", [str((_downloads_dir() / "ingest").resolve())], {"confirm": True},
         risk_level="TIER_2_BOUNDED_LOCAL_OPERATION",
         rollback_plan="Uploaded ingest artifacts may be removed; learned rows remain subject to governed dataset provenance/cleanup rules.",
-        reason="Explicit local EAT THIS command requests bounded durable learning from supplied files.",
+        reason="Explicit local EAT THIS command requests bounded durable learning from supplied files.", upload_parts=files,
     )
     if not auth.get("domain_execution_authorized"):
         return _operator_block_response(auth, "ingest_learning")
@@ -817,48 +879,9 @@ def ingest_eat_this():
     ingest_dir = (_downloads_dir() / "ingest").resolve()
     ingest_dir.mkdir(parents=True, exist_ok=True)
 
-    max_bytes = int(os.getenv("SARAHMEMORY_MAX_UPLOAD_BYTES", str(200 * 1024 * 1024)))
-    saved_paths = []
-    saved_meta = []
-
-    for f in files:
-        try:
-            orig_name = _sanitize_filename(getattr(f, "filename", "") or "file.bin")
-            dst_path = _unique_path_in_dir(ingest_dir, orig_name)
-
-            sha256 = hashlib.sha256()
-            total = 0
-            with open(dst_path, "wb") as out_f:
-                while True:
-                    chunk = f.stream.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > max_bytes:
-                        out_f.close()
-                        try:
-                            dst_path.unlink(missing_ok=True)
-                        except Exception:
-                            pass
-                        return _err(f"Upload too large (max {max_bytes} bytes)", 413)
-                    sha256.update(chunk)
-                    out_f.write(chunk)
-
-            st = _safe_stat(str(dst_path))
-            rel_path = str(dst_path.relative_to(_get_base_dir()))
-            saved_paths.append(str(dst_path))
-            saved_meta.append({
-                "name": dst_path.name,
-                "path": rel_path,
-                "size": int(st.get("size", 0)),
-                "sha256": sha256.hexdigest(),
-                "modified": float(st.get("mtime", 0)),
-            })
-
-            log_file_event("eat_this_upload", str(dst_path), details={"size": total, "sha256": sha256.hexdigest()})
-        except Exception as e:
-            logger.exception("EatThis upload failed")
-            return _err(f"Upload failed: {e}", 500)
+    saved_paths,saved_meta,error=_save_authorized_uploads(files,ingest_dir,auth,"eat_this_upload")
+    if error is not None:
+        return error
 
     # Learn from files immediately (no indexing required)
     learned = 0
@@ -875,11 +898,17 @@ def ingest_eat_this():
         errors.append(f"{type(e).__name__}: {e}")
         logger.exception("EatThis learning failed")
 
-    verified = not errors and learned >= 0
-    audit = _operator_record_filesystem_result(auth, {"ingested": True, "learned": learned, "files": saved_meta, "errors": errors}, verified=verified)
+    verified = not errors and all(bool(item.get("sha256")) for item in saved_meta)
+    audit = _operator_record_filesystem_result(auth, {"ok":verified,"executed":bool(saved_meta),"ingested": True, "learned": learned, "files": saved_meta, "errors": errors,
+        "knowledge_verified":False,"review_only":True}, verified=verified)
+    if not audit.get("verified"):
+        return _err("Ingest or saved file verification failed. Review the saved paths before retrying.",409,
+                    saved=saved_meta,errors=errors,operator_audit=audit)
     return _ok(
         ingested=True,
         learned=learned,
+        knowledge_verified=False,
+        review_only=True,
         files=saved_meta,
         errors=errors,
         operator_audit=audit,

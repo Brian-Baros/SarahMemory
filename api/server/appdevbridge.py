@@ -411,10 +411,17 @@ def _read_json_with_diagnostics(path: str) -> Tuple[Dict[str, Any], Dict[str, An
 
 def _write_text(path: str, text: str) -> None:
     _ensure_dir(os.path.dirname(path))
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as f:
-        f.write(text or "")
-    os.replace(tmp, path)
+    import tempfile, stat
+    if os.path.islink(path):raise PermissionError("write_target_symlink_denied")
+    mode=stat.S_IMODE(os.stat(path).st_mode) if os.path.isfile(path) else None
+    fd,tmp=tempfile.mkstemp(prefix=".devbridge-",suffix=".tmp",dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8",newline="") as f:
+            f.write(text or "");f.flush();os.fsync(f.fileno())
+        if mode is not None:os.chmod(tmp,mode)
+        os.replace(tmp,path)
+    finally:
+        if os.path.exists(tmp):os.unlink(tmp)
 
 
 def _read_text(path: str) -> str:
@@ -561,8 +568,10 @@ def _safe_project_relpath(path_value: str) -> str:
             continue
         if part == "..":
             raise ValueError("target_path_traversal_detected")
-        # Windows reserved separators are already normalized; keep filenames
-        # otherwise intact so existing project naming is preserved.
+        # Reject Windows device aliases, alternate data streams and ambiguous
+        # trailing-dot names; these are not legitimate project source targets.
+        if ":" in part or part.endswith(".") or any(ord(c)<32 for c in part) or re.fullmatch(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?",part):
+            raise ValueError("target_path_reserved_or_ambiguous")
         parts.append(part)
     rel = "/".join(parts)
     if not rel:
@@ -576,8 +585,8 @@ def _safe_project_path(path_value: str) -> Tuple[str, str]:
     rel = _safe_project_relpath(path_value)
     root = _project_root()
     final = os.path.abspath(os.path.join(root, rel))
-    if not final.startswith(root + os.sep) and final != root:
-        raise ValueError("target_path_outside_project")
+    if not _path_inside(final,root) or os.path.normcase(os.path.realpath(final))!=os.path.normcase(final):
+        raise ValueError("target_path_outside_project_or_link")
     return rel, final
 
 
@@ -709,7 +718,7 @@ def _path_policy_for_candidate(rel: str, *, allow_create: bool = False, expected
         checks.append("sandbox_zone")
     if info["zone"] in {"driver", "addon", "mod"}:
         warnings.append("runtime_extension_zone_requires_manifest_validation_before_activation")
-    if arile_is_protected_core_file(rel):
+    if arile_is_protected_core_file(rel) or os.path.basename(rel).lower() in {"sarahmemoryapi.py","sarahmemoryglobals.py","sarahmemoryarile.py"}:
         errors.append("direct_patch_blocked_by_arile_policy")
         warnings.append("SarahMemoryARILE.py/SarahMemoryGlobals.py require protected-core manual promotion or ARILE overlay lane; DevBridge direct apply is blocked.")
         _arile_emit_devbridge("protected_core_stage_attempt", f"DevBridge staging blocked for protected core file: {rel}", target_path=rel)
@@ -799,6 +808,8 @@ def _path_check_report(data: Dict[str, Any], *, route: str = "POST /api/devbridg
 def _stage_files(stage_id: str, files: List[Dict[str, Any]], source: str = "import-response") -> Dict[str, Any]:
     stage_id = _sanitize_id(stage_id, "stage")
     stage_dir = os.path.join(_subdir("staged"), stage_id)
+    if os.path.normcase(os.path.realpath(stage_dir))!=os.path.normcase(os.path.abspath(stage_dir)):
+        raise PermissionError("stage_directory_link_denied")
     _ensure_dir(stage_dir)
     staged: List[Dict[str, Any]] = []
     for idx, item in enumerate(files[:MAX_FILES_PER_STAGE], start=1):
@@ -806,6 +817,7 @@ def _stage_files(stage_id: str, files: List[Dict[str, Any]], source: str = "impo
         content = str(item.get("content") or "")
         safe_name = f"{idx:03d}__{_sanitize_filename(rel.replace('/', '__'), 'file.txt')}"
         staged_path = os.path.join(stage_dir, safe_name)
+        if os.path.islink(staged_path):raise PermissionError("stage_file_link_denied")
         _write_text(staged_path, content)
         policy = _path_policy_for_candidate(
             rel,
@@ -850,8 +862,8 @@ def _stage_manifest(stage_id: str) -> Dict[str, Any]:
 def _path_inside(child: str, parent: str) -> bool:
     """Return True when child is equal to or inside parent after normalization."""
     try:
-        child_abs = os.path.abspath(child)
-        parent_abs = os.path.abspath(parent)
+        child_abs = os.path.realpath(os.path.abspath(child))
+        parent_abs = os.path.realpath(os.path.abspath(parent))
         common = os.path.commonpath([child_abs, parent_abs])
         return common == parent_abs
     except Exception:
@@ -904,7 +916,9 @@ def _validate_manifest_integrity(stage_id: str, manifest: Dict[str, Any]) -> Dic
     if len(files) > MAX_FILES_PER_STAGE:
         result["ok"] = False
         result["errors"].append("manifest_too_many_files")
+        return result
 
+    targets=set()
     for idx, item in enumerate(files, start=1):
         file_result: Dict[str, Any] = {
             "index": idx,
@@ -926,6 +940,10 @@ def _validate_manifest_integrity(stage_id: str, manifest: Dict[str, Any]) -> Dic
             rel, target_abs = _safe_project_path(target_raw)
             file_result["target_path"] = rel
             file_result["target_abs"] = target_abs
+            key=os.path.normcase(rel)
+            if key in targets:
+                file_result["ok"]=False;file_result["errors"].append("duplicate_target")
+            targets.add(key)
             if not _path_inside(target_abs, project_root):
                 file_result["ok"] = False
                 file_result["errors"].append("target_outside_project_root")
@@ -940,14 +958,19 @@ def _validate_manifest_integrity(stage_id: str, manifest: Dict[str, Any]) -> Dic
         if not staged_abs or not os.path.isfile(staged_abs):
             file_result["ok"] = False
             file_result["errors"].append("staged_file_missing")
-        elif not _path_inside(staged_abs, stage_root):
+        elif not _path_inside(staged_abs,stage_root) or os.path.realpath(staged_abs)!=staged_abs or os.path.realpath(stage_root)!=stage_root:
             file_result["ok"] = False
             file_result["errors"].append("staged_file_outside_stage_dir")
         else:
             file_result["checks"].append("staged_file_inside_stage_dir")
 
-        if os.path.isfile(staged_abs):
-            content = _read_text(staged_abs)
+        if file_result["ok"]:
+            if os.path.getsize(staged_abs)>MAX_FILE_CHARS*4:
+                file_result["ok"]=False;file_result["errors"].append("staged_file_too_large");result["files"].append(file_result);continue
+            try:
+                with open(staged_abs,"r",encoding="utf-8") as handle:content=handle.read(MAX_FILE_CHARS+1)
+            except (OSError,UnicodeError):
+                file_result["ok"]=False;file_result["errors"].append("staged_file_unreadable");result["files"].append(file_result);continue
             actual_size = len(content)
             actual_sha = _sha256_text(content)
             file_result["actual_size_chars"] = actual_size
@@ -957,12 +980,12 @@ def _validate_manifest_integrity(stage_id: str, manifest: Dict[str, Any]) -> Dic
             except Exception:
                 expected_size = None
             expected_sha = str(item.get("sha256") or "").strip()
-            if expected_size is not None and expected_size != actual_size:
+            if expected_size is None or expected_size != actual_size:
                 file_result["ok"] = False
                 file_result["errors"].append("size_mismatch")
             else:
                 file_result["checks"].append("size_match")
-            if expected_sha and expected_sha != actual_sha:
+            if not re.fullmatch(r"[0-9a-f]{64}",expected_sha) or expected_sha != actual_sha:
                 file_result["ok"] = False
                 file_result["errors"].append("sha256_mismatch")
             else:
@@ -1083,6 +1106,9 @@ def _validate_stage(stage_id: str) -> Dict[str, Any]:
         return {"ok": False, "stage_id": sid, "error": "stage_not_found", "files": []}
 
     integrity = _validate_manifest_integrity(sid, manifest)
+    if not integrity.get("ok"):
+        # Never open paths from an untrusted or failed manifest a second time.
+        return {"ok":False,"stage_id":sid,"files":[],"integrity":integrity,"error":"manifest_integrity_failed"}
     results: List[Dict[str, Any]] = []
 
     for item in manifest.get("files") or []:
@@ -1498,12 +1524,14 @@ def devbridge_apply_approved():
         try:
             rel, target_path = _safe_project_path(str(item.get("target_path") or ""))
             staged_path = str(item.get("staged_path") or "")
-            content = _read_text(staged_path)
-            if not content and os.path.getsize(staged_path) == 0:
-                content = ""
+            if not _path_inside(staged_path,_stage_dir(stage_id)) or os.path.realpath(staged_path)!=os.path.abspath(staged_path):
+                raise PermissionError("staged_path_changed_after_validation")
+            with open(staged_path,"r",encoding="utf-8") as handle:content=handle.read(MAX_FILE_CHARS+1)
+            if len(content)>MAX_FILE_CHARS or _sha256_text(content)!=item.get("sha256"):
+                raise ValueError("staged_content_changed_after_validation")
             allow_create = _boolish(item.get("allow_create") or item.get("new_file_approved"), False)
             policy = _path_policy_for_candidate(rel, allow_create=allow_create, expected_existing=_boolish(item.get("expected_existing"), False))
-            if arile_is_protected_core_file(rel):
+            if arile_is_protected_core_file(rel) or os.path.basename(rel).lower() in {"sarahmemoryapi.py","sarahmemoryglobals.py","sarahmemoryarile.py"}:
                 _arile_emit_devbridge("protected_core_apply_attempt", f"DevBridge apply blocked for protected core file: {rel}", target_path=rel, stage_id=stage_id)
                 raise PermissionError("direct_patch_blocked_by_arile_policy")
             if not policy.get("ok"):
@@ -2670,13 +2698,23 @@ def devbridge_rollback():
             backup_path = str(item.get("backup_path") or "")
             expected_current_sha = str(item.get("post_apply_sha256") or item.get("sha256") or "")
             current_sha = _sha256_file(target_abs) if os.path.exists(target_abs) else ""
-            if expected_current_sha and current_sha and current_sha != expected_current_sha and not force:
+            if arile_is_protected_core_file(rel) or os.path.basename(rel).lower() in {"sarahmemoryapi.py","sarahmemoryglobals.py","sarahmemoryarile.py"}:
+                errors.append({"target_path":rel,"error":"protected_core_rollback_denied"});continue
+            if not re.fullmatch(r"[0-9a-f]{64}",expected_current_sha) or current_sha != expected_current_sha:
                 errors.append({"target_path": rel, "error": "rollback_conflict_current_file_changed", "current_sha256": current_sha, "expected_sha256": expected_current_sha})
                 continue
             if backup_path and os.path.isfile(backup_path):
+                root=str(apply_result.get("backup_root") or "")
+                expected=str(item.get("pre_apply_sha256") or "")
+                if (not root or not _path_inside(root,_subdir("backups")) or not _path_inside(backup_path,root)
+                    or os.path.realpath(backup_path)!=os.path.abspath(backup_path) or not re.fullmatch(r"[0-9a-f]{64}",expected)
+                    or _sha256_file(backup_path)!=expected):
+                    errors.append({"target_path":rel,"error":"rollback_backup_integrity_failed"});continue
                 _ensure_dir(os.path.dirname(target_abs))
-                shutil.copy2(backup_path, target_abs)
-                restored.append({"target_path": rel, "backup_path": backup_path, "restored_sha256": _sha256_file(target_abs)})
+                shutil.copy2(backup_path,target_abs)
+                restored_sha=_sha256_file(target_abs)
+                if restored_sha!=expected:errors.append({"target_path":rel,"error":"rollback_readback_mismatch"});continue
+                restored.append({"target_path":rel,"backup_path":backup_path,"restored_sha256":restored_sha})
             elif _boolish(item.get("created_new_file"), False):
                 if os.path.exists(target_abs):
                     os.remove(target_abs)
@@ -2717,13 +2755,17 @@ def _repair_ticket_fingerprint(record: Dict[str, Any], kind: str = "ticket") -> 
     target = _normalize_ticket_text(record.get("target_file") or record.get("target_path") or record.get("file") or record.get("module") or "")
     issue = _normalize_ticket_text(record.get("issue") or record.get("title") or record.get("summary") or record.get("reason") or "")
     category = _normalize_ticket_text(record.get("category") or record.get("ticket_type") or record.get("batch_type") or kind)
-    # Strip volatile identifiers/numbers so repeated diagnostics group together.
-    issue_shape = re.sub(r"\b\d{2,}\b", "#", issue)
-    return hashlib.sha256(f"{kind}|{target}|{category}|{issue_shape}".encode("utf-8", "ignore")).hexdigest()
+    # Retain error codes and identifiers: distinct failures must never be merged.
+    # Canonicalize only whitespace/case; use evidence/target digest when present.
+    raw_issue=str(record.get("issue") or record.get("title") or record.get("summary") or record.get("reason") or "")[:2000]
+    issue_shape=" ".join(raw_issue.split()).casefold()
+    evidence=str(record.get("evidence_sha256") or record.get("target_sha256") or "")[:128]
+    return hashlib.sha256(json.dumps([kind,target,category,issue_shape,evidence],ensure_ascii=False,separators=(",",":")).encode("utf-8")).hexdigest()
 
 
 def _repair_backlog_triage(limit: int = 2000) -> Dict[str, Any]:
-    limit = max(1, min(5000, int(limit)))
+    try:limit=max(1,min(5000,int(limit)))
+    except (ValueError,TypeError,OverflowError):limit=100
     tickets = _list_json_dir(_subdir("repair_tickets"), limit)
     batches = _list_json_dir(_subdir("repair_batches"), limit)
     groups: Dict[str, Dict[str, Any]] = {}
@@ -2768,7 +2810,7 @@ def _repair_backlog_triage(limit: int = 2000) -> Dict[str, Any]:
         priority.append({
             "fingerprint": group["fingerprint"], "target": group["target"], "count": group["count"],
             "top_severity": top_severity, "statuses": group["statuses"], "record_ids": group["record_ids"][:25],
-            "recommended_disposition": "review_one_mark_remainder_duplicate" if group["count"] > 1 else "review_individually",
+            "recommended_disposition": "review_group_validate_each_duplicate" if group["count"] > 1 else "review_individually",
         })
     priority.sort(key=lambda x: (rank.get(x["top_severity"], 5), -int(x["count"]), str(x["target"])))
     return {
