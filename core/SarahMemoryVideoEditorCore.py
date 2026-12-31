@@ -200,6 +200,7 @@ from enum import Enum
 import hashlib
 import uuid
 import tempfile
+import subprocess
 import base64
 from io import BytesIO
 from collections import defaultdict
@@ -437,7 +438,9 @@ class VideoClip:
         self.fps = 30
         self.total_frames = 0
         self.total_duration = 0.0
-        
+        self.still_image = os.path.splitext(self.filepath)[1].lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+        self._still_frame = None
+
         # Clip timing
         self.in_point = 0.0  # Trim start
         self.out_point = None  # Trim end (None = use full)
@@ -455,6 +458,27 @@ class VideoClip:
     def _load_video_info(self):
         """Load video file information"""
         try:
+            if self.still_image:
+                if not os.path.isfile(self.filepath) or os.path.getsize(self.filepath) <= 0:
+                    raise ValueError("still_image_file_invalid")
+                from PIL import Image, ImageOps
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", Image.DecompressionBombWarning)
+                    with Image.open(self.filepath) as source:
+                        # Bound the compositor copy without rejecting a larger encoded master.
+                        if source.width*source.height>16_777_216:
+                            source.thumbnail((4096,4096),Image.Resampling.LANCZOS)
+                        image=ImageOps.exif_transpose(source)
+                        width,height=image.size
+                    if width < 1 or height < 1 or width*height>16_777_216:
+                        raise ValueError("still_image_size_limit")
+                    self._still_frame = cv2.cvtColor(np.asarray(image.convert("RGB")), cv2.COLOR_RGB2BGR)
+                self.width, self.height = width, height
+                self.duration = float(self.duration if self.duration is not None else 3.0)
+                self.total_duration = self.duration
+                self.total_frames = max(1, int(self.duration * self.fps))
+                return
             cap = cv2.VideoCapture(self.filepath)
             if cap.isOpened():
                 self.width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -1343,6 +1367,9 @@ class VideoEditorCore:
         Returns:
             True if successful, False otherwise
         """
+        out = None
+        stage = None
+        muxed = None
         try:
             # Determine output path
             if output_path is None:
@@ -1355,8 +1382,14 @@ class VideoEditorCore:
             if fmt not in VIDEO_CODECS:
                 return False
             output_path = _sm_video_workspace_path(output_path, EXPORTS_DIR, "."+fmt)
-            # This encoder does not mux project audio; never silently discard it.
-            if getattr(project, "audio_tracks", None):
+            # Enabled tracks must be represented in the exported artifact.
+            tracks = [track for track in project.audio_tracks if track.enabled]
+            if len(tracks) > 16:
+                return False
+            ffmpeg = shutil.which("ffmpeg") if tracks else None
+            ffprobe = shutil.which("ffprobe") if tracks else None
+            if tracks and (not ffmpeg or not ffprobe):
+                logging.error("[VideoEditor] Audio mixing requires installed FFmpeg and FFprobe")
                 return False
             if quality not in QUALITY_PRESETS:
                 return False
@@ -1377,9 +1410,11 @@ class VideoEditorCore:
                     total_duration * project.fps > 9000):
                 return False
             os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            fd, stage = tempfile.mkstemp(prefix=".video-", suffix="."+fmt, dir=os.path.dirname(output_path))
+            os.close(fd)
             # Setup video writer
             fourcc = cv2.VideoWriter_fourcc(*VIDEO_CODECS[fmt])
-            out = cv2.VideoWriter(output_path, fourcc, project.fps, (output_width, output_height))
+            out = cv2.VideoWriter(stage, fourcc, project.fps, (output_width, output_height))
             
             if not out.isOpened():
                 logging.error(f"[VideoEditor] Failed to open video writer for {output_path}")
@@ -1387,7 +1422,7 @@ class VideoEditorCore:
             
             # Calculate total frames
             total_duration = project.get_total_duration()
-            total_frames = int(total_duration * project.fps)
+            total_frames = max(1, math.ceil(total_duration * project.fps))
             
             logging.info(f"[VideoEditor] Starting render of '{project.name}'")
             logging.info(f"[VideoEditor] Duration: {total_duration:.2f}s, Frames: {total_frames}")
@@ -1412,6 +1447,8 @@ class VideoEditorCore:
                         # Get clip frame
                         clip_frame = self._get_clip_frame(clip, current_time)
                         
+                        if clip_frame is None:
+                            raise RuntimeError("expected_clip_frame_unavailable")
                         if clip_frame is not None:
                             # Resize if needed
                             if clip_frame.shape[:2] != (output_height, output_width):
@@ -1431,7 +1468,7 @@ class VideoEditorCore:
                                                             clip.transition_in["type"])
                             elif clip.transition_out and current_time > clip_end - clip.transition_out["duration"]:
                                 progress = (clip_end - current_time) / clip.transition_out["duration"]
-                                frame = self.apply_transition(clip_frame, frame, 1 - progress,
+                                frame = self.apply_transition(clip_frame, frame, progress,
                                                             clip.transition_out["type"])
                             else:
                                 frame = clip_frame
@@ -1454,13 +1491,18 @@ class VideoEditorCore:
                     logging.info(f"[VideoEditor] Render progress: {progress_pct:.1f}% ({frame_num}/{total_frames})")
             
             out.release()
-            
-            logging.info(f"[VideoEditor] Render complete: {output_path}")
-            
-            # A writer opening does not prove valid output.
-            if not os.path.isfile(output_path) or os.path.getsize(output_path) < 128:
+            out = None
+            verified_stage = stage
+            if tracks:
+                fd, muxed = tempfile.mkstemp(prefix=".video-mux-", suffix="."+fmt, dir=os.path.dirname(output_path))
+                os.close(fd)
+                self._mux_project_audio(ffmpeg, ffprobe, stage, muxed, tracks, total_frames / project.fps, fmt)
+                verified_stage = muxed
+
+            # Verify actual decodable output before replacing a previous export.
+            if not os.path.isfile(verified_stage) or os.path.getsize(verified_stage) < 128:
                 return False
-            cap_check = cv2.VideoCapture(output_path)
+            cap_check = cv2.VideoCapture(verified_stage)
             try:
                 if not cap_check.isOpened():
                     return False
@@ -1469,6 +1511,7 @@ class VideoEditorCore:
                     return False
             finally:
                 cap_check.release()
+            os.replace(verified_stage, output_path)
             self.generate_thumbnail(output_path)
             return True
             
@@ -1476,7 +1519,63 @@ class VideoEditorCore:
             logging.error(f"[VideoEditor] Failed to export project: {e}")
             traceback.print_exc()
             return False
+        finally:
+            if out is not None:
+                out.release()
+            for candidate in (stage, muxed):
+                if candidate and os.path.exists(candidate):
+                    try:
+                        os.unlink(candidate)
+                    except OSError:
+                        logging.warning("[VideoEditor] Couldn't remove temporary export")
     
+    @staticmethod
+    def _mux_project_audio(ffmpeg: str, ffprobe: str, video: str, output: str, tracks: List[AudioTrack], duration: float, fmt: str) -> None:
+        """Mix bounded, existing local audio tracks at their actual timeline offsets."""
+        if not 0 < duration <= 9000 or not 1 <= len(tracks) <= 16:
+            raise ValueError("audio_timeline_budget")
+        command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                   "-protocol_whitelist", "file", "-i", video]
+        filters = []
+        for i, track in enumerate(tracks, 1):
+            # Files were selected in the existing editor workflow; this method
+            # never interprets URLs, playlists, device names or shell commands.
+            source = os.path.abspath(os.fspath(track.filepath or ""))
+            suffix = os.path.splitext(source)[1].lower()
+            if (suffix not in {".wav", ".mp3", ".flac", ".ogg", ".opus", ".m4a", ".aac", ".aiff"}
+                    or not os.path.isfile(source) or os.path.islink(source)
+                    or os.path.getsize(source) <= 0):
+                raise ValueError("audio_track_requires_local_media_file")
+            start = float(track.start_time)
+            length = min(duration - start, float(track.duration) if track.duration is not None else duration)
+            volume = float(track.volume)
+            fade_in, fade_out = float(track.fade_in), float(track.fade_out)
+            if (not all(math.isfinite(x) for x in (start, length, volume, fade_in, fade_out))
+                    or start < 0 or length <= 0 or not 0 <= volume <= 1 or min(fade_in, fade_out) < 0):
+                raise ValueError("invalid_audio_track_timing")
+            command += ["-protocol_whitelist", "file", "-t", f"{length:.6f}", "-i", source]
+            chain = f"[{i}:a:0]atrim=duration={length:.6f},asetpts=PTS-STARTPTS,aresample=48000,aformat=channel_layouts=stereo,volume={volume:.6f}"
+            if fade_in > 0:
+                chain += f",afade=t=in:st=0:d={min(length, fade_in):.6f}"
+            if fade_out > 0:
+                fade = min(length, fade_out)
+                chain += f",afade=t=out:st={length-fade:.6f}:d={fade:.6f}"
+            chain += f",adelay={round(start*1000)}:all=1[a{i}]"
+            filters.append(chain)
+        filters.append("".join(f"[a{i}]" for i in range(1, len(tracks)+1))
+                       + f"amix=inputs={len(tracks)}:duration=longest:normalize=0,alimiter=limit=0.95,apad,atrim=duration={duration:.6f}[mix]")
+        codec = {"mp4": "aac", "webm": "libopus", "avi": "pcm_s16le"}[fmt]
+        command += ["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[mix]",
+                    "-c:v", "copy", "-c:a", codec, "-t", f"{duration:.6f}", output]
+        subprocess.run(command, check=True, timeout=min(900, max(30, duration * 4)),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        probe = subprocess.run([ffprobe, "-v", "error", "-protocol_whitelist", "file", "-show_entries",
+                                "stream=codec_type", "-of", "json", output],
+                               check=True, timeout=15, capture_output=True, text=True)
+        kinds = {stream.get("codec_type") for stream in json.loads(probe.stdout).get("streams", [])}
+        if not {"video", "audio"} <= kinds:
+            raise ValueError("muxed_media_missing_stream")
+
     def _get_clip_frame(self, clip: VideoClip, timeline_time: float) -> Optional[np.ndarray]:
         """Get frame from clip at specific timeline time"""
         try:
@@ -1489,6 +1588,8 @@ class VideoEditorCore:
             if clip.out_point and clip_time > clip.out_point:
                 return None
             
+            if getattr(clip, "still_image", False):
+                return clip._still_frame.copy() if clip._still_frame is not None else None
             # Open video and seek to frame
             cap = cv2.VideoCapture(clip.filepath)
             if not cap.isOpened():
@@ -1736,6 +1837,92 @@ def main():
     print()
     print("Demo complete!")
     print("=" * 80)
+
+
+def generate_wan_video(model_path, prompt, output_path, *, quality="preview", reference=None, cancel_check=None, progress=None):
+    """Local Wan VACE inference, using the built-in Diffusers pipeline.
+    No network, custom model code, or synthetic success fallback.
+    """
+    import torch, gc, secrets
+    from diffusers import WanVACEPipeline, AutoencoderKLWan
+    from PIL import Image, ImageOps
+    from SarahMemoryLLM import inspect_diffusers_model
+    from pathlib import Path
+    import imageio_ffmpeg
+    if quality not in {"preview","standard"} or not isinstance(prompt,str) or not prompt.strip():
+        raise ValueError("invalid_wan_request")
+    model_path=Path(model_path).resolve()
+    probe=inspect_diffusers_model(str(model_path),video=True)
+    if not probe.get("ok"):
+        raise ValueError("wan_artifact_preflight_failed")
+    if not torch.cuda.is_available():
+        raise ValueError("wan_requires_cuda_for_production")
+    if torch.cuda.mem_get_info()[0]<int(5.5*1024**3):
+        raise ValueError("wan_insufficient_free_vram")
+    w,h,frames,steps=(448,256,17,18) if quality=="preview" else (832,480,33,28)
+    fps=16
+    seed=secrets.randbits(32)
+    pipe=vae=None
+    target=Path(output_path)
+    stage=target.with_name(target.stem+".partial.mp4")
+    cancel=cancel_check or (lambda:False)
+    def check():
+        if cancel():raise InterruptedError("wan_cancelled")
+    def callback(_pipe,index,_t,kwargs):
+        check()
+        if progress:progress(index+1,steps)
+        return kwargs
+    try:
+        check()
+        ref=None
+        if reference:
+            with Image.open(reference) as source:
+                if source.width*source.height>33554432 or getattr(source,"is_animated",False):
+                    raise ValueError("wan_invalid_reference")
+                ref=ImageOps.contain(ImageOps.exif_transpose(source).convert("RGB"),(w,h))
+        dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        vae=AutoencoderKLWan.from_pretrained(str(model_path),subfolder="vae",local_files_only=True,
+                                             use_safetensors=True,torch_dtype=torch.float32)
+        pipe=WanVACEPipeline.from_pretrained(str(model_path),vae=vae,local_files_only=True,
+                                             use_safetensors=True,torch_dtype=dtype)
+        pipe.enable_model_cpu_offload()
+        if hasattr(pipe.vae,"enable_tiling"):pipe.vae.enable_tiling()
+        if hasattr(pipe.vae,"enable_slicing"):pipe.vae.enable_slicing()
+        check()
+        with torch.inference_mode():
+            result=pipe(prompt=prompt,reference_images=[ref] if ref is not None else None,
+                        height=h,width=w,num_frames=frames,num_inference_steps=steps,
+                        guidance_scale=5.0,generator=torch.Generator(device="cpu").manual_seed(seed),
+                        callback_on_step_end=callback,output_type="pil")
+        check()
+        clips=result.frames[0]
+        if len(clips)!=frames:
+            raise ValueError("wan_frame_count_mismatch")
+        writer=imageio_ffmpeg.write_frames(str(stage),(w,h),fps=fps,codec="libx264",
+                                         pix_fmt_in="rgb24",pix_fmt_out="yuv420p",macro_block_size=1)
+        try:
+            writer.send(None)
+            for frame in clips:
+                check()
+                if frame.size!=(w,h):raise ValueError("wan_frame_dimensions_mismatch")
+                writer.send(frame.convert("RGB").tobytes())
+        finally:writer.close()
+        check()
+        n,seconds=imageio_ffmpeg.count_frames_and_secs(str(stage))
+        if n!=frames or not stage.is_file() or stage.stat().st_size<128:
+            raise ValueError("wan_video_decode_verification_failed")
+        os.replace(stage,target)
+        return {"engine":"WanVACEPipeline","model":model_path.name,"seed":seed,
+                "width":w,"height":h,"frames":n,"fps":fps,"steps":steps,"duration_seconds":n/fps,
+                "inference_verified":True,"semantic_verified":False,"reference_used":ref is not None}
+    finally:
+        stage.unlink(missing_ok=True)
+        if pipe is not None:
+            try:pipe.maybe_free_model_hooks()
+            except Exception:pass
+        del pipe,vae
+        gc.collect()
+        if torch.cuda.is_available():torch.cuda.empty_cache()
 
 
 if __name__ == "__main__":

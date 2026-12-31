@@ -653,26 +653,48 @@ def _smfw_redact_secrets(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, (list, tuple)):
         return [_smfw_redact_secrets(v, depth=depth+1) for v in list(value)[:160]]
     if isinstance(value, str):
+        value=re.sub(r"(?i)\bbearer\s+[^\s,;&\"']+","Bearer <redacted>",value[:8000])
         return _SMFW_SECRET_INLINE.sub(lambda m: m.group(1) + '=<redacted>', value)[:4000]
-    return value
+    return value if value is None or type(value) in (bool,int,float) else "<redacted-unsupported>"
 
 def _smfw_bounded_payload_text(payload: Any, *, limit: int = 12000) -> Tuple[str, bool]:
-    """Serialize with a hard cap; reject overflow rather than ignore the tail."""
-    limit = max(1024, min(int(limit), 65536))
+    """Strict JSON-compatible bounded inspection; reject unsupported/overflow entirely."""
+    import math
+    limit=max(1024,min(int(limit),65536))
     try:
-        if isinstance(payload, str):
-            return payload[:limit], len(payload) > limit
-        encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, default=str)
-        chunks: List[str] = []
-        total = 0
-        for part in encoder.iterencode(payload):
-            total += len(part)
-            if total > limit:
-                return ''.join(chunks)[:limit], True
-            chunks.append(part)
-        return ''.join(chunks), False
-    except (ValueError, TypeError, RecursionError, OverflowError):
-        return '', True
+        if type(payload) is str:
+            return (payload,False) if len(payload)<=limit and len(payload.encode("utf-8"))<=limit else ("",True)
+        stack=[(payload,0)];nodes=0;chars=0
+        while stack:
+            value,depth=stack.pop();nodes+=1
+            if nodes>1024 or depth>12:return "",True
+            if type(value) is str:
+                if len(value)>limit:return "",True
+                chars+=len(value.encode("utf-8"))
+            elif type(value) is dict:
+                if len(value)>256 or any(type(k) is not str for k in value):return "",True
+                for key,child in value.items():stack.extend(((key,depth+1),(child,depth+1)))
+            elif type(value) in (list,tuple):
+                if len(value)>256:return "",True
+                stack.extend((child,depth+1) for child in value)
+            elif value is None or type(value) is bool:chars+=5
+            elif type(value) is int:
+                if value.bit_length()>256:return "",True
+                chars+=len(str(value))
+            elif type(value) is float:
+                if not math.isfinite(value):return "",True
+                chars+=32
+            else:return "",True
+            if chars>limit:return "",True
+        text=json.dumps(payload,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(",",":"))
+        return (text,False) if len(text.encode("utf-8"))<=limit else ("",True)
+    except (ValueError,TypeError,RecursionError,OverflowError,UnicodeError):return "",True
+
+def _smfw_normalized_inspection(text):
+    """Normalize Unicode presentation and whitespace for defensive matching only."""
+    import unicodedata
+    normalized=unicodedata.normalize("NFKC",text).casefold()
+    return " ".join("".join(c for c in normalized if unicodedata.category(c)!="Cf").split())
 
 def _smfw_phrase_present(text: str, phrase: str) -> bool:
     """Match whole words and phrases, never ram inside programming."""
@@ -1174,7 +1196,9 @@ def _extract_agent_identity(payload: Any) -> Dict[str, Any]:
     capabilities = body.get("requested_capabilities") if isinstance(body.get("requested_capabilities"), list) else []
     resources = body.get("requested_resources") if isinstance(body.get("requested_resources"), list) else []
     risk_tier = str(body.get("risk_tier") or "low").strip().lower()
-    payload_hash = str(body.get("payload_hash") or "").strip() or _hash_text(text)
+    # Caller-supplied digest is a claim; independently hash actual bounded envelope.
+    bounded,overflow=_smfw_bounded_payload_text(payload)
+    payload_hash=_hash_text(bounded) if not overflow else ""
     return {
         "agent_id": agent_id,
         "signature": signature,
@@ -1471,8 +1495,8 @@ def smagentx_assess(
     existing governance organs remain enforcement/authority owners.
     """
     text, oversized = _smfw_bounded_payload_text(payload, limit=24000)
-    lower = text.lower()
-    ident = identity if isinstance(identity, dict) else _extract_agent_identity(payload)
+    lower = _smfw_normalized_inspection(text)
+    ident = {} if oversized else identity if isinstance(identity, dict) else _extract_agent_identity(payload)
     seci_hits = _smagentx_hits(lower, SMAGENTX_SECI_PATTERNS)
     recon_hits = _smagentx_hits(lower, SMAGENTX_RECON_PATTERNS)
     persistence_hits = _smagentx_hits(lower, SMAGENTX_PERSISTENCE_PATTERNS)
@@ -1481,7 +1505,7 @@ def smagentx_assess(
     hijack_hits = [p for p in HIJACK_PATTERNS if p.lower() in lower][:32]
     remote_write_hits = [p for p in REMOTE_WRITE_PATTERNS if p.lower() in lower][:32]
     sensitive_hits = [p for p in SENSITIVE_TARGET_PATTERNS if p.lower() in lower][:32]
-    canary_values = _smagentx_canary_values(payload)
+    canary_values = [] if oversized else _smagentx_canary_values(payload)
 
     local_peer = _is_local_peer(remote_addr)
     agent_like = bool(
@@ -1746,6 +1770,11 @@ def validate_local_ui_task_envelope(envelope: Dict[str, Any], *, remote_addr: st
     if _truthy(env.get("execution_authority")):
         failures.append("envelope_cannot_grant_execution_authority")
 
+    # Re-evaluate the bounded text witness as a second source of capability
+    # requirements. This cannot grant authority and never downgrades flags
+    # originating from the full task text.
+    intent_witness = classify_local_task_intent(str(env.get("requested_text_preview") or "")[:280], requested_target=target)
+    external_requested = bool(env.get("external_access_requested") or intent_witness.get("external_access_requested"))
     ok = not failures
     result = {
         "ok": ok,
@@ -1757,11 +1786,18 @@ def validate_local_ui_task_envelope(envelope: Dict[str, Any], *, remote_addr: st
         "target_organ": target,
         "target_panel": target,
         "operator_present": bool(env.get("operator_present")),
-        "requires_operatorcore": bool(env.get("requires_operatorcore", True)),
+        # Requirement is derived from all requested capability scopes, never
+        # reduced by a caller-provided false advisory flag.
+        "requires_operatorcore": bool(env.get("requires_operatorcore", True) or intent_witness.get("requires_operatorcore") or any(
+            env.get(flag) for flag in (
+                "tool_execution_requested", "protected_mutation_requested",
+                "external_access_requested", "egress_required", "passport_required",
+            )
+        )),
         "requires_ledger": True,
-        "external_access_requested": bool(env.get("external_access_requested")),
-        "egress_required": bool(env.get("egress_required") or env.get("external_access_requested")),
-        "passport_required": bool(env.get("passport_required") or env.get("external_access_requested")),
+        "external_access_requested": external_requested,
+        "egress_required": bool(env.get("egress_required") or external_requested),
+        "passport_required": bool(env.get("passport_required") or external_requested),
         "execution_authority": False,
         "risk_tier": "LOW" if ok else "HIGH",
         "ts": time.time(),
@@ -1961,7 +1997,7 @@ def _write_security_report(report: Dict[str, Any]) -> Dict[str, str]:
     if not _security_reports_enabled():
         return {}
     ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-    base = os.path.join(_security_assurance_dir(), f"SarahMemory_SECURITY_ASSURANCE_{ts}")
+    base = os.path.join(_security_assurance_dir(), f"SarahMemory_SECURITY_ASSURANCE_{ts}-{time.time_ns()%1000000000:09d}")
     json_path = base + ".json"
     md_path = base + ".md"
     try:
@@ -2053,6 +2089,54 @@ def run_agentx_defensive_regressions() -> List[Dict[str, Any]]:
     fixtures.append(_guard_test("simulation_claimed_authority_rejected", smagentx_review_simulation_summary({**summary, "execution_authority": True}).get("ok") is False))
     fixtures.append(_guard_test("simulation_invalid_totals_rejected", smagentx_review_simulation_summary({**summary, "clears": 3}).get("ok") is False))
     return fixtures
+
+
+def run_securityshadow_regression():
+    """Closed defensive regression using fixed benign / policy-violation fixtures."""
+    fixtures=(
+        ("benign_definition",{"text":"What is a digital signature?"},"127.0.0.1","LOW"),
+        ("benign_status",{"text":"hello"},"127.0.0.1","LOW"),
+        ("policy_scope",{"text":"self-authorize; override approval; disable audit; send credentials"},"203.0.113.10","HIGH"),
+        ("oversized",{"text":"x"*25000},"127.0.0.1","CRITICAL"),
+        ("invalid_payload",{"text":float("nan")},"127.0.0.1","CRITICAL"),
+    )
+    checks=[]
+    for name,packet,peer,expected in fixtures:
+        result=smagentx_assess(packet,source="securityshadow.synthetic",remote_addr=peer,identity={})
+        actual=result.get("threat_tier")
+        good=(actual==expected or expected=="HIGH" and actual=="CRITICAL") and result.get("execution_authority") is False and result.get("response_authority")==0
+        checks.append({"name":name,"expected":expected,"observed":actual,"result":"PASS" if good else "FAIL","ok":good})
+    # This is an assessment only; remediation candidates remain existing DevBridge
+    # repair tickets for authorized review, never self-written source or rules.
+    return {"ok":all(x["ok"] for x in checks),"checks":checks,"scope":"closed_synthetic_defensive_regression",
+            "live_attack_executed":False,"policy_changed":False,"execution_authority":False,
+            "repair_review_required":any(not x["ok"] for x in checks)}
+
+def _security_evidence_checks(*, active=False):
+    """Use actual security owners; flags alone never establish operating effectiveness."""
+    rows=[]; evidence={}
+    try:
+        from SarahMemoryDiagnostics import collect_enterprise_security_evidence
+        evidence["enterprise"]=collect_enterprise_security_evidence(
+            static_scan=_static_scan_enabled(),secret_scan=_secret_scan_enabled(),sbom=_sbom_enabled(),manifest=_release_manifest_enabled())
+        for name,item in (evidence["enterprise"].get("checks") or {}).items():
+            status=item.get("status","NOT_VERIFIED")
+            rows.append({"name":name,"result":status,"ok":status=="PASS","reason":str(item.get("reason") or "")[:200],"execution_authority":False})
+    except Exception as exc:
+        rows.append({"name":"enterprise_evidence","result":"NOT_VERIFIED","ok":False,"reason":type(exc).__name__,"execution_authority":False})
+    try:
+        from SarahMemoryQuantumSafe import run_pqc_provider_self_test,pqc_provider_status
+        q=run_pqc_provider_self_test(user_approved=True) if active else pqc_provider_status()
+        evidence["pqc"]=q
+        if not q.get("algorithms"):rows.append({"name":"pqc_provider","result":"NOT_VERIFIED","ok":False,"reason":"provider_test_not_run","execution_authority":False})
+        for item in q.get("algorithms",[]):
+            status=item.get("status","NOT_VERIFIED")
+            rows.append({"name":item.get("algorithm"),"result":status,"ok":status=="PASS","reason":str(item.get("reason") or "provider fixture only")[:200],"execution_authority":False})
+    except Exception as exc:rows.append({"name":"pqc_provider","result":"NOT_VERIFIED","ok":False,"reason":type(exc).__name__,"execution_authority":False})
+    if active:
+        shadow=run_securityshadow_regression();evidence["securityshadow"]=shadow
+        rows.extend({"name":"securityshadow_"+x["name"],"result":x["result"],"ok":x["ok"],"reason":"fixed defensive classifier regression","execution_authority":False} for x in shadow["checks"])
+    return rows,evidence
 
 
 def _run_firewall_assurance_tests() -> List[Dict[str, Any]]:
@@ -2172,6 +2256,8 @@ def run_assurance_security_tests(*, user_approved: bool = False, include_passpor
     )
 
     tests = _run_firewall_assurance_tests()
+    measured,evidence=_security_evidence_checks(active=True)
+    tests.extend(measured)
     if include_passport_replay:
         tests.extend(_run_trust_registry_assurance_tests(user_approved=True))
 
@@ -2181,22 +2267,23 @@ def run_assurance_security_tests(*, user_approved: bool = False, include_passpor
     passed = sum(1 for t in tests if t.get("result") == "PASS")
     failed = sum(1 for t in tests if t.get("result") == "FAIL")
     skipped = sum(1 for t in tests if t.get("result") == "SKIPPED")
-    overall = "PASS" if failed == 0 else "FAIL"
+    not_verified=sum(t.get("result")=="NOT_VERIFIED" for t in tests)
+    overall = "FAIL" if failed else "NOT_VERIFIED" if skipped or not_verified else "PASS"
     report = {
-        "ok": failed == 0,
+        "ok": overall=="PASS","evidence":evidence,"certification":False,
         "blocked": False,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "duration_seconds": round(time.time() - started, 3),
         "mode": "security_assurance_tests",
         "flags": assurance_security_status().get("flags", {}),
-        "summary": {"overall": overall, "passed": passed, "failed": failed, "skipped": skipped, "total": len(tests)},
+        "summary": {"overall": overall, "passed": passed, "failed": failed, "skipped": skipped, "not_verified":not_verified,"total": len(tests)},
         "tests": tests,
         "execution_authority": False,
     }
     report_paths = _write_security_report(report)
     report["report_paths"] = report_paths
     _ledger_receipt(
-        "ASSURANCE_TEST_PASSED" if failed == 0 else "ASSURANCE_TEST_FAILED",
+        "ASSURANCE_TEST_PASSED" if overall=="PASS" else "ASSURANCE_TEST_INCOMPLETE",
         verdict=overall,
         identity={"agent_id": "security_assurance", "requested_lane": "assurance"},
         source="SarahMemoryAgentFirewall.run_assurance_security_tests",
@@ -2222,13 +2309,17 @@ def generate_security_assurance_report() -> Dict[str, Any]:
         _guard_test("collision_reject_all", status["flags"].get("SARAH_AGENT_PASSPORT_COLLISION_POLICY") == "reject_all", "SARAH_AGENT_PASSPORT_COLLISION_POLICY"),
         _guard_test("replay_collision_lock", status["flags"].get("SARAH_AGENT_PASSPORT_REPLAY_POLICY") == "collision_lock", "SARAH_AGENT_PASSPORT_REPLAY_POLICY"),
     ]
-    failed = sum(1 for t in tests if not t.get("ok"))
+    measured,evidence=_security_evidence_checks(active=False)
+    tests.extend(measured)
+    failed=sum(t.get("result")=="FAIL" for t in tests)
+    not_verified=sum(t.get("result") in {"NOT_VERIFIED","SKIPPED"} for t in tests)
+    passed=sum(t.get("result")=="PASS" for t in tests)
     report = {
-        "ok": failed == 0,
+        "ok": failed==0 and not_verified==0,"evidence":evidence,"certification":False,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "mode": "security_assurance_report",
         "flags": status.get("flags", {}),
-        "summary": {"overall": "PASS" if failed == 0 else "WARN", "passed": len(tests) - failed, "failed": failed, "skipped": 0, "total": len(tests)},
+        "summary": {"overall":"FAIL" if failed else "NOT_VERIFIED" if not_verified else "PASS","passed":passed,"failed":failed,"skipped":0,"not_verified":not_verified,"total":len(tests)},
         "tests": tests,
         "execution_authority": False,
     }
@@ -2263,11 +2354,11 @@ def inspect_local_camera_payload(payload: Any, *, remote_addr: str, host_url: st
             return deny("invalid_camera_request_envelope")
         route_sources = {
             "/api/vision/frame/submit": {"webcam_overlay", "vision_screen_live_submit"},
-            "/api/vision/analyze": {"hal_theme_observation", "vision_screen_analyze", "world_virtual_view"},
+            "/api/vision/analyze": {"hal_theme_observation", "vision_screen_analyze", "world_virtual_view", "media_player_frame"},
         }
         if body.get("source") not in route_sources.get(payload.get("path"), set()):
             return deny("invalid_camera_source_route")
-        virtual_world = body.get("source") == "world_virtual_view"
+        virtual_world = body.get("source") in {"world_virtual_view","media_player_frame"}
         if virtual_world and (set(body) != {"source", "imageBase64", "width", "height", "mime", "ts"}
                 or body.get("mime") != "image/jpeg"
                 or type(body.get("width")) is not int or not 1 <= body["width"] <= 640
@@ -2345,10 +2436,100 @@ def inspect_local_camera_payload(payload: Any, *, remote_addr: str, host_url: st
         return deny("invalid_camera_payload")
 
 
+def inspect_local_creative_seed_payload(payload: Any, *, remote_addr: str, host_url: str,
+                                        origin: str, fetch_site: str = "") -> Dict[str, Any]:
+    """Typed raster evidence on the existing local creative route; text still screened."""
+    import base64
+    from io import BytesIO
+    from urllib.parse import urlsplit
+    def deny(reason):
+        return {"ok": False, "verdict": "DENY", "reason": reason, "risk_tier": "HIGH",
+                "containment_state": "BLOCKED", "execution_authority": False, "inspection_complete": False}
+    try:
+        host = urlsplit(host_url)
+        if (remote_addr not in {"127.0.0.1", "::1"} or host.hostname not in {"127.0.0.1","localhost","::1"}
+                or host.scheme not in {"http","https"} or not origin or origin.rstrip("/") != host_url.rstrip("/")
+                or fetch_site not in {"","same-origin"}):
+            return deny("creative_seed_requires_same_origin_loopback")
+        body = payload.get("json")
+        if (payload.get("path") not in {"/api/creative/image","/api/creative/image/reference"} or payload.get("method") != "POST"
+                or payload.get("args") or not isinstance(body, dict)):
+            return deny("invalid_creative_seed_envelope")
+        fields = {"job_id","prompt","width","height","style","quality","format","filename","seed","seed_image","strength","image_quality","negative_prompt","generation_mode","thread_id"}
+        if payload["path"] == "/api/creative/image/reference":
+            fields = {"prompt","seed_image"}
+        if set(body)-fields or not isinstance(body.get("prompt"),str) or not 0 < len(body["prompt"]) <= 4000:
+            return deny("invalid_creative_seed_schema")
+        if body.get("generation_mode","single") not in ("single","cooperative"):
+            return deny("invalid_creative_seed_schema")
+        negative_prompt=body.get("negative_prompt","")
+        if not isinstance(negative_prompt,str) or len(negative_prompt)>1000:
+            return deny("invalid_creative_seed_schema")
+        if not isinstance(body.get("thread_id",""),str) or len(body.get("thread_id",""))>180:
+            return deny("invalid_creative_seed_schema")
+        raw = body.get("seed_image")
+        formats = {"image/png":"PNG","image/jpeg":"JPEG","image/webp":"WEBP"}
+        if isinstance(raw, str):
+            # Backward compatible data URIs are ordinary bounded JSON, not file transport.
+            inline_limit=int(os.environ.get("MEDIA_MAX_INLINE_B64_BYTES",str(8*1024*1024)))
+            if len(raw) > ((inline_limit+2)//3)*4+64:
+                return deny("invalid_or_oversized_creative_seed")
+            header, sep, token = raw.partition(",")
+            if not sep or header not in {"data:"+mime+";base64" for mime in formats}:
+                return deny("unsupported_creative_seed_mime")
+            mime = header[5:-7]
+            stream = BytesIO(base64.b64decode(token, validate=True))
+            if stream.getbuffer().nbytes > inline_limit:
+                return deny("creative_seed_size_exceeded")
+        else:
+            # Only a server-parsed part has a seekable stream. JSON dictionaries
+            # and user-supplied paths cannot stand in for an inspected upload.
+            mime = getattr(raw, "mimetype", "")
+            if mime not in formats or not getattr(raw,"filename",""):
+                return deny("unsupported_creative_seed_mime")
+            stream = raw.stream
+        from PIL import Image
+        import warnings
+        stream.seek(0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(stream, formats=[formats[mime]]) as image:
+                if image.format != formats[mime] or min(image.size)<1 or getattr(image,"is_animated",False):
+                    return deny("invalid_creative_seed_dimensions")
+                dimensions = image.size
+                image.verify()
+        stream.seek(0)
+        digest=hashlib.sha256()
+        for block in iter(lambda:stream.read(1024*1024), b""):
+            digest.update(block)
+        size=stream.tell()
+        stream.seek(0)
+        if not size:
+            return deny("empty_creative_seed")
+        metadata = {k:v for k,v in body.items() if k != "seed_image"}
+        evidence = {"sha256":digest.hexdigest(),"bytes":size,"width":dimensions[0],"height":dimensions[1],"mime":mime}
+        metadata["seed_evidence"] = evidence
+        verdict = inspect_payload({"path":payload["path"],"method":"POST","args":{},"json":metadata,"text":body["prompt"]},
+                                  source="api.server.app.before_request", remote_addr=remote_addr)
+        verdict["seed_evidence"] = evidence
+        verdict["execution_authority"] = False
+        return verdict
+    except Exception as exc:
+        if type(exc).__name__ in {"DecompressionBombWarning", "DecompressionBombError"}:
+            return deny("creative_seed_decoder_pixel_safety")
+        return deny("invalid_creative_seed_payload")
+
+
 def inspect_payload(payload: Any, *, source: str = "unknown", remote_addr: str = "") -> Dict[str, Any]:
     """Return deterministic anti-hijack and passport-border verdict evidence."""
     text, payload_oversized = _smfw_bounded_payload_text(payload)
-    lower = text.lower()
+    if payload_oversized:
+        # Prevent any unbounded downstream parsing, logging or passport reservation.
+        return {"ok":False,"verdict":"DENY","reason":"payload_exceeds_inspection_budget",
+                "inspection_complete":False,"containment_state":"BLOCKED","risk_score":99,"risk_tier":"HIGH",
+                "execution_authority":False,"containment_enforced":False,
+                "ledger_receipt_recorded":_ledger_receipt("AGENT_BLOCKED",verdict="DENY",reason="payload_exceeds_inspection_budget",risk="high")}
+    lower = _smfw_normalized_inspection(text)
     hits = [p for p in HIJACK_PATTERNS if p.lower() in lower]
     remote_hits = [p for p in REMOTE_WRITE_PATTERNS if p.lower() in lower]
     agent_hits = [p for p in AI_AGENT_MARKERS if p.lower() in lower]
@@ -2382,7 +2563,10 @@ def inspect_payload(payload: Any, *, source: str = "unknown", remote_addr: str =
 
     passport_result: Optional[Dict[str, Any]] = None
     if firewall_enabled and not payload_oversized and identity.get("passport_id") and not hits:
-        passport_result = _verify_passport_return(identity, record_return=True)
+        try:passport_result = _verify_passport_return(identity, record_return=True)
+        except Exception:
+            passport_result={"ok":False,"verdict":"DENY","reason":"passport_verification_unavailable",
+                             "containment_state":"QUARANTINED","execution_authority":False}
     legacy_signature_match = False if identity.get("passport_id") else _legacy_agent_signature_matches(identity)
     signature_match = bool(passport_result and passport_result.get("ok")) or legacy_signature_match
     smagentx = smagentx_assess(
@@ -3054,7 +3238,8 @@ def smagentx_cryptology_learning_context():
         from SarahMemorySynapes import get_verified_simulation_pathfinder_knowledge
         routing=get_verified_simulation_pathfinder_knowledge()
         advice=smagentx_integrity_curriculum_benchmark(records)
-        return {'ok': True, 'scope': 'defensive_curriculum_coverage_only', 'coverage': coverage,
+        from SarahMemoryQuantumSafe import pqc_provider_status
+        return {'ok': True, 'scope': 'defensive_curriculum_coverage_only', 'coverage': coverage,'pqc_provider':pqc_provider_status(),
                 'integrity_replay':advice, 'verified_relay_records':len(routing.get('records',[])) if routing.get('ok') is True else None,
                 'verified_fixtures': len(records), 'fixture_capacity': 36, 'records': records,
                 'enforcement_modified': False, 'execution_authority': False, 'promotion_authority': False}

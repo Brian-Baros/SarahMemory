@@ -3885,6 +3885,13 @@ def _advanced_math_compute(expression: str) -> Dict[str,Any]:
                         eqn=a[0].lhs-a[0].rhs if isinstance(a[0],s.Equality) else a[0]
                         return s.solveset(eqn,a[1],domain=s.S.Complexes)
                     raise ValueError("no explicit solution established")
+                equations = a[0] if isinstance(a[0], list) else [a[0]]
+                for row in res:
+                    for equation in equations:
+                        residual = (equation.lhs-equation.rhs if isinstance(equation,s.Equality) else equation)
+                        checked = s.simplify(residual.subs(row, simultaneous=True))
+                        if checked.is_zero is not True:
+                            raise ValueError("solution residual not established")
                 return res
             return (s.linsolve if name=="linsolve" else s.nonlinsolve)(a[0],a[1])
         if name in ("diff","derivative"):return s.diff(*a)
@@ -4176,9 +4183,17 @@ def _advanced_math_compute(expression: str) -> Dict[str,Any]:
             data=seq(a);return s.sqrt(s.Add(*(v*v for v in data))/len(data))
         raise ValueError("unimplemented mathematical operation")
     result=visit(tree.body)
+    # An unevaluated Integral/Sum/Limit/ConditionSet is an honest symbolic
+    # relation, not a completed numerical or symbolic evaluation.
+    def unresolved(value):
+        if isinstance(value, dict): return any(unresolved(v) for v in value.values())
+        if isinstance(value, (list,tuple)): return any(unresolved(v) for v in value)
+        return isinstance(value,s.Basic) and (value.has(s.Integral,s.Sum,s.Product,s.Limit,s.ConditionSet))
+    incomplete = unresolved(result)
     wire=_math_wire(result,s)
     status="symbolic" if isinstance(result,s.Basic) and bool(result.free_symbols) else "computed"
     if isinstance(result,dict) and result.get("verified") is False:status="relation_only"
+    if incomplete:status="unresolved_symbolic"
     numeric_approx=None
     if isinstance(result,s.Expr) and result.is_number and result.is_real is True and result.is_finite is True and not isinstance(result,s.Integer):
         try:
@@ -4311,6 +4326,7 @@ def _verified_math_result(expression: str) -> SolveResult:
     if out.get("numeric_approx") is not None and isinstance(v,str):text+=f" ≈ {out['numeric_approx']:.15g}"
     if not out.get("exact"):text+=" (numerical approximation)"
     if out.get("advisory"):text+=" (advisory calculation; no execution authority)"
+    if out.get("result_status")=="unresolved_symbolic":text+=" (symbolic representation; closed-form evaluation not established)"
     return SolveResult(ok=True,kind="calc",value=v,text=text,meaning=mg,
                        meta={"expression":expression,"exact":out.get("exact",False),"algorithm":out.get("algorithm"),"backend_versions":out.get("backend_versions",{}),"numeric_approx":out.get("numeric_approx"),"result_status":out.get("result_status","computed"),"execution_authority":False,"network_used":False,"advisory":out.get("advisory",False)})
 

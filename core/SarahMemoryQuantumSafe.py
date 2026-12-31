@@ -76,6 +76,132 @@ def _audit(action: str, verdict: str, details: Dict[str, Any]) -> None:
         pass
 
 
+# B: actual standards-based cryptography, separate from quantum simulation.
+_PQC_RESULT_LOCK = __import__("threading").Lock()
+_PQC_LAST_RESULT = None
+
+def pqc_provider_status():
+    """Non-authorizing snapshot of the last bounded test; no key generation on GET."""
+    import copy
+    if not _PQC_RESULT_LOCK.acquire(blocking=False):
+        return {"ok":False,"status":"BUSY","algorithms":[],"execution_authority":False}
+    try:
+        return copy.deepcopy(_PQC_LAST_RESULT) if _PQC_LAST_RESULT is not None else {
+            "ok":False,"status":"NOT_TESTED","algorithms":[],"execution_authority":False,"production_key_migration":False}
+    finally:_PQC_RESULT_LOCK.release()
+
+def _pqc_slh_dsa_fixture():
+    """Fixed SLH-DSA fixture via OS-trusted OpenSSL, if present.
+    No caller-supplied binary, commands, input, environment or key path.
+    Temporary synthetic key material only; no installed key is loaded.
+    """
+    import os, stat, tempfile, subprocess
+    from pathlib import Path
+    # Only system installation paths; never select executable from PATH/CWD.
+    candidates = ([Path(r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe")] if os.name=="nt"
+                  else [Path("/usr/bin/openssl")])
+    exe=next((p for p in candidates if p.is_file() and not p.is_symlink()),None)
+    if exe is None:return {"status":"NOT_VERIFIED","reason":"trusted_openssl_executable_absent"}
+    if os.name!="nt":
+        # Root-owned host systems and read-only container images are both valid.
+        # Non-root application processes must not be able to modify executable
+        # or its containing directory. Reject group/world writable paths.
+        for checked in (exe,exe.parent):
+            st=checked.stat()
+            if st.st_mode & (stat.S_IWGRP|stat.S_IWOTH) or (os.geteuid()!=0 and os.access(checked,os.W_OK)):
+                return {"status":"NOT_VERIFIED","reason":"openssl_path_not_protected"}
+    # Strip provider overrides, arbitrary DLL/module paths and user configuration.
+    env={"PATH":str(exe.parent),"LANG":"C","OPENSSL_CONF":os.devnull}
+    if os.name=="nt":
+        for name in ("SystemRoot","WINDIR"):
+            if os.environ.get(name):env[name]=os.environ[name]
+    def run(args, expected=0):
+        r=subprocess.run([str(exe),*args],cwd=folder,env=env,stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=12,shell=False)
+        return r.returncode==expected if expected==0 else r.returncode!=0
+    with tempfile.TemporaryDirectory(prefix="sarah-pqc-public-") as folder:
+        root=Path(folder)
+        (root/"msg").write_bytes(b"SarahMemory SLH-DSA synthetic public fixture")
+        if not run(["genpkey","-algorithm","SLH-DSA-SHA2-128f","-out","key.pem"]):
+            return {"status":"NOT_VERIFIED","reason":"slh_dsa_provider_unavailable_or_failed"}
+        if not run(["pkey","-in","key.pem","-pubout","-out","pub.pem"]):raise ValueError("public_key_failed")
+        if not run(["pkeyutl","-sign","-rawin","-inkey","key.pem","-in","msg","-out","sig"]):raise ValueError("sign_failed")
+        sig=(root/"sig").stat().st_size
+        args=["pkeyutl","-verify","-rawin","-pubin","-inkey","pub.pem","-in","msg","-sigfile","sig"]
+        good=run(args)
+        (root/"msg").write_bytes(b"SarahMemory altered public fixture")
+        bad=run(args,expected=1)
+        (root/"msg").write_bytes(b"SarahMemory SLH-DSA synthetic public fixture")
+        raw=(root/"sig").read_bytes();(root/"sig").write_bytes(bytes([raw[0]^1])+raw[1:])
+        bad_sig=run(args,expected=1)
+        return {"status":"PASS" if good and bad and bad_sig and sig==17088 else "FAIL",
+                "positive_verified":good,"altered_message_rejected":bad,"altered_signature_rejected":bad_sig,"signature_bytes":sig,
+                "provider":"system_openssl","temporary_fixture_only":True}
+
+def run_pqc_provider_self_test(*, user_approved=False, include_slh=True):
+    """Bounded real ML-KEM/ML-DSA/SLH-DSA roundtrip and negative controls.
+
+    Provider smoke test, not a NIST known-answer suite, certificate, key migration,
+    network protocol, or permission grant. No secrets or signatures in evidence.
+    """
+    import copy, hmac
+    global _PQC_LAST_RESULT
+    if user_approved is not True:
+        return {"ok":False,"status":"NOT_TESTED","reason":"explicit_user_request_required","execution_authority":False}
+    if not _PQC_RESULT_LOCK.acquire(blocking=False):
+        return {"ok":False,"status":"BUSY","execution_authority":False}
+    try:
+        rows=[]; started=time.monotonic(); message=b"SarahMemory standardized PQC public fixture v1"
+        def add(name,standard,fn):
+            try: row=fn()
+            except (ImportError,AttributeError) as exc:row={"status":"NOT_VERIFIED","reason":type(exc).__name__}
+            except Exception as exc:
+                row={"status":"NOT_VERIFIED" if type(exc).__name__=="UnsupportedAlgorithm" else "FAIL","reason":type(exc).__name__}
+            rows.append({"algorithm":name,"standard":standard,**row})
+        def kem(bits,pk_size,ct_size):
+            from cryptography.hazmat.primitives.asymmetric import mlkem
+            key=getattr(mlkem,"MLKEM%dPrivateKey"%bits).generate()
+            public=key.public_key()
+            secret,ct=public.encapsulate()
+            good=hmac.compare_digest(secret,key.decapsulate(ct))
+            altered=bytes([ct[0]^1])+ct[1:]
+            # ML-KEM implicit rejection returns a distinct secret, not necessarily an error.
+            tamper=not hmac.compare_digest(secret,key.decapsulate(altered))
+            try:key.decapsulate(ct[:-1]); invalid_length=False
+            except ValueError:invalid_length=True
+            size=len(public.public_bytes_raw())
+            ok=good and tamper and invalid_length and size==pk_size and len(ct)==ct_size and len(secret)==32
+            return {"status":"PASS" if ok else "FAIL","shared_secret_match":good,"altered_ciphertext_secret_differs":tamper,
+                    "invalid_length_rejected":invalid_length,"public_key_bytes":size,"ciphertext_bytes":len(ct),"provider":"cryptography"}
+        def dsa(level,pk_size,sig_size):
+            from cryptography.hazmat.primitives.asymmetric import mldsa
+            from cryptography.exceptions import InvalidSignature
+            key=getattr(mldsa,"MLDSA%dPrivateKey"%level).generate()
+            public=key.public_key();sig=key.sign(message)
+            public.verify(sig,message)
+            rejected=[]
+            for s,m in ((sig,message+b"!"),(bytes([sig[0]^1])+sig[1:],message)):
+                try:public.verify(s,m);rejected.append(False)
+                except InvalidSignature:rejected.append(True)
+            size=len(public.public_bytes_raw())
+            return {"status":"PASS" if all(rejected) and size==pk_size and len(sig)==sig_size else "FAIL",
+                    "positive_verified":True,"altered_message_rejected":rejected[0],
+                    "altered_signature_rejected":rejected[1],"public_key_bytes":size,"signature_bytes":len(sig),"provider":"cryptography"}
+        for b,p,c in ((768,1184,1088),(1024,1568,1568)):add("ML-KEM-"+str(b),"FIPS 203",lambda b=b,p=p,c=c:kem(b,p,c))
+        for l,p,s in ((44,1312,2420),(65,1952,3309),(87,2592,4627)):add("ML-DSA-"+str(l),"FIPS 204",lambda l=l,p=p,s=s:dsa(l,p,s))
+        if include_slh is True:add("SLH-DSA-SHA2-128f","FIPS 205",_pqc_slh_dsa_fixture)
+        else:rows.append({"algorithm":"SLH-DSA-SHA2-128f","standard":"FIPS 205","status":"NOT_VERIFIED","reason":"system_provider_not_requested"})
+        passed=sum(r["status"]=="PASS" for r in rows)
+        failed=sum(r["status"]=="FAIL" for r in rows)
+        result={"ok":passed==len(rows),"status":"PASS" if passed==len(rows) else "FAIL" if failed else "PARTIAL",
+                "algorithms":rows,"passed":passed,"failed":failed,"not_verified":len(rows)-passed-failed,
+                "scope":"synthetic_provider_roundtrip_and_negative_controls","certification":False,
+                "production_key_migration":False,"execution_authority":False,"duration_ms":round((time.monotonic()-started)*1000,1)}
+        _PQC_LAST_RESULT=copy.deepcopy(result)
+        return result
+    finally:_PQC_RESULT_LOCK.release()
+
+
 def _bounded_sequence(values: Sequence[Any], max_len: int = MAX_VECTOR_LEN) -> List[Any]:
     # SARAHMEMORY_PATCH_NOTE: Hard caps prevent accidental heavy simulation on
     # older CPUs/HDD systems. If callers need larger research-grade quantum

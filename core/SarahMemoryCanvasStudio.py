@@ -202,7 +202,10 @@ from io import BytesIO
 
 # Standard image processing
 import numpy as np
-import cv2
+try:
+    import cv2
+except ImportError:
+    cv2 = None  # generation uses Pillow; OpenCV-only operations still require OpenCV
 
 # Advanced imaging (attempt imports, fall back gracefully)
 try:
@@ -880,7 +883,7 @@ class LocalImageGenerationBackend:
 
     @staticmethod
     def _registry_selection():
-        # Registry owns model selection. Do not scan, download, or mutate it here.
+        # Preserve explicit selection for non-Studio callers; Studio uses the shared resolver.
         try:
             from SarahMemoryLLM import get_active_model_record
             record = get_active_model_record("image_generation", refresh=False)
@@ -889,66 +892,218 @@ class LocalImageGenerationBackend:
                     and record.get("adapter_type") == "diffusers"
                     and record.get("path") and os.path.isdir(record["path"])):
                 return record
+            return {}
         except Exception:
-            pass
-        return {}
+            return {}
 
-    def _generate_registry_model(self, manifest: Dict[str, Any]) -> Dict[str, Any]:
-        """Explicit local Diffusers candidate, one GPU job, no remote/custom code."""
+    @staticmethod
+    def _memory_plan(torch, structure, width, height):
+        """Select a bounded local strategy based on actual free memory."""
+        import psutil
+        gib = 1024**3
+        available = psutil.virtual_memory().available
+        weights = structure["weight_bytes"]
+        half = structure.get("half_weight_bytes", weights)
+        largest = structure.get("largest_half_component_bytes", structure["largest_component_bytes"])
+        if torch.cuda.is_available():
+            free, _total = torch.cuda.mem_get_info()
+            reserve = 2*gib + width*height*2048
+            if free >= half + reserve and available >= max(3*gib, half + gib):
+                return "cuda"
+            # Full FLUX weights can exceed 12 GB VRAM. CPU offload keeps a
+            # component or layer at a time on CUDA; no proxy or remote backend.
+            if available < half + 3*gib:
+                raise RuntimeError("local_image_host_memory_insufficient")
+            if free >= largest + reserve:
+                return "model_cpu_offload"
+            if free >= max(4*gib, reserve):
+                return "sequential_cpu_offload"
+            raise RuntimeError("local_image_gpu_memory_insufficient")
+        if structure["pipeline"].startswith("Flux"):
+            raise RuntimeError("local_image_flux_cuda_required")
+        if width*height > 768*768 or available < 2*weights + 3*gib:
+            raise RuntimeError("local_image_cpu_budget_insufficient")
+        return "cpu"
+
+    def _generate_registry_model(self, manifest: Dict[str, Any], *, seed_image=None,
+                                 cancel_check=None, progress=None, record=None, selection=None) -> Dict[str, Any]:
+        """Execute a selected, local-only safetensors Diffusers pipeline."""
         failed = {"ok": False, "status": "local_image_model_unavailable", "provider": "local_registry_diffusers",
                   "artifact_type": ARTIFACT_FAILED, "network_used": False, "execution_authority": False}
-        rec = self._registry_selection()
+        from SarahMemoryLLM import resolve_image_generation_model, _image_runtime_modules
+        if record is None:
+            record, selection = resolve_image_generation_model()
+        rec = record
         if not rec:
-            return failed
+            status = (selection or {}).get("status") or "local_image_model_not_selected"
+            return dict(failed, status=status, diagnostics=selection or {})
         if not self._registry_generation_lock.acquire(blocking=False):
             return dict(failed, status="local_image_model_busy")
-        pipe = None
+        pipe = torch = None
+        stage = "preflight"
+        def cancelled():
+            return bool(cancel_check and cancel_check())
+        def report(phase, completed=0, total=0):
+            if callable(progress):
+                progress(phase, completed, total)
         try:
+            from SarahMemoryLLM import inspect_diffusers_model
+            structure = inspect_diffusers_model(rec["path"])
+            if not structure.get("ok"):
+                return dict(failed, status=structure.get("status", "local_image_model_index_invalid"),
+                            diagnostics={k:v for k,v in structure.items() if k in ("missing","pipeline","component","status","detail")})
             width, height = int(manifest["width"]), int(manifest["height"])
-            if min(width, height) < 256 or max(width, height) > 1024 or width % 8 or height % 8:
+            name = structure["pipeline"]
+            flux = name.startswith("Flux")
+            align = 16 if flux else 8
+            if min(width, height) < 256 or max(width, height) > 1024 or width % align or height % align:
                 return dict(failed, status="local_image_dimensions_unsupported")
-            model_index = Path(rec["path"]) / "model_index.json"
-            if not model_index.is_file() or model_index.stat().st_size > 65536:
-                return dict(failed, status="local_image_model_index_invalid")
-            spec = json.loads(model_index.read_text(encoding="utf-8"))
-            allowed = {"StableDiffusionPipeline", "StableDiffusionXLPipeline", "FluxPipeline"}
-            name = spec.get("_class_name")
-            if name not in allowed:
-                return dict(failed, status="local_image_pipeline_unsupported")
-            # Reject custom component libraries rather than importing code from weights.
-            for key, value in spec.items():
-                if not key.startswith("_") and isinstance(value, list) and value and value[0] not in {None, "diffusers", "transformers", "stable_diffusion", "stable_diffusion_xl"}:
-                    return dict(failed, status="local_image_custom_component_rejected")
+            if cancelled():
+                return dict(failed, status="job_cancelled")
+            import importlib.util
+            missing = [m for m in _image_runtime_modules(name) if importlib.util.find_spec(m) is None]
+            if missing:
+                return dict(failed, status="local_image_runtime_missing", diagnostics={"missing": missing})
+            stage = "runtime_import"
             import torch
             import diffusers
-            if not torch.cuda.is_available():
-                return dict(failed, status="local_image_cuda_unavailable")
-            if torch.cuda.mem_get_info()[0] < 6 * 1024**3:
-                return dict(failed, status="local_image_gpu_memory_insufficient")
-            cls = getattr(diffusers, name)
+            import secrets
+            import inspect
+            strategy = self._memory_plan(torch, structure, width, height)
+            # Select the documented native img2img class for a real seed image.
+            base = name.replace("Img2ImgPipeline", "Pipeline")
+            cls_name = base.replace("Pipeline", "Img2ImgPipeline") if seed_image is not None else base
+            cls = getattr(diffusers, cls_name, None)
+            if cls is None:
+                return dict(failed, status="local_image_pipeline_runtime_unsupported")
+            dtype = torch.float32 if strategy == "cpu" else (
+                torch.bfloat16 if flux and torch.cuda.is_bf16_supported() else torch.float16)
+            stage = "loading_model"
+            report(stage)
+            # The optional legacy SD content classifier is distinct from generation
+            # governance. Only the private-owner mode selected by the Bridge may
+            # omit it; all other pipelines retain their native/default behavior.
+            checker_mode = "model_default"
+            load_options = {}
+            if (manifest.get("local_image_checker_mode") == "owner_local_optional_off"
+                    and cls_name in ("StableDiffusionPipeline", "StableDiffusionImg2ImgPipeline")):
+                load_options["safety_checker"] = None
+                checker_mode = "owner_local_optional_off"
+            failed["image_checker_mode"] = checker_mode
             pipe = cls.from_pretrained(rec["path"], local_files_only=True, use_safetensors=True,
-                                       torch_dtype=torch.float16)
-            pipe = pipe.to("cuda")
-            prompt = str(manifest.get("prompt") or "")[:8192]
-            style = str(manifest.get("style") or "default")[:100]
+                                       torch_dtype=dtype, low_cpu_mem_usage=True, trust_remote_code=False,
+                                       **load_options)
+            if checker_mode == "owner_local_optional_off" and getattr(pipe, "safety_checker", object()) is not None:
+                return dict(failed, status="local_image_checker_configuration_failed")
+            if cancelled():
+                return dict(failed, status="job_cancelled")
+            stage = "placing_model"
+            report(stage)
+            if strategy == "cuda":
+                pipe.to("cuda")
+            elif strategy == "cpu":
+                pipe.to("cpu")
+            elif strategy == "model_cpu_offload":
+                pipe.enable_model_cpu_offload()
+            else:
+                pipe.enable_sequential_cpu_offload()
+            if callable(getattr(pipe, "enable_vae_slicing", None)):
+                pipe.enable_vae_slicing()
+            if callable(getattr(pipe, "enable_vae_tiling", None)) and width*height >= 768*768:
+                pipe.enable_vae_tiling()
+            prompt = str(manifest.get("prompt") or "")
+            style = str(manifest.get("style") or "default")
             if style != "default":
                 prompt += ", visual style: " + style
-            steps = 4 if name == "FluxPipeline" else 25
+            quality = str(manifest.get("quality") or "standard")
+            schnell = flux and structure["guidance_embeds"] is False
+            presets = ({"draft":16, "standard":30, "high":40} if "XL" in name
+                       else {"draft":16, "standard":25, "high":40})
+            steps = (4 if schnell else presets.get(quality, presets["standard"]))
+            seed = manifest.get("seed")
+            if seed is None:
+                seed = secrets.randbits(32)
+            generator = torch.Generator(device="cpu").manual_seed(seed)
+            # Cancellation is checked on each real denoising step. Abort, rather
+            # than exporting partially denoised pixels when a stop is requested.
+            actual_steps = [0]
+            expected_steps = steps if seed_image is None else max(1, int(steps * float(manifest.get("strength", .65))))
+            def callback(_pipe, i, _t, kw):
+                if cancelled():
+                    raise InterruptedError("job_cancelled")
+                actual_steps[0] = int(i)+1
+                report("denoising", actual_steps[0], expected_steps)
+                return kw
+            kwargs = {"prompt": prompt, "num_inference_steps": steps, "generator": generator,
+                      "callback_on_step_end": callback, "guidance_scale": 0.0 if schnell else (3.5 if flux else 7.5)}
+            negative_prompt = str(manifest.get("negative_prompt") or "")
+            if negative_prompt:
+                if flux:
+                    return dict(failed, status="negative_prompt_unsupported_by_pipeline")
+                kwargs["negative_prompt"] = negative_prompt
+            if flux:
+                kwargs["max_sequence_length"] = 256 if schnell else 512
+            if seed_image is None:
+                kwargs.update(width=width, height=height)
+            else:
+                kwargs.update(image=ImageOps.fit(seed_image.convert("RGB"), (width, height), method=Image.Resampling.LANCZOS),
+                              strength=float(manifest.get("strength", .65)))
+                params = inspect.signature(pipe.__call__).parameters
+                if "width" in params:
+                    kwargs["width"] = width
+                if "height" in params:
+                    kwargs["height"] = height
+            if cancelled():
+                return dict(failed, status="job_cancelled")
+            stage = "denoising"
+            report(stage,0,expected_steps)
             with torch.inference_mode():
-                generated = pipe(prompt=prompt, width=width, height=height, num_inference_steps=steps)
-            if getattr(generated, "nsfw_content_detected", None) and any(generated.nsfw_content_detected):
-                return dict(failed, status="local_image_safety_rejected")
+                generated = pipe(**kwargs)
+            if cancelled():
+                return dict(failed, status="job_cancelled")
+            flags = getattr(generated, "nsfw_content_detected", None)
+            # Never publish a native rejection (or a checker-replaced black image).
+            # The optional checker must actually have been omitted during loading.
+            if flags is not None and any(bool(x) for x in flags):
+                return dict(failed, status="local_image_safety_rejected", safety_checker_reported=True)
             image = generated.images[0]
+            if not isinstance(image, Image.Image) or image.size != (width,height):
+                return dict(failed, status="local_image_output_dimensions_invalid")
+            stage = "encoding"
+            report(stage)
             stream = BytesIO()
-            image.save(stream, format="PNG")
+            image.convert("RGB").save(stream, format="PNG")
             data = stream.getvalue()
             _check_image_header(data)
             return dict(failed, ok=True, status=ARTIFACT_UNVERIFIED, artifact_type=ARTIFACT_UNVERIFIED,
-                        image_bytes=data, mime="image/png")
+                        image_bytes=data, mime="image/png", model=str(rec.get("display_name") or rec.get("repo") or rec.get("id") or "")[:120],
+                        pipeline=cls_name, strategy=strategy, seed=seed, steps=actual_steps[0], guidance_scale=kwargs["guidance_scale"],
+                        safety_checker_reported=flags is not None, model_id=rec.get("id"),
+                        selection_mode=(selection or {}).get("selection_mode", "explicit"))
+        except InterruptedError:
+            return dict(failed, status="job_cancelled")
+        except (ImportError, ModuleNotFoundError) as exc:
+            return dict(failed, status="local_image_runtime_missing",
+                        diagnostics={"phase":stage,"exception":type(exc).__name__,"missing":[exc.name] if exc.name else []})
         except Exception as exc:
-            return dict(failed, status="local_image_model_failed", error=type(exc).__name__)
+            known = {"local_image_host_memory_insufficient","local_image_gpu_memory_insufficient",
+                     "local_image_flux_cuda_required","local_image_cpu_budget_insufficient"}
+            status = str(exc) if str(exc) in known else "local_image_model_failed"
+            if "out of memory" in str(exc).lower():
+                status = "local_image_memory_exhausted"
+            logging.warning("[CanvasStudio] Local diffusion failed: %s: %s", type(exc).__name__, str(exc)[:300])
+            return dict(failed, status=status, error=type(exc).__name__,
+                        diagnostics={"phase": stage, "exception":type(exc).__name__})
         finally:
             del pipe
+            import gc
+            gc.collect()
+            if torch is not None:
+                try:
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                except Exception:
+                    pass
             self._registry_generation_lock.release()
 
     def capabilities(self) -> Dict[str, Any]:
@@ -1001,14 +1156,18 @@ class LocalImageGenerationBackend:
             metadata["read_error"] = str(exc)
         return None, None, metadata
 
-    def generate(self, manifest: Dict[str, Any]) -> Dict[str, Any]:
+    def generate(self, manifest: Dict[str, Any], *, seed_image=None, cancel_check=None, progress=None) -> Dict[str, Any]:
         prompt = str(manifest.get("prompt") or "")
         width = int(manifest.get("width") or DEFAULT_CANVAS_WIDTH)
         height = int(manifest.get("height") or DEFAULT_CANVAS_HEIGHT)
         style = str(manifest.get("style") or "default")
         quality = str(manifest.get("quality") or "standard")
         if self._registry_selection():
-            return self._generate_registry_model(manifest)
+            return self._generate_registry_model(manifest, seed_image=seed_image, cancel_check=cancel_check, progress=progress)
+        if seed_image is not None:
+            return {"ok": False, "status": "local_image_model_not_selected", "artifact_type": ARTIFACT_FAILED}
+        if cancel_check and cancel_check():
+            return {"ok": False, "status": "job_cancelled", "artifact_type": ARTIFACT_FAILED}
         attempted: List[str] = []
         for module_name, function_names in self.MODULE_FUNCTIONS:
             try:
@@ -1029,6 +1188,8 @@ class LocalImageGenerationBackend:
                             result = fn(prompt=prompt, width=width, height=height, style=style, quality=quality)
                         except TypeError:
                             result = fn(prompt, width, height)
+                    if isinstance(result, dict) and (result.get("ok") is False or result.get("placeholder_preview") or result.get("artifact_type") == ARTIFACT_PLACEHOLDER):
+                        continue
                     img_bytes, mime, meta = self._extract_bytes(result)
                     if img_bytes:
                         return {
@@ -3125,7 +3286,8 @@ class CanvasStudio:
                 with open(output, 'rb') as stream:
                     checksums[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
                 preview = _rgba_to_uint8(layer.data, layer.depth)
-                _safe_imwrite(os.path.join(staged_layers, f'layer_{i:03d}.png'), cv2.cvtColor(preview, cv2.COLOR_RGBA2BGRA))
+                if not _safe_imwrite(os.path.join(staged_layers, f'layer_{i:03d}.png'), cv2.cvtColor(preview, cv2.COLOR_RGBA2BGRA)):
+                    raise OSError('layer_preview_write_failed')
             data = {"canvas": canvas.to_dict(), "studio_version": CANVAS_STUDIO_VERSION,
                     "saved_at": datetime.now().isoformat(), "layer_storage": "npy_lossless_rgba",
                     "layer_sha256": checksums}
@@ -3434,6 +3596,189 @@ class CanvasStudio:
             "local_first": True,
             "execution_authority": False,
         }
+
+    @staticmethod
+    def _enrich_plain_object_prompt(prompt):
+        """Expand only an unqualified traffic signal request. No inferred facts
+        about a supplied seed image, named design, or explicit composition."""
+        words=re.findall(r"[a-z]+",prompt.lower())
+        removable={"create","generate","make","draw","render","me","an","a","the","image","picture","photo","of","realistic","photorealistic","please"}
+        subject=" ".join(w for w in words if w not in removable)
+        if subject not in {"traffic light","traffic signal","traffic lights","traffic signals"}:
+            return prompt
+        # Do not rewrite a plural request into one object.
+        if subject.endswith("s"):return prompt
+        return (prompt.rstrip()+", conventional vertical vehicle traffic signal, one rectangular black housing, "
+                "three circular lenses vertically aligned: red at top, amber in middle, green at bottom, "
+                "individual sun visors, correct engineering proportions, clear front view")
+
+    def generate_for_display(self, prompt: str, width: Optional[int] = 512, height: Optional[int] = 512,
+                             style: str = "default", quality: str = "standard", *,
+                             seed=None, seed_image=None, strength: float = .65,
+                             cancel_check=None, progress=None, negative_prompt: str = "",
+                             generation_mode: str = "single",
+                             local_image_checker_mode: str = "model_default") -> Dict[str, Any]:
+        """Generate real local artwork for explicit user review, not knowledge promotion.
+
+        The existing strict generate_from_prompt_result path and verified World
+        design gate stay intact. Unverified display output is never accepted
+        as learned knowledge or a verified design.
+        """
+        if not PIL_AVAILABLE:
+            return {"ok": False, "status": "local_image_pillow_missing", "artifact_type": ARTIFACT_FAILED}
+        if not isinstance(prompt,str) or not prompt.strip() or len(prompt) > 8192:
+            return {"ok": False, "status": "invalid_prompt", "artifact_type": ARTIFACT_FAILED}
+        if not isinstance(negative_prompt,str) or len(negative_prompt)>1000:
+            return {"ok": False, "status": "invalid_negative_prompt", "artifact_type": ARTIFACT_FAILED}
+        if generation_mode not in ("single","cooperative"):
+            return {"ok": False, "status": "invalid_generation_mode", "artifact_type": ARTIFACT_FAILED}
+        if local_image_checker_mode not in ("model_default","owner_local_optional_off"):
+            return {"ok": False, "status": "invalid_image_checker_mode", "artifact_type": ARTIFACT_FAILED}
+        auto = width is None and height is None
+        if not auto and any(type(v) is not int or not 256<=v<=1024 or v%8 for v in (width,height)):
+            return {"ok": False, "status": "invalid_image_dimensions", "artifact_type": ARTIFACT_FAILED}
+        try:
+            from SarahMemoryLLM import resolve_image_generation_model
+            record, diagnostic = resolve_image_generation_model()
+        except Exception:
+            record, diagnostic = {}, {"status": "image_registry_unavailable"}
+        if not record:
+            return {"ok": False, "status": str(diagnostic.get("status") or "local_image_model_not_selected"),
+                    "artifact_type": ARTIFACT_FAILED, "accepted": False, "diagnostics": diagnostic}
+        if auto:
+            dims=diagnostic.get("recommended_dimensions")
+            if not isinstance(dims,(list,tuple)) or tuple(dims) not in ((512,512),(1024,1024)):
+                return {"ok": False, "status": "image_profile_unavailable", "artifact_type": ARTIFACT_FAILED}
+            width,height=dims
+        if negative_prompt.strip() and str(diagnostic.get("pipeline") or "").startswith("Flux"):
+            return {"ok": False, "status": "negative_prompt_unsupported_by_pipeline", "artifact_type": ARTIFACT_FAILED}
+        cooperation = {"requested": generation_mode, "executed": "single", "passes": [],
+                       "execution_authority": False}
+        if generation_mode == "cooperative" and seed is None:
+            import secrets
+            seed = secrets.randbits(32)
+        effective_prompt = self._enrich_plain_object_prompt(prompt) if seed_image is None else prompt
+        manifest = self.build_generation_manifest(effective_prompt, width=width, height=height,
+                                                   style=style, quality=quality, lane=LANE_LOCAL)
+        if effective_prompt != prompt:
+            manifest["prompt_enrichment"]={"original":prompt,"effective":effective_prompt,
+                                          "source":"local_object_structure_recipe","semantic_verified":False}
+        manifest.update(seed=seed, strength=strength, seed_image_present=seed_image is not None,
+                        resolution_mode="model_native" if auto else "explicit",
+                        negative_prompt=negative_prompt.strip(), generation_mode=generation_mode,
+                        local_image_checker_mode=local_image_checker_mode)
+        manifest.pop("manifest_hash", None)
+        manifest["manifest_hash"] = _stable_json_hash(manifest)
+        def stage_progress(prefix):
+            return (lambda phase,done,total: progress(prefix+phase,done,total)) if callable(progress) else None
+        final_progress = progress
+        if generation_mode == "cooperative" and seed_image is not None:
+            cooperation["reason"] = "user_seed_preserved"
+        elif generation_mode == "cooperative":
+            # Do not silently replace user seed material or bypass a rejected
+            # safety result. Only one final image may leave this job.
+            primary_pipeline = str(diagnostic.get("pipeline") or "")
+            if primary_pipeline not in ("StableDiffusionPipeline","StableDiffusionXLPipeline",
+                                        "StableDiffusionImg2ImgPipeline","StableDiffusionXLImg2ImgPipeline"):
+                cooperation["reason"] = "primary_refinement_not_supported"
+            else:
+                try:
+                    peer, peer_diag = resolve_image_generation_model(peer_of=record)
+                except Exception:
+                    peer, peer_diag = {}, {"status":"peer_registry_unavailable"}
+                if not peer:
+                    cooperation["reason"] = peer_diag.get("status","no_eligible_peer")
+                elif str(peer_diag.get("pipeline") or "") not in (
+                        "StableDiffusionPipeline","StableDiffusionXLPipeline",
+                        "StableDiffusionImg2ImgPipeline","StableDiffusionXLImg2ImgPipeline"):
+                    cooperation["reason"] = "peer_draft_not_supported"
+                else:
+                    native = int(peer_diag["recommended_dimensions"][0])
+                    scale = min(1.0, native / max(width,height))
+                    dw,dh = (max(256,round(v*scale/16)*16) for v in (width,height))
+                    draft_manifest = dict(manifest,width=dw,height=dh,quality="draft",
+                                          resolution_mode="cooperative_draft")
+                    draft_manifest.pop("manifest_hash",None)
+                    draft_manifest["manifest_hash"] = _stable_json_hash(draft_manifest)
+                    draft = self._local_image_backend._generate_registry_model(
+                        draft_manifest,cancel_check=cancel_check,progress=stage_progress("draft_"),
+                        record=peer,selection=peer_diag)
+                    receipt = {"role":"draft","model_id":peer.get("id"),"model":peer_diag.get("model"),
+                               "status":draft.get("status"),"width":dw,"height":dh,
+                               "image_checker_mode":draft.get("image_checker_mode"),
+                               "safety_checker_reported":draft.get("safety_checker_reported")}
+                    cooperation["passes"].append(receipt)
+                    if draft.get("status") in ("job_cancelled","local_image_safety_rejected",
+                                               "local_image_checker_configuration_failed"):
+                        return {**draft,"cooperation":cooperation,"manifest":manifest,"accepted":False}
+                    if draft.get("ok") and draft.get("artifact_type") in (ARTIFACT_UNVERIFIED,ARTIFACT_VERIFIED):
+                        try:
+                            raw_draft = draft["image_bytes"]
+                            _check_image_header(raw_draft)
+                            with Image.open(BytesIO(raw_draft)) as im:
+                                im.load()
+                                if im.size != (dw,dh):
+                                    raise ValueError("draft_dimensions")
+                                seed_image = im.convert("RGB")
+                            receipt.update(image_sha256=_sha256_bytes(raw_draft),pipeline=draft.get("pipeline"),
+                                           steps=draft.get("steps"),seed=draft.get("seed"))
+                            manifest.update(strength=.75,seed_image_present=True,
+                                            seed_image_origin="cooperative_draft")
+                            manifest.pop("manifest_hash",None)
+                            manifest["manifest_hash"] = _stable_json_hash(manifest)
+                            cooperation["executed"] = "cooperative"
+                            final_progress = stage_progress("refine_")
+                        except Exception:
+                            seed_image = None
+                            cooperation["reason"] = "draft_decode_failed"
+                    else:
+                        cooperation["reason"] = str(draft.get("status") or "peer_draft_failed")
+                    del draft
+        result = self._local_image_backend._generate_registry_model(manifest, seed_image=seed_image,
+                       cancel_check=cancel_check, progress=final_progress, record=record, selection=diagnostic)
+        cooperation["passes"].append({"role":"refine" if cooperation["executed"] == "cooperative" else "generate",
+                                      "model_id":record.get("id"),"model":diagnostic.get("model"),
+                                      "status":result.get("status"),"pipeline":result.get("pipeline"),
+                                      "steps":result.get("steps"),"width":width,"height":height,
+                                      "seed":result.get("seed"),
+                                      "image_checker_mode":result.get("image_checker_mode"),
+                                      "safety_checker_reported":result.get("safety_checker_reported")})
+        result["cooperation"] = cooperation
+        if not result.get("ok"):
+            if result.get("status") == "local_image_backend_unavailable":
+                result["status"] = "local_image_model_not_selected"
+            return {**result, "manifest": manifest, "accepted": False}
+        if result.get("artifact_type") not in (ARTIFACT_UNVERIFIED, ARTIFACT_VERIFIED):
+            return {"ok": False, "status": "not_generated_art", "artifact_type": ARTIFACT_FAILED}
+        raw = result.get("image_bytes")
+        try:
+            _check_image_header(raw)
+            with Image.open(BytesIO(raw)) as image:
+                image.load()
+                if image.size != (width,height):
+                    raise ValueError("unexpected_image_dimensions")
+                rgba = np.asarray(image.convert("RGBA"))
+        except Exception:
+            return {"ok": False, "status": "image_decode_failed", "artifact_type": ARTIFACT_FAILED}
+        if cancel_check and cancel_check():
+            return {"ok": False, "status": "job_cancelled", "artifact_type": ARTIFACT_FAILED}
+        verification = {"schema": CanvasOutputVerifier.SCHEMA, "ok": False,
+                         "status": "verification_unavailable", "confidence": 0.0, "execution_authority": False}
+        try:
+            if callable(progress):
+                progress("verifying", 0, 0)
+            verification = self._output_verifier.verify_rgba(rgba, manifest,
+                artifact_type=ARTIFACT_UNVERIFIED, provider=str(result.get("provider") or ""))
+        except Exception:
+            pass
+        verified = bool(verification.get("ok") and verification.get("checks") and all(c.get("passed") for c in verification["checks"]))
+        if cancel_check and cancel_check():
+            return {"ok": False, "status": "job_cancelled", "artifact_type": ARTIFACT_FAILED}
+        return {**result, "ok": True, "status": ARTIFACT_VERIFIED if verified else ARTIFACT_UNVERIFIED,
+                "artifact_type": ARTIFACT_VERIFIED if verified else ARTIFACT_UNVERIFIED,
+                "manifest": manifest, "verification": verification, "accepted": verified,
+                "display_only": True, "learning_authority": False,
+                "execution_authority": False, "image_sha256": _sha256_bytes(raw)}
 
     def generate_from_prompt(
         self,
@@ -3926,6 +4271,7 @@ class CanvasStudio:
             "expected_text": list(expected_text or []),
             "expected_subjects": list(expected_subjects or []),
             "minimum_confidence": float(max(0.0, min(1.0, minimum_confidence))),
+            "source_sha256": hashlib.sha256(encoded).hexdigest(),
         }
         verification = self._output_verifier.verify_rgba(
             rgba,
@@ -4131,6 +4477,309 @@ class CanvasStudio:
             "hardware_control": False,
         }
 
+
+
+# --- SarahMemory Avatar Visual Evolution (reference-guided, known UV body) ---
+# The calibrated source is the supplied R32 high-detail body. New animations
+# and morphs are retained from the installed GLB; foreign geometry is rejected.
+_AVATAR_EVOLUTION_GEOMETRY = "54ef84ba4b4fcb3b639d4d3a7d219fe3957749d17e66d085ad0e1a3377903765"
+_AVATAR_EVOLUTION_REFERENCE = "f2eda43ab146a5a7a81a23a55abf2fd646dc0430f4d0f0e63f8df27fa6fdcf08"
+_AVATAR_EVOLUTION_MAX_GLB = 128 * 1024 * 1024
+
+def _avatar_evolution_read_glb(raw):
+    """Strict self-contained GLB reader for the known calibrated body."""
+    import struct
+    import hashlib
+    import json
+    import numpy as np
+    if not isinstance(raw, bytes) or not 28 < len(raw) <= _AVATAR_EVOLUTION_MAX_GLB:
+        raise ValueError("avatar_glb_size")
+    magic, version, total = struct.unpack_from("<4sII", raw)
+    size, kind = struct.unpack_from("<I4s", raw, 12)
+    if magic != b"glTF" or version != 2 or total != len(raw) or kind != b"JSON" or not 0 < size <= 16*1024*1024 or size % 4 or 28+size > total:
+        raise ValueError("avatar_glb_header")
+    doc = json.loads(raw[20:20+size])
+    length, kind = struct.unpack_from("<I4s", raw, 20+size)
+    binary = memoryview(raw)[28+size:]
+    if kind != b"BIN\x00" or length != len(binary) or len(doc.get("buffers",[])) != 1 or "uri" in doc["buffers"][0] or not 0 <= length-doc["buffers"][0]["byteLength"] <= 3:
+        raise ValueError("avatar_glb_binary")
+    if len(doc.get("meshes",[])) != 1 or len(doc["meshes"][0]["primitives"]) != 1 or len(doc.get("skins",[])) != 1 or len(doc.get("materials",[])) != 1:
+        raise ValueError("avatar_glb_incompatible")
+    if any("uri" in img or "bufferView" not in img for img in doc.get("images",[])):
+        raise ValueError("avatar_external_assets")
+    if len(doc.get("images",[])) > 24 or len(doc.get("bufferViews",[])) > 50000 or len(doc.get("animations",[])) > 200:
+        raise ValueError("avatar_glb_budget")
+    mesh_nodes = [n for n in doc.get("nodes",[]) if n.get("mesh") == 0]
+    if len(mesh_nodes) != 1 or mesh_nodes[0].get("skin") != 0 or any(k in mesh_nodes[0] for k in ("matrix","translation","rotation","scale")):
+        raise ValueError("avatar_glb_transform")
+    marker = mesh_nodes[0].get("extras",{}).get("sarahR32",{})
+    if marker.get("schema") != "SarahMemory.avatar.body.v1" or marker.get("vertices") != 148419 or marker.get("atlasWidth") != 2048 or marker.get("atlasHeight") != 2048 or marker.get("sourceSha256") != "bfa25561ba79bb10d809bf8b7952833d520bca70747ef37f5a873a64e7466f18":
+        raise ValueError("avatar_body_marker_mismatch")
+    def accessor(index, expected_type, expected_component, count):
+        a = doc["accessors"][index]
+        if a.get("type") != expected_type or a.get("componentType") != expected_component or a.get("count") != count or "sparse" in a:
+            raise ValueError("avatar_accessor_mismatch")
+        v = doc["bufferViews"][a["bufferView"]]
+        c = {"SCALAR":1,"VEC2":2,"VEC3":3}[expected_type]
+        dtype = np.dtype({5125:"<u4",5126:"<f4"}[expected_component])
+        offset = v.get("byteOffset",0)
+        start = offset+a.get("byteOffset",0)
+        stride = v.get("byteStride",c*dtype.itemsize)
+        end = start+(count-1)*stride+c*dtype.itemsize
+        if v.get("buffer") != 0 or stride < c*dtype.itemsize or start < offset or offset < 0 or end > offset+v["byteLength"] or end > len(binary):
+            raise ValueError("avatar_accessor_bounds")
+        return np.ndarray((count,c),dtype=dtype,buffer=binary,offset=start,strides=(stride,dtype.itemsize)).copy()
+    p = doc["meshes"][0]["primitives"][0]
+    if p.get("mode",4) != 4 or p.get("material",0) != 0 or not {"JOINTS_0","WEIGHTS_0"}.issubset(p["attributes"]):
+        raise ValueError("avatar_primitive_incompatible")
+    pos,norm,uv = [accessor(p["attributes"][key],typ,5126,148419) for key,typ in (("POSITION","VEC3"),("NORMAL","VEC3"),("TEXCOORD_0","VEC2"))]
+    indices = accessor(p["indices"],"SCALAR",5125,356610).reshape(-1,3)
+    h = hashlib.sha256()
+    for a in (pos,norm,uv,indices):h.update(a.tobytes(order="C"))
+    if h.hexdigest() != _AVATAR_EVOLUTION_GEOMETRY:
+        raise ValueError("avatar_geometry_not_calibrated")
+    return doc,binary,pos,norm,uv,indices,marker
+
+def _avatar_evolution_texture(doc,binary,texture_index):
+    from PIL import Image
+    from io import BytesIO
+    t=doc["textures"][texture_index]; im=doc["images"][t["source"]]
+    v=doc["bufferViews"][im["bufferView"]]; start=v.get("byteOffset",0); size=v["byteLength"]
+    if v.get("buffer")!=0 or start<0 or not 0<size<=16*1024*1024 or start+size>len(binary):
+        raise ValueError("avatar_texture_bounds")
+    with Image.open(BytesIO(binary[start:start+size])) as image:
+        if image.format not in ("PNG","JPEG") or image.size!=(2048,2048):
+            raise ValueError("avatar_texture_dimensions")
+        return image.convert("RGB")
+
+def _avatar_evolution_reference(raw):
+    import hashlib
+    from io import BytesIO
+    from PIL import Image
+    if not isinstance(raw,bytes) or not 0<len(raw)<=8*1024*1024:raise ValueError("avatar_reference_size")
+    with Image.open(BytesIO(raw)) as image:
+        if image.size!=(1254,1254) or getattr(image,"is_animated",False):
+            raise ValueError("avatar_reference_dimensions")
+        ref=image.convert("RGBA")
+    if hashlib.sha256(ref.tobytes()).hexdigest()!=_AVATAR_EVOLUTION_REFERENCE:
+        raise ValueError("avatar_reference_not_calibrated")
+    return ref
+
+# Fixed landmark calibration from the author's neutral portrait and the
+# supplied body's front orthographic render. Unseen surfaces are not invented.
+_AVATAR_FACE_CROP=(.25,.055,.75,.555)
+
+def _avatar_evolution_seed(ref, size):
+    from PIL import Image
+    if size not in (512,1024):raise ValueError("avatar_seed_size")
+    coords=tuple(round(x*ref.width) for x in _AVATAR_FACE_CROP)
+    crop=ref.crop(coords)
+    background=Image.new("RGB",crop.size,(28,28,28))
+    background.paste(crop,mask=crop.getchannel("A"))
+    return background.resize((size,size),Image.Resampling.LANCZOS)
+
+def _avatar_evolution_detail(ref, generated, seed):
+    """Use a bounded residual only; the original portrait owns identity and color."""
+    import numpy as np
+    from PIL import Image,ImageFilter
+    if generated.size!=seed.size:raise ValueError("avatar_generated_dimensions")
+    a=np.asarray(seed,dtype=np.float32);b=np.asarray(generated.convert("RGB"),dtype=np.float32)
+    n=a.shape[0];yy,xx=np.ogrid[:n,:n]
+    center=((xx/n-.47)/.21)**2+((yy/n-.45)/.27)**2<1
+    mae=float(np.mean(np.abs(a[center]-b[center])))
+    al=a.mean(2)[center];bl=b.mean(2)[center]
+    corr=float(np.corrcoef(al,bl)[0,1])
+    if not np.isfinite(corr) or mae>42 or corr<.62 or float(np.std(bl))<8:
+        raise ValueError("avatar_reference_structure_rejected")
+    blur=np.asarray(generated.convert("RGB").filter(ImageFilter.GaussianBlur(radius=max(1,n/256))),dtype=np.float32)
+    residual=np.clip(b-blur,-14,14)*.65
+    # Produce a canonical-sized reference retaining original alpha and layout.
+    r=np.array(ref,dtype=np.uint8); left,top,right,bottom=(round(x*ref.width) for x in _AVATAR_FACE_CROP)
+    detail=Image.fromarray(np.round((residual+128).clip(0,255)).astype(np.uint8)).resize((right-left,bottom-top),Image.Resampling.BILINEAR)
+    local=r[top:bottom,left:right,:3].astype(np.float32)
+    local+=np.asarray(detail,dtype=np.float32)-128
+    r[top:bottom,left:right,:3]=np.clip(local,0,255).astype(np.uint8)
+    return r,{"reference_crop_mae":round(mae,3),"reference_luminance_correlation":round(corr,4),"identity_verified":False,"method":"bounded_reference_detail_residual"}
+
+def _avatar_evolution_uv_view(pos,uv,indices,angle=0.,size=600,cancel=None):
+    """CPU depth-tested orthographic mapping; returns UV and z-buffer, not a generated image."""
+    import numpy as np
+    import math
+    c,s=math.cos(angle),math.sin(angle)
+    x=(c*pos[:,0]-s*pos[:,2]+.41)/.82*(size-1);y=(1.72-pos[:,1])/.82*(size-1)
+    z=s*pos[:,0]+c*pos[:,2]
+    depth=np.full((size,size),-np.inf,np.float32)
+    coords=np.zeros((size,size,2),np.float32)
+    valid=indices[(y[indices].min(1)<size)&(y[indices].max(1)>=0)&(x[indices].min(1)<size)&(x[indices].max(1)>=0)]
+    for j,t in enumerate(valid):
+        if j%2048==0 and cancel and cancel():raise InterruptedError("avatar_cancelled")
+        xs,ys,zs=x[t],y[t],z[t]
+        l=max(0,int(np.floor(xs.min())));r=min(size-1,int(np.ceil(xs.max())))
+        a=max(0,int(np.floor(ys.min())));b=min(size-1,int(np.ceil(ys.max())))
+        if l>r or a>b:continue
+        x1,x2=xs[1:]-xs[0];y1,y2=ys[1:]-ys[0];det=x1*y2-x2*y1
+        if abs(det)<1e-8:continue
+        yy,xx=np.ogrid[a:b+1,l:r+1];dx=xx-xs[0];dy=yy-ys[0]
+        u=(dx*y2-dy*x2)/det;v=(dy*x1-dx*y1)/det
+        zz=zs[0]+u*(zs[1]-zs[0])+v*(zs[2]-zs[0]);d=depth[a:b+1,l:r+1]
+        mask=(u>=-.0001)&(v>=-.0001)&(u+v<=1.0001)&(zz>d)
+        if not mask.any():continue
+        d[mask]=zz[mask]
+        coords[a:b+1,l:r+1][mask]=uv[t[0]]+u[mask,None]*(uv[t[1]]-uv[t[0]])+v[mask,None]*(uv[t[2]]-uv[t[0]])
+    return coords,depth
+
+def _avatar_evolution_view_image(view,atlas):
+    import numpy as np
+    from PIL import Image
+    coords,depth=view
+    a=np.asarray(atlas);x=np.clip(np.round(coords[:,:,0]*(a.shape[1]-1)).astype(int),0,a.shape[1]-1);y=np.clip(np.round(coords[:,:,1]*(a.shape[0]-1)).astype(int),0,a.shape[0]-1)
+    img=a[y,x].copy();img[~np.isfinite(depth)]=[28,30,35]
+    return Image.fromarray(img)
+
+def _avatar_evolution_face_bake(pos,uv,indices,front,base,reference,skin,cancel=None):
+    """Project the approved portrait onto depth-visible facial UV triangles.
+    Eye/lip silhouette and all non-visible geometry remain authored."""
+    import numpy as np
+    size=base.shape[0];depth=front[1];N=depth.shape[0]
+    x=(pos[:,0]+.41)/.82*599;y=(1.72-pos[:,1])/.82*599;z=pos[:,2]
+    valid=indices[(x[indices].min(1)<350)&(x[indices].max(1)>250)&(y[indices].min(1)<169)&(y[indices].max(1)>49)&(z[indices].max(1)>.015)]
+    uvpx=uv*(size-1);weight=np.zeros((size,size),np.float32);out=base.copy()
+    before=0.;after=0.;matched=0
+    for j,t in enumerate(valid):
+        if j%512==0 and cancel and cancel():raise InterruptedError("avatar_cancelled")
+        xs,ys=uvpx[t,0],uvpx[t,1]
+        l=max(0,int(np.floor(xs.min())));r=min(size-1,int(np.ceil(xs.max())))
+        a=max(0,int(np.floor(ys.min())));b=min(size-1,int(np.ceil(ys.max())))
+        if l>r or a>b:continue
+        dx1,dx2=xs[1:]-xs[0];dy1,dy2=ys[1:]-ys[0];det=dx1*dy2-dx2*dy1
+        if abs(det)<1e-9:continue
+        yy,xx=np.ogrid[a:b+1,l:r+1];u=((xx-xs[0])*dy2-(yy-ys[0])*dx2)/det;v=((yy-ys[0])*dx1-(xx-xs[0])*dy1)/det
+        inside=(u>=-1e-4)&(v>=-1e-4)&(u+v<=1.0001)
+        if not inside.any():continue
+        py,px=np.where(inside);uu=u[inside];vv=v[inside]
+        fx=x[t[0]]+uu*(x[t[1]]-x[t[0]])+vv*(x[t[2]]-x[t[0]])
+        fy=y[t[0]]+uu*(y[t[1]]-y[t[0]])+vv*(y[t[2]]-y[t[0]])
+        fz=z[t[0]]+uu*(z[t[1]]-z[t[0]])+vv*(z[t[2]]-z[t[0]])
+        ix=np.clip(np.round(fx/599*(N-1)).astype(int),0,N-1);iy=np.clip(np.round(fy/599*(N-1)).astype(int),0,N-1)
+        visible=np.isfinite(depth[iy,ix])&(np.abs(fz-depth[iy,ix])<.006)
+        ellipse=((fx-299.8)/47.)**2+((fy-107)/62.)**2
+        strength=np.clip((1-ellipse)*2.8,0,1)*.73
+        # Landmark-guided vertical mapping; do not project lip/eye borders.
+        ry=np.interp(fy,[49,76,98.5,122.5,137.2,164.5,170],[126,176,212,257,284,327,338])
+        rx=339+(fx-299.8)*np.interp(fy,[49,98,137,170],[1.65,1.78,1.72,1.65])
+        sx=np.clip(np.round(rx/700*(reference.shape[1]-1)).astype(int),0,reference.shape[1]-1);sy=np.clip(np.round(ry/700*(reference.shape[0]-1)).astype(int),0,reference.shape[0]-1)
+        source=reference[sy,sx];rgb=source[:,:3].astype(np.float32)
+        source_skin=(rgb[:,0]>rgb[:,1]+10)&(rgb[:,1]>rgb[:,2]+4)&(rgb[:,1]>65)&(source[:,3]>240)
+        # Existing eye/lip shapes are protected by original skin classification
+        # and a further soft exclusion around the functional facial landmarks.
+        eye_band=(np.abs(fy-98.5)<5.0)&(np.abs(fx-299.8)>7.)
+        lip_band=(np.abs(fy-137.2)<5.5)&(np.abs(fx-299.8)<21.)
+        strength*=np.where(eye_band|lip_band,.15,1.)
+        py+=a;px+=l
+        ok=visible&source_skin&skin[py,px]&(strength>weight[py,px]+.001)
+        if not ok.any():continue
+        py=py[ok];px=px[ok];w=strength[ok];target=rgb[ok];old=base[py,px].astype(np.float32)
+        # Bounded per-channel correction avoids ghosted geometry and harsh seams.
+        delta=np.clip(target-old,-52.,52.)
+        out[py,px]=np.round(np.clip(old+delta*w[:,None],0,255)).astype(np.uint8);weight[py,px]=w
+        before+=float(np.abs(target-old).sum());after+=float(np.abs(target-out[py,px]).sum());matched+=len(py)
+    covered=int((weight>0).sum())
+    if covered<2000 or matched<2000 or after>=before:
+        raise ValueError("avatar_face_projection_insufficient")
+    return out,{"projected_texels":covered,"projection_samples":matched,"matched_reference_mae_before":round(before/(3*matched),3),"matched_reference_mae_after":round(after/(3*matched),3),"projection":"calibrated_visible_front_skin_only"}
+
+def _avatar_evolution_png(im):
+    from io import BytesIO
+    out=BytesIO();im.save(out,format="PNG",compress_level=5);return out.getvalue()
+
+def _avatar_evolution_replace_maps(raw,doc,binary,images):
+    """Append three embedded maps; retain original binary and all non-material structures."""
+    import copy,struct,json,hashlib
+    out=copy.deepcopy(doc); body=bytearray(binary);mat=out["materials"][0]
+    def append_image(name,blob):
+        body.extend(b"\0"*((-len(body))%4));offset=len(body);body.extend(blob)
+        index=len(out["bufferViews"]);out["bufferViews"].append({"buffer":0,"byteOffset":offset,"byteLength":len(blob)})
+        im=len(out["images"]);out["images"].append({"name":name,"bufferView":index,"mimeType":"image/png"})
+        tex=len(out["textures"]);out["textures"].append({"sampler":0,"source":im});return {"index":tex}
+    pbr=mat.setdefault("pbrMetallicRoughness",{})
+    pbr["baseColorTexture"]=append_image("SM_visual_evolution_albedo",images[0])
+    pbr["metallicRoughnessTexture"]=append_image("SM_visual_evolution_metallic_roughness",images[1])
+    pbr["baseColorFactor"]=[1.,1.,1.,1.];pbr["metallicFactor"]=1.;pbr["roughnessFactor"]=1.
+    mat["emissiveTexture"]=append_image("SM_visual_evolution_emission",images[2]);mat["emissiveFactor"]=[.65,.85,1.]
+    out["buffers"][0]["byteLength"]=len(body);body.extend(b"\0"*((-len(body))%4))
+    encoded=json.dumps(out,ensure_ascii=True,separators=(",",":")).encode();encoded+=b" "*((-len(encoded))%4)
+    length=28+len(encoded)+len(body)
+    if length>_AVATAR_EVOLUTION_MAX_GLB:raise ValueError("avatar_candidate_size")
+    candidate=struct.pack("<4sII",b"glTF",2,length)+struct.pack("<I4s",len(encoded),b"JSON")+encoded+struct.pack("<I4s",len(body),b"BIN\x00")+body
+    checked,cbin,*_=_avatar_evolution_read_glb(candidate)
+    for key in ("meshes","nodes","skins","animations","accessors","scenes","scene"):
+        if checked.get(key)!=doc.get(key):raise ValueError("avatar_rig_changed")
+    if cbin[:len(binary)]!=binary:raise ValueError("avatar_original_binary_changed")
+    return bytes(candidate),{"rig_preserved":True,"original_binary_sha256":hashlib.sha256(binary).hexdigest(),"geometry_sha256":_AVATAR_EVOLUTION_GEOMETRY,"clips":len(doc.get("animations",[])),"morphs":len(doc["meshes"][0]["primitives"][0].get("targets",[]))}
+
+def build_avatar_visual_candidate(raw,ref,generated,seed,*,cancel=None,progress=None):
+    """Produce a versioned GLB with reference-guided albedo and role-specific PBR.
+    Geometry, skinning and animation are immutable. No learned-weight promotion."""
+    import numpy as np
+    import math
+    from PIL import Image,ImageFilter
+    if progress:progress("checking_reference")
+    reference,evidence=_avatar_evolution_detail(ref,generated,seed)
+    doc,binary,pos,norm,uv,indices,marker=_avatar_evolution_read_glb(raw)
+    pbr=doc["materials"][0].get("pbrMetallicRoughness",{})
+    source=_avatar_evolution_texture(doc,binary,pbr["baseColorTexture"]["index"])
+    mr=_avatar_evolution_texture(doc,binary,pbr["metallicRoughnessTexture"]["index"])
+    garment=np.asarray(_avatar_evolution_texture(doc,binary,marker["maskTexture"])).max(2)>24
+    original=np.array(source,dtype=np.uint8);a=original.astype(np.float32);r,g,b=a[:,:,0],a[:,:,1],a[:,:,2]
+    skin=(~garment)&(r>g+14)&(g>b+7)&(r>115)&(g>72)
+    hair=(~garment)&(r>g+23)&(b>g+7)&(r>45)
+    # Keep the existing mask/UV layout. Use actual colors from the approved
+    # portrait, bounded so baked shading and side/back identity are retained.
+    ref_rgb=reference[:,:,:3].astype(np.float32)
+    def patch(x,y,rad=10):
+        cx=round(x/700*ref.width);cy=round(y/700*ref.height)
+        return np.median(ref_rgb[cy-rad:cy+rad,cx-rad:cx+rad].reshape(-1,3),axis=0)
+    skin_goal=(patch(286,241)+patch(395,239)+patch(340,171))/3
+    hair_goal=(patch(251,156)+patch(451,187))/2
+    for mask,goal,budget in ((skin,skin_goal,27),(hair,hair_goal,24)):
+        if int(mask.sum())<500:raise ValueError("avatar_surface_masks_incompatible")
+        delta=np.clip(goal-np.median(a[mask],axis=0),-budget,budget)
+        a[mask]=np.clip(a[mask]+delta*.62,0,255)
+    # Garment mask is a role code; avoid treating cyan circuitry as skin/hair.
+    glow=garment&(b>105)&(g>115)&(g>r*1.11)&(b>r*1.12)
+    cloth=garment&~glow
+    # The cyan trims remain on the original UV islands, never redrawn by the model.
+    lum=np.mean(a[glow],axis=1)/255
+    if len(lum)<100:raise ValueError("avatar_emissive_mask_incompatible")
+    a[glow]=np.stack((np.minimum(a[glow,0],122),np.maximum(a[glow,1],158),np.maximum(a[glow,2],190)),axis=1)
+    base=np.round(a.clip(0,255)).astype(np.uint8);del a
+    if progress:progress("baking_reference_uv")
+    front=_avatar_evolution_uv_view(pos,uv,indices,size=600,cancel=cancel)
+    base,fit=_avatar_evolution_face_bake(pos,uv,indices,front,base,reference,skin,cancel=cancel)
+    material=np.array(mr,dtype=np.uint8)
+    # glTF packs roughness into G and metallic into B. R is retained (ambient
+    # occlusion only if originally used); no invented normal/displacement.
+    material[skin,1]=np.clip(material[skin,1],135,190);material[skin,2]=0
+    material[hair,1]=np.clip(material[hair,1],105,170);material[hair,2]=0
+    material[cloth,1]=np.clip(material[cloth,1],76,126);material[cloth,2]=np.minimum(material[cloth,2],35)
+    material[glow,1]=np.maximum(material[glow,1],90);material[glow,2]=0
+    emission=np.zeros_like(base);emission[glow]=np.stack((lum*30,lum*170,lum*235),axis=1).clip(0,255).astype(np.uint8)
+    atlas=Image.fromarray(base)
+    if cancel and cancel():raise InterruptedError("avatar_cancelled")
+    if progress:progress("rendering_comparison")
+    # Same UV/depth geometry, three fixed views. Neutral albedo preview only;
+    # the live renderer performs the actual material/lighting evaluation.
+    comparison=Image.new("RGB",(3*400,2*400),(28,30,35))
+    for col,theta in enumerate((0,math.pi/4,math.pi)):
+        view=front if col==0 else _avatar_evolution_uv_view(pos,uv,indices,angle=theta,size=400,cancel=cancel)
+        for row,img in enumerate((source,atlas)):
+            comparison.paste(_avatar_evolution_view_image(view,img).resize((400,400),Image.Resampling.LANCZOS),(col*400,row*400))
+    if progress:progress("packing_candidate")
+    maps=[_avatar_evolution_png(x) for x in (atlas,Image.fromarray(material),Image.fromarray(emission))]
+    candidate,structural=_avatar_evolution_replace_maps(raw,doc,binary,maps)
+    evidence.update(fit,**structural,skin_texels=int(skin.sum()),hair_texels=int(hair.sum()),emissive_texels=int(glow.sum()),
+                    atlas_dimensions=[2048,2048],normal_map="authored_unchanged",reference_semantics_verified=False,execution_authority=False,learning_authority=False)
+    return {"avatar.glb":candidate,"comparison.png":_avatar_evolution_png(comparison),"albedo.png":maps[0],"metallic_roughness.png":maps[1],"emission.png":maps[2]},evidence
 
 
 def design_from_verified_media_ratio(proof):
@@ -4371,3 +5020,276 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
         return packet
 # --- SML ORGAN ADAPTER END ---
 
+
+# --- Creative Studios original 3D asset generator ---
+STUDIO_MESH_KINDS=("traffic_light","street_lamp","tree","bench","chair","building","car","crate","conservatory")
+
+def build_studio_mesh(kind):
+    """Original parametric draft, actual triangle geometry with PBR materials.
+    Shape templates are not neural reconstruction or real-world engineering."""
+    import numpy as np, json,struct,math
+    if kind not in STUDIO_MESH_KINDS:raise ValueError("unsupported_studio_mesh_kind")
+    materials=[];chunks=[];meshes=[];nodes=[];views=[];accessors=[]
+    def mat(name,color,metal=0.,rough=.7,emissive=None):
+        record={"name":name,"pbrMetallicRoughness":{"baseColorFactor":[*color,1],"metallicFactor":metal,"roughnessFactor":rough}}
+        if emissive:record["emissiveFactor"]=list(emissive)
+        materials.append(record);return len(materials)-1
+    black=mat("Graphite",(.035,.045,.055),.15,.64)
+    steel=mat("Galvanized metal",(.4,.43,.46),.75,.38)
+    wood=mat("Warm wood",(.36,.19,.085),0,.78)
+    glass=mat("Tinted glazing",(.095,.24,.33),.2,.16)
+    concrete=mat("Concrete",(.62,.61,.56),0,.85)
+    red=mat("Red lens",(.8,.025,.015),0,.26,(.6,.012,.004))
+    amber=mat("Amber lens",(.42,.21,.015),0,.32)
+    green=mat("Green lens",(.012,.2,.07),0,.3)
+    foliage=mat("Foliage",(.075,.26,.075),0,.9)
+    paint=mat("Painted steel",(.065,.23,.62),.36,.25)
+    lamp=mat("Warm light",(1,.84,.48),0,.3,(1,.72,.3))
+    def accessor(arr, typ, target):
+        offset=sum(len(x) for x in chunks);raw=np.asarray(arr,dtype="<f4").tobytes();chunks.append(raw)
+        views.append({"buffer":0,"byteOffset":offset,"byteLength":len(raw),"target":target})
+        accessors.append({"bufferView":len(views)-1,"componentType":5126,"count":len(arr),"type":typ,
+                          **({"min":np.asarray(arr).min(axis=0).tolist(),"max":np.asarray(arr).max(axis=0).tolist()} if typ=="VEC3" else {})})
+        return len(accessors)-1
+    def mesh(name,verts,faces,material):
+        v=np.asarray(verts,dtype=np.float32);tri=v[np.asarray(faces,dtype=np.int32)]
+        cross=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]);length=np.linalg.norm(cross,axis=1)
+        if not np.all(length>1e-8):raise ValueError("degenerate_asset_triangle")
+        pos=tri.reshape(-1,3);norm=np.repeat(cross/length[:,None],3,axis=0)
+        pa,na=accessor(pos,"VEC3",34962),accessor(norm,"VEC3",34962)
+        meshes.append({"name":name,"primitives":[{"attributes":{"POSITION":pa,"NORMAL":na},"material":material,"mode":4}]})
+        nodes.append({"name":name,"mesh":len(meshes)-1})
+    def box(name,c,s,m):
+        x,y,z=c;w,h,d=np.asarray(s)/2
+        v=[(x+a*w,y+b*h,z+q*d) for a,b,q in ((-1,-1,-1),(1,-1,-1),(1,1,-1),(-1,1,-1),(-1,-1,1),(1,-1,1),(1,1,1),(-1,1,1))]
+        mesh(name,v,[(0,2,1),(0,3,2),(4,5,6),(4,6,7),(0,4,7),(0,7,3),(1,2,6),(1,6,5),(3,7,6),(3,6,2),(0,1,5),(0,5,4)],m)
+    def tube(name,c,r,h,m,axis="y",r_top=None,n=24):
+        rt=r if r_top is None else r_top
+        def orient(p):
+            x,y,z=p
+            if axis=="z":x,y,z=x,-z,y
+            if axis=="x":x,y,z=y,-x,z
+            return tuple(np.array((x,y,z))+c)
+        v=[orient((rad*math.cos(2*math.pi*i/n),y,rad*math.sin(2*math.pi*i/n))) for rad,y in ((r,-h/2),(rt,h/2)) for i in range(n)]
+        v+=[orient((0,-h/2,0)),orient((0,h/2,0))]
+        f=[]
+        for i in range(n):
+            j=(i+1)%n
+            f.extend(((i,n+i,n+j),(i,n+j,j),(2*n,i,j),(2*n+1,n+j,n+i)))
+        mesh(name,v,f,m)
+    if kind=="traffic_light":
+        tube("Pole",(0,1.45,0),.085,2.9,steel)
+        box("Signal housing",(0,2.85,.065),(.49,1.16,.32),black)
+        for i,(label,m) in enumerate((("Stop",red),("Wait",amber),("Go",green))):
+            y=3.22-i*.36
+            tube(label+" lens",(0,y,.25),.125,.08,m,axis="z")
+            box(label+" visor",(0,y+.13,.31),(.31,.035,.25),black)
+        tube("Base",(0,.08,0),.18,.16,steel)
+    elif kind=="street_lamp":
+        tube("Shaft",(0,1.8,0),.075,3.6,steel)
+        box("Arm",(0,3.55,.43),(.13,.12,.92),steel)
+        box("Head",(0,3.52,.87),(.4,.16,.38),black)
+        box("Diffuser",(0,3.42,.87),(.32,.035,.3),lamp)
+        tube("Base",(0,.08,0),.15,.16,steel)
+    elif kind=="tree":
+        tube("Trunk",(0,1.12,0),.18,2.24,wood,r_top=.08)
+        for i,(y,r) in enumerate(((1.65,.78),(2.21,.62),(2.73,.45))):
+            tube("Crown "+str(i),(0,y,0),r,1.31,foliage,r_top=.03,n=32)
+    elif kind in ("chair","bench"):
+        w=1.8 if kind=="bench" else .65
+        for x in (-w*.43,w*.43):
+            for z in (-.23,.23):box("Leg",(x,.23,z),(.075,.46,.075),steel)
+            box("Back support",(x,.72,-.24),(.08,.75,.075),steel)
+        for i in range(5):box("Seat slat",(0,.49,-.25+i*.125),(w,.07,.105),wood)
+        for i in range(3):box("Back slat",(0,.73+i*.13,-.24),(w,.10,.055),wood)
+    elif kind=="conservatory":
+        # Original botanical pavilion, grouped triangles keep the GLB within
+        # the existing local preview mesh budget. Metres, virtual design only.
+        frame=mat("Bronze green framework",(.09,.22,.19),.58,.42)
+        pane=mat("Pale translucent glass",(.53,.78,.83),.06,.25)
+        materials[pane]["pbrMetallicRoughness"]["baseColorFactor"][3]=.19
+        materials[pane].update(alphaMode="BLEND",doubleSided=True)
+        pathmat=mat("Cream stone",(.75,.69,.57),0,.84)
+        box("Stone foundation",(0,.10,0),(8.2,.20,10.2),concrete)
+        box("Central walkway",(0,.22,0),(1.8,.045,9.8),pathmat)
+        groups={}
+        def quad(m,a,b,c,d):
+            v,f=groups.setdefault(m,([],[]));o=len(v);v.extend([a,b,c,d]);f.extend([(o,o+1,o+2),(o,o+2,o+3)])
+        def bar(m,a,b,r=.045):
+            a=np.asarray(a);b=np.asarray(b);u=b-a;u=u/np.linalg.norm(u)
+            v=np.cross(u,(0,1,0) if abs(u[1])<.9 else (1,0,0));v=v/np.linalg.norm(v)*r;w=np.cross(u,v)
+            ring=[v+w,-v+w,-v-w,v-w]
+            for i in range(4):
+                j=(i+1)%4;quad(m,a+ring[i],a+ring[j],b+ring[j],b+ring[i])
+        # Barrel vault with three raised gothic-like arch bays and glass panels.
+        n=16
+        def arch(i,z):
+            t=math.pi*i/n
+            return (4*math.cos(t),2.8+3.15*math.sin(t),z)
+        zs=[-5,-3,-1,1,3,5]
+        for z in zs:
+            for i in range(n):bar(frame,arch(i,z),arch(i+1,z),.065)
+            for x in (-4,4):bar(frame,(x,.2,z),(x,2.8,z),.075)
+        for z0,z1 in zip(zs,zs[1:]):
+            for i in range(n):
+                a,b,c,d=arch(i,z0),arch(i+1,z0),arch(i+1,z1),arch(i,z1)
+                quad(pane,a,b,c,d);bar(frame,a,d,.04)
+            bar(frame,arch(n,z0),arch(n,z1),.04)
+            for x in (-4,4):
+                quad(pane,(x,.2,z0),(x,2.8,z0),(x,2.8,z1),(x,.2,z1))
+                bar(frame,(x,1.45,z0),(x,1.45,z1),.04)
+        for z in (-5,5):
+            for i in range(n):
+                a,b=arch(i,z),arch(i+1,z)
+                # Window fan above entrance.
+                quad(pane,(a[0],2.78,z),a,b,(b[0],2.78,z)) if i not in (0,n-1) else None
+                bar(frame,(a[0],2.8,z),a,.035) if abs(a[1]-2.8)>.05 else None
+            for x0,x1 in ((-4,-1.0),(1.0,4)):
+                quad(pane,(x0,.2,z),(x0,2.8,z),(x1,2.8,z),(x1,.2,z))
+                bar(frame,(x1,.2,z),(x1,2.8,z),.065);bar(frame,(x0,.2,z),(x0,2.8,z),.065)
+            bar(frame,(-4,2.8,z),(4,2.8,z),.07)
+        for side in (-1,1):
+            box("Raised planter",(side*2.6,.33,0),(2.0,.30,8.6),wood)
+            box("Plant soil",(side*2.6,.49,0),(1.86,.035,8.45),black)
+            for j in range(8):
+                x=side*2.6;z=-3.8+j*1.08;h=.72+((j*7)%5)*.16
+                bar(wood,(x,.5,z),(x,h+.5,z),.035)
+                for k in range(7):
+                    th=k*2.399;dx,dz=math.cos(th),math.sin(th);base=(x,h+.40,z)
+                    tip=(x+.58*dx,h+.23+(k%2)*.29,z+.58*dz)
+                    a=(x+.28*dx-.20*dz,h+.6,z+.28*dz+.20*dx)
+                    b=(x+.28*dx+.20*dz,h+.6,z+.28*dz-.20*dx)
+                    quad(foliage,base,a,tip,b);quad(foliage,base,b,tip,a)
+        for m,(v,f) in groups.items():mesh("Pavilion "+materials[m]["name"],v,f,m)
+    elif kind=="building":
+        box("Foundation",(0,.12,0),(3.4,.24,2.8),concrete)
+        box("Building shell",(0,3.1,0),(3,6,2.5),concrete)
+        for y in (.9,2.25,3.6,4.95):
+            for x in (-.94,0,.94):box("Window",(x,y,1.26),(.67,.88,.035),glass)
+            for x in (-1.51,1.51):
+                for z in (-.68,.68):box("Side window",(x,y,z),(.036,.88,.7),glass)
+        box("Door",(0,.47,1.29),(.6,.92,.05),black)
+        box("Roof cap",(0,6.17,0),(3.15,.23,2.65),steel)
+    elif kind=="car":
+        box("Chassis",(0,.48,0),(1.65,.52,3.6),paint)
+        box("Cabin",(0,.95,-.12),(1.46,.48,1.71),glass)
+        box("Roof",(0,1.21,-.12),(1.53,.09,1.78),paint)
+        for x in (-.84,.84):
+            for z in (-1.12,1.12):
+                tube("Tire",(x,.36,z),.36,.24,black,axis="x",n=40)
+                tube("Hub",(x+(.135 if x>0 else -.135),.36,z),.20,.055,steel,axis="x")
+        for x in (-.55,.55):
+            box("Headlamp",(x,.55,-1.81),(.4,.17,.05),lamp)
+            box("Tail lamp",(x,.55,1.81),(.4,.17,.05),red)
+    else:
+        box("Crate shell",(0,.5,0),(1,.99,1),wood)
+        for x in (-.43,.43):box("Brace",(x,.5,.51),(.11,.98,.07),steel)
+    binary=b"".join(chunks)
+    doc={"asset":{"version":"2.0","generator":"SarahMemory CanvasStudio original mesh"},"scene":0,
+         "scenes":[{"nodes":list(range(len(nodes)))}],"nodes":nodes,"meshes":meshes,
+         "buffers":[{"byteLength":len(binary)}],"bufferViews":views,"accessors":accessors,"materials":materials}
+    body=json.dumps(doc,separators=(",",":"),allow_nan=False).encode()
+    body+=b" "*((-len(body))%4)
+    return struct.pack("<4sII",b"glTF",2,12+8+len(body)+8+len(binary))+struct.pack("<I4s",len(body),b"JSON")+body+struct.pack("<I4s",len(binary),b"BIN\0")+binary
+
+def verify_studio_glb(raw):
+    """Validate a self-contained GLB's actual position and index arrays, not just its extension."""
+    import struct,json,numpy as np
+    if not 32<=len(raw)<=128*1024*1024:raise ValueError("mesh_size_budget")
+    magic,ver,total=struct.unpack_from("<4sII",raw)
+    if (magic,ver,total)!=(b"glTF",2,len(raw)):raise ValueError("mesh_header_invalid")
+    n,tag=struct.unpack_from("<I4s",raw,12)
+    if tag!=b"JSON" or not 0<n<=8*1024*1024 or n%4 or 28+n>len(raw):raise ValueError("mesh_json_invalid")
+    doc=json.loads(raw[20:20+n])
+    size,tag=struct.unpack_from("<I4s",raw,20+n)
+    if tag!=b"BIN\0" or 28+n+size!=len(raw):raise ValueError("mesh_binary_invalid")
+    if len(doc.get("buffers",[]))!=1 or "uri" in doc["buffers"][0] or not 0<doc["buffers"][0]["byteLength"]<=size:
+        raise ValueError("mesh_external_buffer_denied")
+    if any("uri" in im for im in doc.get("images",[])):raise ValueError("mesh_external_image_denied")
+    if any(x in doc.get("extensionsRequired",[]) for x in ("KHR_draco_mesh_compression","EXT_meshopt_compression")):raise ValueError("compressed_mesh_not_verified")
+    binary=memoryview(raw)[28+n:]
+    accessors=doc["accessors"];views=doc["bufferViews"]
+    def load(i,components,types):
+        if type(i) is not int or not 0<=i<len(accessors):raise ValueError("mesh_accessor_invalid")
+        ac=accessors[i];view=views[ac["bufferView"]]
+        dtype={5126:"<f4",5125:"<u4",5123:"<u2",5121:"u1"}.get(ac["componentType"])
+        if ac["componentType"] not in types or ac.get("sparse") or ac["type"]!=("VEC3" if components==3 else "SCALAR") or view.get("buffer")!=0:
+            raise ValueError("mesh_accessor_type_invalid")
+        item=np.dtype(dtype).itemsize;count=ac["count"];base=view.get("byteOffset",0);offset=ac.get("byteOffset",0);stride=view.get("byteStride",item*components)
+        if not all(type(x) is int for x in (count,base,offset,stride)) or not 0<count<=8000000 or min(base,offset)<0 or stride<item*components:
+            raise ValueError("mesh_accessor_range_invalid")
+        end=offset+(count-1)*stride+item*components
+        if end>view["byteLength"] or base+end>len(binary):raise ValueError("mesh_accessor_buffer_invalid")
+        return np.ndarray((count,components),dtype=dtype,buffer=binary,offset=base+offset,strides=(stride,item))
+    count=triangles=0;lo=np.full(3,np.inf);hi=-lo
+    for mesh in doc.get("meshes",[]):
+        for p in mesh.get("primitives",[]):
+            if p.get("mode",4)!=4:raise ValueError("mesh_not_triangles")
+            points=load(p["attributes"]["POSITION"],3,{5126})
+            if not np.isfinite(points).all():raise ValueError("mesh_nonfinite")
+            lo=np.minimum(lo,points.min(0));hi=np.maximum(hi,points.max(0));count+=len(points)
+            if "indices" in p:
+                ix=load(p["indices"],1,{5125,5123,5121}).reshape(-1)
+                if ix.max()>=len(points):raise ValueError("mesh_index_out_of_range")
+            else:ix=np.arange(len(points))
+            if len(ix)%3:raise ValueError("mesh_triangle_count_invalid")
+            triangles+=len(ix)//3
+            if count>8000000 or triangles>8000000:raise ValueError("mesh_geometry_budget")
+    if not triangles or np.count_nonzero(hi-lo>1e-6)<3:raise ValueError("mesh_has_no_spatial_extent")
+    return {"vertices":count,"triangles":triangles,"bounds":[lo.tolist(),hi.tolist()],
+            "materials":len(doc.get("materials",[])),"animations":len(doc.get("animations",[])),
+            "source":"validated_glb_position_and_index_arrays","semantic_verified":False}
+
+def studio_mesh_blueprint(raw):
+    """Orthographic wire drawings and measured part bounds for authored GLBs."""
+    import json, struct, numpy as np
+    from xml.sax.saxutils import escape
+    summary=verify_studio_glb(raw)
+    n=struct.unpack_from("<I",raw,12)[0]
+    doc=json.loads(raw[20:20+n]);binary=memoryview(raw)[28+n:]
+    if any(any(k in node for k in ("matrix","translation","scale","rotation")) for node in doc.get("nodes",[])):
+        raise ValueError("blueprint_requires_baked_geometry")
+    parts=[];geometry=[]
+    for mesh in doc["meshes"]:
+        for prim in mesh["primitives"]:
+            ac=doc["accessors"][prim["attributes"]["POSITION"]];view=doc["bufferViews"][ac["bufferView"]]
+            data=np.ndarray((ac["count"],3),dtype="<f4",buffer=binary,
+                offset=view.get("byteOffset",0)+ac.get("byteOffset",0),
+                strides=(view.get("byteStride",12),4))
+            if "indices" in prim:
+                idx=doc["accessors"][prim["indices"]];iv=doc["bufferViews"][idx["bufferView"]]
+                typ={5121:"u1",5123:"<u2",5125:"<u4"}[idx["componentType"]]
+                ix=np.ndarray((idx["count"],),dtype=typ,buffer=binary,
+                    offset=iv.get("byteOffset",0)+idx.get("byteOffset",0),
+                    strides=(iv.get("byteStride",np.dtype(typ).itemsize),))
+                tri=data[ix].reshape(-1,3,3)
+            else:tri=data.reshape(-1,3,3)
+            if len(tri)>100000:raise ValueError("blueprint_geometry_budget")
+            lo=data.min(0);hi=data.max(0)
+            parts.append({"name":str(mesh.get("name","Part"))[:100],"min":lo.tolist(),"max":hi.tolist(),
+                          "dimensions":(hi-lo).tolist(),"triangles":len(tri),"material":prim.get("material")})
+            geometry.append(tri)
+    triangles=np.concatenate(geometry)
+    if len(triangles)>100000:raise ValueError("blueprint_geometry_budget")
+    lo,hi=np.array(summary["bounds"]);extent=hi-lo
+    scale=320/max(extent)
+    svg=['<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540">',
+         '<rect width="1200" height="540" fill="#10253b"/>',
+         '<g font-family="monospace" fill="#dceaf6" font-size="18"><text x="20" y="32">SARAHMEMORY | ORTHOGRAPHIC VIRTUAL ASSET</text>',
+         '<text x="20" y="58" font-size="13">Measured mesh geometry | world units | visual design, not manufacturing approval</text>']
+    for col,(a,b,title) in enumerate(((0,1,"FRONT X/Y"),(2,1,"SIDE Z/Y"),(0,2,"TOP X/Z"))):
+        x=col*400+200;y=280
+        center=(lo+hi)/2
+        svg.append(f'<rect x="{col*400+10}" y="80" width="380" height="420" rx="4" fill="none" stroke="#45657d"/>')
+        svg.append(f'<text x="{col*400+20}" y="108">{title}</text>')
+        lines=[]
+        for tri in triangles:
+            pts=[(x+(float(v[a])-center[a])*scale,y-(float(v[b])-center[b])*scale) for v in tri]
+            lines.append("M"+" L".join(f"{u:.2f},{v:.2f}" for u,v in pts)+" Z")
+        svg.append('<path d="'+" ".join(lines)+'" fill="none" stroke="#64c9eb" stroke-width="0.65"/>')
+        svg.append(f'<text x="{col*400+20}" y="482" font-size="14">{extent[a]:.3f} × {extent[b]:.3f} units</text>')
+    svg.append('</g></svg>')
+    report={"schema":"SarahMemory.studio.blueprint.v1","units":"virtual_world_units","geometry":summary,
+            "dimensions_xyz":extent.tolist(),"parts":parts,"manufacturing_verified":False}
+    return {"blueprint.svg":"".join(svg).encode("utf-8"),
+            "blueprint.json":json.dumps(report,indent=2,allow_nan=False).encode("utf-8")}

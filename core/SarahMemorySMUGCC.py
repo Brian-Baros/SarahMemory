@@ -732,8 +732,18 @@ def validate_smugcc_envelope(envelope: Mapping[str, Any]) -> Dict[str, Any]:
 
     if payload.get("vendor_payload_hash") and not re.fullmatch(r"[A-Fa-f0-9]{64}", _text(payload.get("vendor_payload_hash"))):
         _add_error(errors, "invalid_vendor_payload_hash", "payload.vendor_payload_hash", "Vendor payload hash must be SHA-256 hex.", MODULE_NAME)
-    if payload.get("smugcc_payload_hash") and not re.fullmatch(r"[A-Fa-f0-9]{64}", _text(payload.get("smugcc_payload_hash"))):
+    supplied_hash = _text(payload.get("smugcc_payload_hash")).lower()
+    if not re.fullmatch(r"[a-f0-9]{64}", supplied_hash):
         _add_error(errors, "invalid_smugcc_payload_hash", "payload.smugcc_payload_hash", "SMUGCC payload hash must be SHA-256 hex.", MODULE_NAME)
+    else:
+        canonical_payload = copy.deepcopy(dict(payload))
+        canonical_payload["smugcc_payload_hash"] = ""
+        if supplied_hash != _sha256_obj(canonical_payload):
+            _add_error(errors, "smugcc_payload_hash_mismatch", "payload.smugcc_payload_hash", "Payload changed after envelope creation.", MODULE_NAME)
+    # A vendor hash can describe original vendor bytes not carried in this envelope.
+    # Do not equate it with verification of those unavailable bytes.
+    if not payload.get("vendor_payload_hash"):
+        _add_error(errors, "vendor_payload_hash_required", "payload.vendor_payload_hash", "Vendor payload hash is required.", MODULE_NAME)
 
     return {
         "ok": not errors,

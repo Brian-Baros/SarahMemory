@@ -1433,10 +1433,146 @@ class UnifiedAvatarController:
                     cognitive_workload_release(token)
 
     def _run_lane_with_timeout(self, lane_name: str, fn, kwargs: Dict[str, Any]) -> Dict[str, Any]:
-        """Fail closed: Python threads are not cancellable at a hard deadline."""
-        return {"ok": False, "executed": False, "degraded": True,
-                "lane": str(lane_name), "reason": "cancellable_worker_required",
-                "execution_authority": False}
+        """Execute only fixed REM support owners in a cancellable child process.
+        No arbitrary program, shell, provider command or user-generated source.
+        Process isolation bounds wall-clock work; it is not an OS security sandbox.
+        """
+        import sys, math, textwrap
+        from SarahMemoryCognitiveCompass import cognitive_workload_checkpoint
+        allowed = {
+            "diagnostics":("SarahMemoryDiagnostics","rem_diagnostics_snapshot"),
+            "api":("SarahMemoryAPI","rem_api_capability_snapshot"),
+            "deep_learning":("SarahMemoryDL","rem_deep_learning_consolidation_tick"),
+            "research":("SarahMemoryResearch","rem_research_dream_tick"),
+            "email":("SarahMemoryEmail","rem_email_intelligence_tick"),
+            "filesystem":("SarahMemoryFilesystem","rem_filesystem_study_tick"),
+        }
+        denied={"ok":False,"executed":False,"lane":str(lane_name),"execution_authority":False}
+        owner=allowed.get(lane_name)
+        if not owner or (getattr(fn,"__module__",None),getattr(fn,"__name__",None))!=owner:
+            return dict(denied,reason="rem_owner_mismatch")
+        snapshot=kwargs.get("snapshot") if isinstance(kwargs.get("snapshot"),dict) else {}
+        policy=snapshot.get("policy") or {}
+        # The parent is authoritative for live revocation and workload ownership.
+        token=getattr(self,"_cognitive_rem_token",None)
+        def permitted():
+            return (not self._rem_stop_event.is_set() and cognitive_workload_checkpoint(token)
+                    and not bool(getattr(globals_module,"SAFE_MODE",False)))
+        if not permitted():return dict(denied,reason="rem_policy_or_foreground_hold")
+        online=(self._neoskymatrix_enabled() and not bool(getattr(globals_module,"LOCAL_ONLY_MODE",False))
+                and bool(getattr(globals_module,"COGNITIVE_ONLINE_ENABLED",False))
+                and os.getenv("SARAH_FORCE_OFFLINE","").strip().lower() not in ("1","true","yes","on"))
+        # Email is a separate external read: require configured policy plus TLS.
+        # The child never releases mail headers, credentials or attachments.
+        if lane_name=="email" and not online:
+            return dict(denied,reason="email_online_policy_required",skipped=True)
+        if lane_name=="deep_learning":
+            try:
+                if (fn.__globals__["get_dlengine_runtime_state"]() or {}).get("mode")=="paused":
+                    return dict(denied,reason="operator_dl_pause",skipped=True)
+            except Exception:return dict(denied,reason="dl_runtime_state_unavailable")
+        try:
+            timeout=float(self._rem_lane_timeout_seconds())
+            if not math.isfinite(timeout):timeout=30.0
+            timeout=max(2.0,min(60.0,timeout))
+        except Exception:timeout=30.0
+        core=Path(__file__).resolve().parent
+        source=core/(owner[0]+".py")
+        if source.is_symlink() or not source.is_file():
+            return dict(denied,reason="rem_owner_source_unavailable")
+        # Fixed module and fixed argument mapping are checked again inside the worker.
+        # Only boolean current-policy witness is serialized, never the complete
+        # private snapshot (paths, hardware, messages, identities or user files).
+        packet={"lane":lane_name,"policy":{"NEOSKYMATRIX":self._neoskymatrix_enabled(),
+                 "SAFE_MODE":False,"LOCAL_ONLY_MODE":not online}}
+        worker=r"""
+    import importlib, importlib.util, json, sys, os, contextlib
+    from pathlib import Path
+    ROOT=Path(sys.argv[1]).resolve()
+    request=json.loads(sys.stdin.read(4097))
+    lane=request["lane"]
+    owners={"diagnostics":("SarahMemoryDiagnostics","rem_diagnostics_snapshot"),
+            "api":("SarahMemoryAPI","rem_api_capability_snapshot"),
+            "deep_learning":("SarahMemoryDL","rem_deep_learning_consolidation_tick"),
+            "research":("SarahMemoryResearch","rem_research_dream_tick"),
+            "email":("SarahMemoryEmail","rem_email_intelligence_tick"),
+            "filesystem":("SarahMemoryFilesystem","rem_filesystem_study_tick")}
+    result={"ok":False,"reason":"worker_failed"}
+    try:
+        sys.path.insert(0,str(ROOT))
+        with open(os.devnull,"w") as null, contextlib.redirect_stdout(null),contextlib.redirect_stderr(null):
+            module_name,method=owners[lane]
+            spec=importlib.util.find_spec(module_name)
+            if not spec or not spec.origin or Path(spec.origin).resolve()!=ROOT/(module_name+".py"):raise ValueError("owner_origin")
+            module=importlib.import_module(module_name)
+            if Path(module.__file__).resolve()!=ROOT/(module_name+".py"):raise ValueError("owner_origin")
+            fn=getattr(module,method)
+            snapshot={"policy":request["policy"]}
+            if lane=="diagnostics":raw=fn(snapshot=snapshot)
+            elif lane=="api":raw=fn(snapshot=snapshot,include_test_call=False)
+            elif lane=="deep_learning":raw=fn(snapshot=snapshot,max_items=25)
+            elif lane=="research":raw=fn(snapshot=snapshot,max_queries=2)
+            elif lane=="filesystem":raw=fn(max_files=150)
+            elif lane=="email":
+                if not getattr(module,"IMAP_SSL",False):raise ValueError("tls_required")
+                raw=fn(limit=5)
+            if not isinstance(raw,dict):raise ValueError("invalid_worker_result")
+            fields={
+                "diagnostics":("ok","lane","duration_ms","heavy_checks","network_probe","db_health","driver_registry_health","response_memory_schema"),
+                "api":("ok","lane","duration_ms","selected_provider","selected_model","metadata_only"),
+                "deep_learning":("ok","lane","duration_ms","summary","runtime_mode","measurement","training_started","writes","downloads","raw_tensor_edit"),
+                "research":("ok","lane","duration_ms","summary","queries_run","results","web_allowed","status","writes","training_started"),
+                "email":("ok","lane","duration_ms","status","processed","attachments_opened","attachments_staged","auto_replies_sent","links_opened"),
+                "filesystem":("ok","lane","duration_ms","summary","counts","bounded","content_read","writes","uploads","executions")}
+            result={k:raw[k] for k in fields[lane] if k in raw}
+            # Diagnostics may include operational paths or raw exceptions; only
+            # report presence/status, not nested sensitive details.
+            if lane=="diagnostics":
+                for k in ("db_health","driver_registry_health","response_memory_schema"):
+                    v=result.get(k)
+                    if isinstance(v,dict):result[k]={x:v[x] for x in ("ok","status","available","count","healthy","total") if isinstance(v.get(x),(bool,int)) or (x=="status" and v.get(x) in ("ok","healthy","degraded","error","unavailable"))}
+            if lane=="research":
+                # Fixed public queries only; output is unverified and size bounded.
+                result["results"]=[{k:r[k] for k in ("query","source","summary","claim_state","verified") if k in r} for r in result.get("results",[])[:3] if isinstance(r,dict)]
+    except Exception as exc:
+        result={"ok":False,"reason":type(exc).__name__}
+    result.update(execution_authority=False)
+    encoded=json.dumps(result,allow_nan=False,ensure_ascii=True)
+    print(encoded if len(encoded)<=32768 else '{"ok":false,"reason":"worker_output_budget","execution_authority":false}')
+    """
+        env=dict(os.environ)
+        env.update({"OPENBLAS_NUM_THREADS":"1","OMP_NUM_THREADS":"1","MKL_NUM_THREADS":"1","PYTHONDONTWRITEBYTECODE":"1"})
+        if lane_name not in ("research","email") or not online:
+            env["SARAH_FORCE_OFFLINE"]="1"
+        tick=time.monotonic()
+        proc=None
+        try:
+            proc=subprocess.Popen([sys.executable,"-I","-B","-c",textwrap.dedent(worker),str(core)],stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,encoding="utf-8",
+                                  env=env,cwd=str(core))
+            payload=json.dumps(packet,allow_nan=False)
+            while True:
+                remaining=timeout-(time.monotonic()-tick)
+                if remaining<=0 or not permitted() or (online and (not self._neoskymatrix_enabled() or bool(getattr(globals_module,"LOCAL_ONLY_MODE",False)) or not bool(getattr(globals_module,"COGNITIVE_ONLINE_ENABLED",False)))):
+                    proc.kill();proc.communicate()
+                    return dict(denied,executed=True,reason="worker_timeout" if remaining<=0 else "worker_policy_revoked",
+                                duration_ms=round((time.monotonic()-tick)*1000,1))
+                try:
+                    output,_=proc.communicate(input=payload,timeout=min(.1,remaining))
+                    break
+                except subprocess.TimeoutExpired:payload=None
+            if proc.returncode!=0 or len(output)>32768:
+                return dict(denied,executed=True,reason="worker_output_invalid")
+            result=json.loads(output)
+            if not isinstance(result,dict) or result.get("execution_authority") is not False or not permitted():
+                return dict(denied,executed=True,reason="worker_release_denied")
+            return dict(result,lane=lane_name,executed=True,execution_authority=False,
+                        duration_ms=round((time.monotonic()-tick)*1000,1))
+        except Exception as exc:
+            return dict(denied,reason=type(exc).__name__)
+        finally:
+            if proc is not None and proc.poll() is None:
+                proc.kill();proc.communicate()
 
     def _run_rem_subprocess_lanes(self, snapshot: Dict[str, Any]) -> Dict[str, Any]:
         """Run bounded REM support lanes: diagnostics, API metadata, DL, research, email, filesystem."""
@@ -1467,6 +1603,10 @@ class UnifiedAvatarController:
         snapshot = self._build_rem_snapshot()
         out: Dict[str, Any] = {"cycle_number": cycle_number, "snapshot": snapshot, "subprocesses": {}, "dreams": [], "results": []}
         out["subprocesses"] = self._run_rem_subprocess_lanes(snapshot)
+        snapshot["cognitive_measurements"] = {
+            "retrieval": (out["subprocesses"].get("deep_learning") or {}).get("measurement"),
+            "research": {"queries_run":(out["subprocesses"].get("research") or {}).get("queries_run",0)},
+        }
         # One bounded read-only observation batch per REM session. Never enable
         # the general worker lane or reuse an old batch as fresh measurements.
         if (cycle_number == 1 and not self._rem_stop_event.is_set()
@@ -1554,7 +1694,7 @@ class UnifiedAvatarController:
     def _evaluate_rem_dream(self, dream: Dict[str, Any], snapshot: Dict[str, Any]) -> Dict[str, Any]:
         result: Dict[str, Any] = {"dream": dream, "decision": "UNREVIEWED"}
         target_files = [os.path.basename(str(x)) for x in (dream.get("target_files") or [])]
-        if set(target_files) & {"SarahMemoryGlobals.py", "SarahMemoryARILE.py"}:
+        if set(target_files) & {"SarahMemoryGlobals.py", "SarahMemoryARILE.py", "SarahMemoryAPI.py"}:
             result.update({"decision": "DENY", "reason": "SarahMemoryGlobals.py and SarahMemoryARILE.py are immutable through REM and cannot be patched/staged."})
             return result
         try:
@@ -1592,7 +1732,7 @@ class UnifiedAvatarController:
                 or not isinstance(result["assurance"], dict) or result["assurance"].get("allow") is not True):
             result["decision"] = "DENY"
             return result
-        if (dream.get("proposed_action") or {}).get("operation") in ("rsi_parallel_replay", "rsi_provider_review", "rsi_organ_regression") and (
+        if (dream.get("proposed_action") or {}).get("operation") in ("rsi_parallel_replay", "rsi_provider_review", "rsi_organ_regression", "rsi_retrieval_replay") and (
                 self._rem_stop_event.is_set() or not self._neoskymatrix_enabled() or bool(getattr(globals_module, "SAFE_MODE", False))):
             result["decision"] = "DENY"
             result["reason"] = "rsi_policy_revoked_or_rem_stopped"

@@ -950,7 +950,13 @@ def arile_endpoint_guard(endpoint_name: str, request_meta: Optional[Dict[str, An
         endpoint = _safe_text(endpoint_name, 240)
     except Exception:
         return "block"  # Invalid input must not throw into fail-open callers.
-    if content_length > maximum:
+    # The Bridge sets this flag only for its same-origin loopback file forms.
+    # Preserve actual transfer length in telemetry and the ordinary JSON budget.
+    file_body = (method == "POST" and meta.get("local_file_form") is True
+                 and meta.get("remote_addr") in {"127.0.0.1", "::1"}
+                 and endpoint in {"/api/files/upload", "/api/files/analyze", "/api/ingest/eat_this",
+                                  "/api/creative/image", "/api/creative/image/reference", "/api/media/job/render"})
+    if content_length > maximum and not file_body:
         arile_emit(
             source="api_boundary", kind="api_boundary_variance", failure_type="oversized_payload",
             severity=0.78, confidence=0.93, risk="high",

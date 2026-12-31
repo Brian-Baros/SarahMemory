@@ -719,6 +719,54 @@ def _consume_local_media_delete_confirmation(contract):
         _end_local_media_delete_request()
 
 
+_PASSPORT_APPROVAL_LOCK = threading.Lock()
+
+def confirm_readonly_passport_scope(scope):
+    """Native local operator confirmation for an exact bounded passport scope.
+    This does not authorize execution, tools, or any downstream action.
+    """
+    import hashlib, json
+    if not isinstance(scope,dict) or _safe_mode() or not _neosky_armed():return {"ok":False,"reason":"passport_policy_not_armed"}
+    if scope.get("lane") not in {"api.local.health_check","research.public_web","research.approved_api"}:
+        return {"ok":False,"reason":"passport_lane_not_readonly"}
+    if scope.get("lane")!="api.local.health_check" and _local_only():return {"ok":False,"reason":"local_only"}
+    try:
+        body=json.dumps(scope,sort_keys=True,ensure_ascii=True,allow_nan=False,separators=(",",":"))
+        if len(body)>8192:return {"ok":False,"reason":"passport_scope_budget"}
+        digest=hashlib.sha256(body.encode()).hexdigest()
+    except Exception:return {"ok":False,"reason":"passport_scope_invalid"}
+    if not _PASSPORT_APPROVAL_LOCK.acquire(blocking=False):return {"ok":False,"reason":"passport_confirmation_busy"}
+    root=None;accepted=False;start=time.monotonic()
+    try:
+        import tkinter as tk
+        root=tk.Tk();root.title("SarahMemory — confirm one read-only passport")
+        root.attributes("-topmost",True)
+        tk.Label(root,text="Review the exact read-only scope. This does not authorize execution.\nType ISSUE to grant this one short-lived passport.",justify="left").pack(padx=12,pady=8)
+        view=tk.Text(root,width=90,height=16,wrap="word")
+        view.insert("1.0",json.dumps(scope,indent=2,ensure_ascii=True)+"\nScope SHA-256: "+digest)
+        view.configure(state="disabled");view.pack(padx=12,pady=8)
+        entry=tk.Entry(root,width=20);entry.pack(padx=12,pady=4)
+        def accept():
+            nonlocal accepted
+            if entry.get()=="ISSUE":accepted=True;root.quit()
+        tk.Button(root,text="Issue passport",command=accept).pack(side="left",padx=12,pady=8)
+        tk.Button(root,text="Cancel",command=root.quit).pack(side="left",padx=12,pady=8)
+        root.protocol("WM_DELETE_WINDOW",root.quit);root.after(30000,root.quit);entry.focus_set();root.mainloop()
+        if not accepted or time.monotonic()-start>=30 or _safe_mode() or not _neosky_armed() or (scope["lane"]!="api.local.health_check" and _local_only()):
+            return {"ok":False,"reason":"passport_confirmation_denied_or_expired"}
+        from SarahMemoryLedger import record_governance_receipt
+        r=record_governance_receipt("agent_firewall","READONLY_PASSPORT_OPERATOR_CONFIRMED",
+            task_id=scope.get("task_id",""),subject_id=scope.get("agent_id",""),verdict="OPERATOR_CONFIRMED",
+            risk="medium",payload=scope,summary="Native local typed approval for exact read-only passport scope.")
+        if r.get("ok") is not True or not r.get("receipt_id"):return {"ok":False,"reason":"passport_confirmation_audit_unavailable"}
+        return {"ok":True,"receipt_id":r["receipt_id"],"scope_sha256":digest,"execution_authority":False}
+    except Exception:return {"ok":False,"reason":"native_passport_confirmation_unavailable"}
+    finally:
+        if root is not None:
+            try:root.destroy()
+            except Exception:pass
+        _PASSPORT_APPROVAL_LOCK.release()
+
 def _rollback_present(action_contract: Dict[str, Any]) -> bool:
     rollback_plan = action_contract.get("rollback_plan") or []
     return bool(isinstance(rollback_plan, list) and len(rollback_plan) > 0)

@@ -1005,6 +1005,10 @@ class RuntimeAntiThrashGuard:
         self.schema = "SarahMemory.runtime_anti_thrash.v1"
         self.started_at = time.time()
         self.last_events: Dict[str, float] = {}
+        self._guard_lock = threading.RLock()
+        self._guard_expiry: Dict[str, float] = {}
+        self._monotonic_start = time.monotonic()
+        self._max_keys = 4096
         self.counters: Dict[str, int] = {
             "allowed": 0,
             "deferred": 0,
@@ -1021,45 +1025,65 @@ class RuntimeAntiThrashGuard:
         }
 
     def should_run(self, key: str, *, min_interval_seconds: Optional[float] = None) -> Dict[str, Any]:
-        now = time.time()
+        import math
+        now = time.monotonic()
         key = str(key or "generic")
         interval = float(min_interval_seconds if min_interval_seconds is not None else self.defaults["min_interval_seconds"])
-        last = float(self.last_events.get(key) or 0.0)
-        elapsed = now - last
-        if elapsed >= interval:
+        with self._guard_lock:
+            if not math.isfinite(interval) or interval < 0 or len(key) > 256:
+                self.counters["deferred"] += 1
+                return {"ok": False, "allowed": False, "reason": "invalid_cadence_budget"}
+            last = self.last_events.get(key)
+            elapsed = now - last if last is not None else interval
+            if last is not None and elapsed < interval:
+                self.counters["deferred"] += 1
+                return {"ok": True, "allowed": False, "key": key, "elapsed": elapsed, "min_interval_seconds": interval, "reason": "cadence_budget"}
+            if key not in self.last_events and len(self.last_events) >= self._max_keys:
+                # Bounded inventory. Never evict a still-active event.
+                for expired in [k for k, deadline in self._guard_expiry.items() if deadline <= now]:
+                    self.last_events.pop(expired, None)
+                    self._guard_expiry.pop(expired, None)
+                if len(self.last_events) >= self._max_keys:
+                    self.counters["deferred"] += 1
+                    return {"ok": True, "allowed": False, "key": key, "reason": "key_capacity", "elapsed": elapsed, "min_interval_seconds": interval}
             self.last_events[key] = now
+            self._guard_expiry[key] = now + max(interval, 60.0)
             self.counters["allowed"] += 1
             return {"ok": True, "allowed": True, "key": key, "elapsed": elapsed, "min_interval_seconds": interval}
-        self.counters["deferred"] += 1
-        return {"ok": True, "allowed": False, "key": key, "elapsed": elapsed, "min_interval_seconds": interval, "reason": "cadence_budget"}
 
     def check_write(self, *, bytes_count: int = 0, critical: bool = False) -> Dict[str, Any]:
-        self.counters["write_checks"] += 1
+        with self._guard_lock:
+            self.counters["write_checks"] += 1
         limit = int(self.defaults["max_write_bytes_per_event"])
         allowed = bool(critical or int(bytes_count or 0) <= limit)
         return {"ok": True, "allowed": allowed, "bytes": int(bytes_count or 0), "limit": limit, "critical": bool(critical)}
 
     def check_scan(self, *, expected_files: int = 0) -> Dict[str, Any]:
-        self.counters["scan_checks"] += 1
+        with self._guard_lock:
+            self.counters["scan_checks"] += 1
         limit = int(self.defaults["max_scan_files"])
         allowed = int(expected_files or 0) <= limit
         return {"ok": True, "allowed": allowed, "expected_files": int(expected_files or 0), "limit": limit}
 
     def check_subprocess(self, *, timeout_seconds: Optional[float] = None) -> Dict[str, Any]:
-        self.counters["subprocess_checks"] += 1
+        with self._guard_lock:
+            self.counters["subprocess_checks"] += 1
         default_timeout = float(self.defaults["subprocess_timeout_seconds"])
         timeout = float(timeout_seconds if timeout_seconds is not None else default_timeout)
         timeout = max(1.0, min(timeout, default_timeout))
         return {"ok": True, "allowed": True, "timeout_seconds": timeout, "default_timeout_seconds": default_timeout}
 
     def profile(self) -> Dict[str, Any]:
+        with self._guard_lock:
+            counters = dict(self.counters)
+            count = len(self.last_events)
         return {
             "ok": True,
             "schema": self.schema,
-            "uptime_seconds": round(time.time() - self.started_at, 3),
+            "uptime_seconds": round(time.monotonic() - self._monotonic_start, 3),
             "defaults": dict(self.defaults),
-            "counters": dict(self.counters),
-            "last_event_count": len(self.last_events),
+            "counters": counters,
+            "last_event_count": count,
             "doctrine": {
                 "ram_first": True,
                 "durable_writes_at_state_boundaries": True,

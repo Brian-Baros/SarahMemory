@@ -262,6 +262,8 @@ class NetworkProtocol:
             expanded = decompressor.decompress(payload, 8_388_609)
             if len(expanded) > 8_388_608 or decompressor.unconsumed_tail:
                 raise ValueError("Decompressed payload exceeds 8 MB protocol limit")
+            if not decompressor.eof or decompressor.unused_data:
+                raise ValueError("Invalid compressed payload stream")
             expanded += decompressor.flush()
             if len(expanded) > 8_388_608:
                 raise ValueError("Decompressed payload exceeds 8 MB protocol limit")
@@ -401,6 +403,7 @@ class NetworkNode:
         self._seen_message_ids = set()
         self._seen_message_order = deque(maxlen=4096)
         self._seen_lock = threading.Lock()
+        self._dispatch_lock = threading.Lock()
 
         self.ids = NetworkIDS(rps=float(config.SARAHNET_RPS), burst=float(config.SARAHNET_BURST))
         self.ids.on("anomaly",     lambda p,i: self._log(f"[IDS] anomaly {p} :: {i}"))
@@ -411,6 +414,7 @@ class NetworkNode:
         self.tcp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.tcp_sock.settimeout(0.5)
         self.tcp_sock.bind(bind)
+        self.bind_addr = self.tcp_sock.getsockname()
         try:
             self.tcp_sock.listen(8)
         except Exception:
@@ -420,7 +424,7 @@ class NetworkNode:
         self.udp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.udp_sock.settimeout(0.2)
         try:
-            self.udp_sock.bind(bind)
+            self.udp_sock.bind(self.bind_addr)
         except Exception:
             pass
 
@@ -430,11 +434,10 @@ class NetworkNode:
             threading.Thread(target=self._udp_rx_loop, name="SMN-UDP-Rx", daemon=True),
             threading.Thread(target=self._tx_loop, name="SMN-Tx", daemon=True),
         ]
-        for t in self._threads: t.start()
-
-        # Callbacks
-        self.on_message: Callable[[str, dict, bytes], None] = lambda p, m, b: None
+        # Initialize callbacks before receiver threads can dispatch.
+        self.on_message: Callable[[str, dict, bytes], None] = getattr(self, "on_message", lambda p, m, b: None)
         self.on_log:     Callable[[str], None] = print
+        for t in self._threads: t.start()
 
     def _log(self, s: str):
         try: self.on_log(s)
@@ -451,6 +454,27 @@ class NetworkNode:
                 self._seen_message_ids.discard(oldest)
             self._seen_message_order.append(key)
             self._seen_message_ids.add(key)
+            return False
+
+    def _validate_delivery(self, meta: dict, payload: bytes, mid: bytes) -> bool:
+        contract = meta.get("delivery_contract")
+        if contract is None:
+            return True  # legacy non-reliable frame
+        if not isinstance(contract, dict):
+            return False
+        try:
+            import math
+            created = float(contract.get("timestamp"))
+            ttl = float(contract.get("ttl_seconds"))
+            deadline = float(contract.get("deadline_timestamp"))
+            now = time.time()
+            return (all(math.isfinite(v) for v in (created, ttl, deadline))
+                    and 0 < ttl <= 86400 and created <= now + 30
+                    and now <= min(created + ttl, deadline)
+                    and contract.get("message_id") == mid.hex()
+                    and contract.get("recipient") == self.node_id
+                    and contract.get("payload_hash") == hashlib.sha256(payload).hexdigest())
+        except (TypeError, ValueError, OverflowError):
             return False
 
     # ---- public API ----
@@ -474,7 +498,13 @@ class NetworkNode:
         meta = dict(meta or {})
         meta.setdefault("energetics_power_mode", verdict.get("allowed_power_mode", "ACTIVE"))
         blob = NetworkProtocol.pack_message(NetworkProtocol.T_DATA, payload, meta, flags)
-        self._txq.put((peer_id, blob), block=True)
+        if self._stop.is_set() or peer_id not in self._peers:
+            return False
+        try:
+            self._txq.put_nowait((peer_id, blob))
+        except queue.Full:
+            self._log("[network] transmit queue full; retry later")
+            return False
         return True
 
     def send_reliable(
@@ -624,9 +654,22 @@ class NetworkNode:
                     self._log("[proto] unpack failed")
                     continue
 
-                duplicate = self._is_duplicate_message(mid)
-                if not duplicate and mtype != NetworkProtocol.T_ACK:
-                    self.on_message(peer, meta, payload)
+                if mtype == NetworkProtocol.T_ACK or not self._validate_delivery(meta, payload, mid):
+                    continue
+                # Serialize dispatch and record a receipt only after the callback
+                # returns. Concurrent retries cannot receive a premature ACK.
+                with self._dispatch_lock:
+                    duplicate = self._is_duplicate_message(mid)
+                    if not duplicate:
+                        try:
+                            self.on_message(peer, meta, payload)
+                        except Exception:
+                            with self._seen_lock:
+                                key = mid.hex()
+                                self._seen_message_ids.discard(key)
+                                if key in self._seen_message_order:
+                                    self._seen_message_order.remove(key)
+                            continue
                 # Acknowledge (best-effort)
                 try:
                     ack = NetworkProtocol.pack_message(NetworkProtocol.T_ACK, b"", {"ok":"1","mid": mid.hex(), "duplicate": duplicate}, flags=NetworkProtocol.F_ACK)
@@ -665,8 +708,11 @@ class NetworkNode:
                 mtype, meta, payload, flags, mid = NetworkProtocol.unpack_message(inner)
             except Exception:
                 continue
-            if not self._is_duplicate_message(mid) and mtype != NetworkProtocol.T_ACK:
-                self.on_message(peer, meta, payload)
+            if mtype != NetworkProtocol.T_ACK and self._validate_delivery(meta, payload, mid) and not self._is_duplicate_message(mid):
+                try:
+                    self.on_message(peer, meta, payload)
+                except Exception as exc:
+                    self._log(f"[network] UDP handler error: {type(exc).__name__}")
 
 
     def _tx_loop(self):
@@ -714,9 +760,27 @@ class NetworkNode:
             self._log(f"[warn] no route to {peer_id}")
             return
 
-        ok = self._send_tcp(addr, blob)
-        if not ok and self.allow_udp and len(blob) <= self._UDP_CHUNK:
-            self._send_udp(addr, blob)
+        # A batch contains multiple length-prefixed ciphertexts; UDP requires
+        # exactly one ciphertext per datagram. Large frames still use TCP.
+        frames = []
+        offset = 0
+        while offset + 4 <= len(blob):
+            size = struct.unpack("!I", blob[offset:offset+4])[0]
+            end = offset + 4 + size
+            if size <= 0 or end > len(blob):
+                return
+            frames.append(blob[offset:end])
+            offset = end
+        if offset != len(blob):
+            return
+        udp_eligible = self.allow_udp and all(len(frame) <= self._UDP_CHUNK for frame in frames)
+        if not self.prefer_tcp and udp_eligible:
+            for frame in frames:
+                self._send_udp(addr, frame)
+            return
+        if not self._send_tcp(addr, blob) and udp_eligible:
+            for frame in frames:
+                self._send_udp(addr, frame)
 
     def _send_tcp(self, addr, blob: bytes) -> bool:
         try:
@@ -1074,7 +1138,7 @@ _extend_protocol()
 _ORIG_UNPACK = NetworkProtocol.unpack_message
 def _patched_unpack_message(blob: bytes):
     mtype, meta, payload, flags, mid = _ORIG_UNPACK(blob)
-    if isinstance(meta, dict) and "_mtype" not in meta:
+    if isinstance(meta, dict):
         meta = dict(meta)
         meta["_mtype"] = mtype
     return mtype, meta, payload, flags, mid
@@ -1111,10 +1175,7 @@ def _nn_on_message(self: "NetworkNode", peer: str, meta: dict, payload: bytes):
         pass
     # Dispatch if any service is registered; otherwise do nothing (back-compat)
     if hasattr(self, "_services"):
-        try:
-            self._services.handle(mtype, peer, meta, payload)
-        except Exception:
-            pass
+        self._services.handle(mtype, peer, meta, payload)
 
 # Monkey-patch onto NetworkNode without editing its class body
 setattr(NetworkNode, "register_handler", _nn_register_handler)

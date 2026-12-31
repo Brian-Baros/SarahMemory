@@ -290,9 +290,13 @@ def _connect_db() -> sqlite3.Connection:
 
 
 def _ensure_tables() -> None:
+    _ensure_tables_using(_connect_db)
+
+def _ensure_tables_using(connect) -> None:
+    """Shared schema initializer for production and private synthetic fixtures."""
     con = None
     try:
-        con = _connect_db()
+        con = connect()
         cur = con.cursor()
         cur.execute(
             """
@@ -942,6 +946,7 @@ def register_subject(
         approved = False
         exposed = False
         permissions = []
+    trusted=False;approved=False;exposed=False
     quarantined = (trust_tier == TRUST_TIER_QUARANTINED) or (status == STATUS_QUARANTINED)
     record = SubjectRecord(
         subject_id=caller_id,
@@ -1212,31 +1217,26 @@ def _passport_secret() -> bytes:
             return hashlib.sha256(value.encode("utf-8")).digest()
     _ensure_dirs()
     path = _passport_secret_path()
-    if os.path.islink(path):
-        raise PermissionError("passport_secret_symlink_denied")
-    try:
-        with open(path, "rb") as fh:
-            raw = fh.read(128)
-        if len(raw) < 32:
-            raise PermissionError("passport_secret_invalid")
+    import stat
+    def read_existing():
+        before=os.lstat(path)
+        if not stat.S_ISREG(before.st_mode):raise PermissionError("passport_secret_file_type_denied")
+        if os.name!="nt" and (before.st_mode & 0o077):raise PermissionError("passport_secret_permissions_denied")
+        fd=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0))
+        with os.fdopen(fd,"rb") as fh:
+            current=os.fstat(fh.fileno())
+            if (before.st_dev,before.st_ino)!=(current.st_dev,current.st_ino) or not stat.S_ISREG(current.st_mode):
+                raise PermissionError("passport_secret_changed")
+            raw=fh.read(129)
+        if not 32<=len(raw)<=128:raise PermissionError("passport_secret_invalid")
         return hashlib.sha256(raw).digest()
+    try:return read_existing()
     except FileNotFoundError:
-        raw = secrets.token_bytes(48)
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:
-            with open(path, "rb") as fh:
-                existing = fh.read(128)
-            if len(existing) < 32:
-                raise PermissionError("passport_secret_invalid")
-            return hashlib.sha256(existing).digest()
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(raw)
-                fh.flush()
-                os.fsync(fh.fileno())
-        except Exception:
-            raise
+        raw=secrets.token_bytes(48)
+        try:fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
+        except FileExistsError:return read_existing()
+        with os.fdopen(fd,"wb") as fh:
+            fh.write(raw);fh.flush();os.fsync(fh.fileno())
         return hashlib.sha256(raw).digest()
     # Any other I/O or permission failure propagates; passport cannot be signed.
 
@@ -1374,8 +1374,9 @@ def issue_agent_passport(
     metadata: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Issue a bounded identity/scope passport. No execution is launched here."""
-    # A caller-supplied Boolean is never an authenticated human approval receipt.
-    user_approved = False
+    # A caller Boolean requests a local operator dialog; it is not approval.
+    if user_approved is not True:
+        return {"ok":False,"error":"explicit_user_approval_required","execution_authority":False}
     if config is not None and not bool(getattr(config, "SARAH_AGENT_PASSPORTS_ENABLED", True)):
         return {"ok": False, "error": "agent_passports_disabled"}
     if _metadata_requests_managed_auto_passport(metadata) and not _agent_passport_auto_issue_enabled(False):
@@ -1390,21 +1391,63 @@ def issue_agent_passport(
         return {"ok": False, "error": "agent_id_required"}
     if not user_approved:
         return {"ok": False, "error": "explicit_user_approval_required", "execution_authority": False}
+    if config is None or getattr(config,"SAFE_MODE",True) or not getattr(config,"NEOSKYMATRIX",False):
+        return {"ok":False,"error":"passport_policy_not_armed","execution_authority":False}
     now = time.time()
     default_ttl = int(getattr(config, "SARAH_AGENT_PASSPORT_DEFAULT_TTL_SECONDS", 3600) if config is not None else 3600)
     max_ttl = int(getattr(config, "SARAH_AGENT_PASSPORT_MAX_TTL_SECONDS", 86400) if config is not None else 86400)
     ttl = max(60, min(max_ttl, int(ttl_seconds or default_ttl)))
     one_time = bool(getattr(config, "SARAH_AGENT_PASSPORT_ONE_TIME_DEFAULT", True) if one_time_use is None and config is not None else (True if one_time_use is None else one_time_use))
-    passport_id = f"passport_{uuid.uuid4().hex}"
-    departure_nonce = secrets.token_urlsafe(24)
-    return_nonce = secrets.token_urlsafe(32)
-    return_signature = _passport_signature(passport_id, agent_id, str(task_id or ""), return_nonce)
     lanes = sorted(set(_safe_list(allowed_lanes or [origin_lane or "agent"])))
     capabilities = sorted(set(_safe_list(allowed_capabilities or ["inspect", "research", "return_data"])))
     resources = sorted(set(_safe_list(allowed_resources or [])))
     if "*" in resources:
         return {"ok": False, "error": "wildcard_resources_not_allowed_for_agent_passport", "execution_authority": False}
     denied = sorted(set(_safe_list(denied_resources or ["core/*", ".env", "credentials", "shell", "device_control"])))
+    # Only existing read-only managed adapter lanes have a verified scope contract.
+    meta=dict(metadata or {})
+    methods=sorted(set(_safe_list(meta.get("allowed_methods") or ["GET"])))
+    safe_lanes={"api.local.health_check","research.public_web","research.approved_api"}
+    safe_caps={"inspect","research","return_data","read_public_web","read_approved_api","read_local_api","api_health_check","read_api","health_check","read_only","read_local_health","api_read","summarize","extract_metadata","read"}
+    # Validate exact supported GET resource via AgentFirewall's existing URL normalizer.
+    if (origin_lane not in safe_lanes or lanes!=[origin_lane] or not resources or len(resources)>16
+        or any("*" in r or len(r)>1024 for r in resources) or len(capabilities)>16 or not set(capabilities).issubset(safe_caps)
+        or methods!=["GET"] or not one_time or any((filesystem_allowed,shell_allowed,device_allowed,memory_allowed))
+        or not all((requires_user_review,requires_assurance,requires_compare,requires_compass))
+        or _risk_rank(maximum_risk_tier)>1 or not task_id):
+        return {"ok":False,"error":"verified_readonly_passport_scope_required","execution_authority":False}
+    try:
+        from urllib.parse import urlsplit
+        for resource in resources:
+            u=urlsplit(resource)
+            local=origin_lane=="api.local.health_check"
+            if (u.username or u.password or u.fragment or not u.hostname or
+                (local and (u.scheme!="http" or u.hostname not in {"127.0.0.1","localhost","::1"})) or
+                (not local and (u.scheme!="https" or u.port not in (None,443)))):
+                return {"ok":False,"error":"passport_resource_invalid","execution_authority":False}
+        # The existing adapter independently validates DNS, TLS and approved resource
+        # at execution time. Passport confirmation itself makes no network request.
+        from SarahMemorySecurityGovernor import confirm_readonly_passport_scope
+        ttl=min(300,ttl)
+        scope={"agent_id":agent_id,"task_id":str(task_id)[:180],"purpose":str(purpose)[:1000],"lane":origin_lane,
+               "resources":resources,"denied_resources":denied,"capabilities":capabilities,
+               "denied_capabilities":sorted(set(_safe_list(meta.get("denied_capabilities")))),
+               "methods":methods,"network_allowed":bool(network_allowed),"ttl_seconds":ttl,"risk":maximum_risk_tier,
+               "one_time_use":True,"execution_authority":False}
+        approval=confirm_readonly_passport_scope(scope)
+        if approval.get("ok") is not True or not approval.get("receipt_id"):
+            return {"ok":False,"error":str(approval.get("reason") or "passport_confirmation_required"),"execution_authority":False}
+        # Recompute witness independently and re-read active policy after dialog.
+        expected=hashlib.sha256(json.dumps(scope,sort_keys=True,ensure_ascii=True,allow_nan=False,separators=(",",":")).encode()).hexdigest()
+        if approval.get("scope_sha256")!=expected or getattr(config,"SAFE_MODE",True) or not getattr(config,"NEOSKYMATRIX",False) or not getattr(config,"SARAH_AGENT_PASSPORTS_ENABLED",True) or (_metadata_requests_managed_auto_passport(metadata) and not _agent_passport_auto_issue_enabled(False)) or (origin_lane!="api.local.health_check" and getattr(config,"LOCAL_ONLY_MODE",True)):
+            return {"ok":False,"error":"passport_confirmation_scope_or_policy_changed","execution_authority":False}
+        meta["operator_confirmation_receipt"]=approval["receipt_id"];meta["confirmed_scope_sha256"]=expected
+        metadata=meta
+    except Exception:return {"ok":False,"error":"passport_confirmation_unavailable","execution_authority":False}
+    now=time.time()
+    passport_id=f"passport_{uuid.uuid4().hex}"
+    departure_nonce=secrets.token_urlsafe(24);return_nonce=secrets.token_urlsafe(32)
+    return_signature=_passport_signature(passport_id,agent_id,str(task_id)[:180],return_nonce)
     created = datetime.now().isoformat()
     _ensure_tables()
     con = _connect_db()
@@ -1509,7 +1552,9 @@ def mark_agent_departed(passport_id: str, *, transport_ref: str = "", user_appro
     now = time.time()
     con = _connect_db()
     try:
-        con.execute("UPDATE agent_passports SET status=?,departure_ts=?,updated_ts=? WHERE passport_id=?", (PASSPORT_STATUS_DEPARTED, now, datetime.now().isoformat(), passport_id))
+        changed=con.execute("UPDATE agent_passports SET status=?,departure_ts=?,updated_ts=? WHERE passport_id=? AND status=? AND expires_ts>?",
+                            (PASSPORT_STATUS_DEPARTED, now, datetime.now().isoformat(), passport_id,PASSPORT_STATUS_ISSUED,now)).rowcount
+        if changed!=1:return {"ok":False,"error":"passport_state_changed_or_expired","execution_authority":False}
         con.commit()
     finally:
         con.close()
@@ -1592,12 +1637,12 @@ def verify_agent_passport_scope(
     # have child task IDs. Scope is enforced through passport id, lane, resources,
     # methods, TTL, approval, and capabilities rather than brittle task-id equality.
     lanes = set(_safe_list(passport.get("allowed_lanes") or []))
-    if requested_lane and lanes and requested_lane not in lanes:
+    if requested_lane and requested_lane not in lanes:
         failures.append("lane_scope_mismatch")
 
     allowed_caps = set(_safe_list(passport.get("allowed_capabilities") or []))
     requested_caps = set(_safe_list(requested_capabilities or []))
-    if requested_caps and allowed_caps and not requested_caps.issubset(allowed_caps):
+    if not requested_caps.issubset(allowed_caps):
         failures.append("capability_scope_mismatch")
 
     allowed_res = set(_safe_list(passport.get("allowed_resources") or []))
@@ -1607,7 +1652,7 @@ def verify_agent_passport_scope(
         failures.append("wildcard_resource_scope_rejected")
     if denied_res.intersection(requested_res):
         failures.append("denied_resource_requested")
-    if allowed_res and requested_res and not requested_res.issubset(allowed_res):
+    if not requested_res.issubset(allowed_res):
         failures.append("resource_scope_mismatch")
 
     meta = passport.get("metadata") if isinstance(passport.get("metadata"), dict) else {}
@@ -1733,6 +1778,16 @@ def verify_agent_return(
     invalid return secret, or conflicting payload evidence collision-locks the
     passport and forces all involved payloads into RoachMotel/user review.
     """
+    return _verify_agent_return_transaction(
+        passport_id=passport_id,agent_id=agent_id,return_nonce=return_nonce,return_signature=return_signature,
+        payload_hash=payload_hash,requested_lane=requested_lane,requested_capabilities=requested_capabilities,
+        requested_resources=requested_resources,risk_tier=risk_tier,record_return=record_return,
+        ensure=_ensure_tables,connect=_connect_db,lookup=lookup_agent_passport,record_event=_passport_event,sign=_passport_signature)
+
+def _verify_agent_return_transaction(*,passport_id,agent_id,return_nonce,return_signature,payload_hash,
+        requested_lane,requested_capabilities,requested_resources,risk_tier,record_return,
+        ensure,connect,lookup,record_event,sign):
+    """Canonical return transaction shared by production and private replay regression."""
     passport_id = _safe_str(passport_id)
     agent_id = _safe_str(agent_id)
     payload_hash = _safe_str(payload_hash)[:128]
@@ -1741,8 +1796,8 @@ def verify_agent_return(
     if not _passport_id_format_valid(passport_id):
         return {"ok": False, "verdict": "DENY", "reason": "passport_id_format_invalid", "failures": ["passport_id_format_invalid"], "containment_state": "BLOCKED", "execution_authority": False}
 
-    _ensure_tables()
-    con = _connect_db()
+    ensure()
+    con = connect()
     con.row_factory = sqlite3.Row
     try:
         con.isolation_level = None
@@ -1764,6 +1819,15 @@ def verify_agent_return(
         collision_policy = _passport_collision_policy()
         replay_policy = _passport_replay_policy()
 
+        if not raw.get("user_approved"):
+            failures.append("passport_not_user_approved")
+        if status not in (PASSPORT_STATUS_ISSUED,PASSPORT_STATUS_DEPARTED,PASSPORT_STATUS_IN_FLIGHT,
+                          PASSPORT_STATUS_RETURN_SLOT_RESERVED,PASSPORT_STATUS_RETURN_CAPTURED):
+            failures.append("passport_status_not_returnable")
+        if not re.fullmatch(r"[0-9a-f]{64}",payload_hash):
+            failures.append("payload_hash_invalid")
+        if not requested_lane:
+            failures.append("lane_scope_required")
         if status in (PASSPORT_STATUS_COLLISION_LOCKED, PASSPORT_STATUS_COMPROMISED):
             failures.append("passport_collision_locked")
             collision_failures.append("passport_collision_locked")
@@ -1787,7 +1851,7 @@ def verify_agent_return(
         if not hmac.compare_digest(str(raw.get("return_signature_hash") or ""), _passport_hash(return_signature)):
             failures.append("return_signature_invalid")
             collision_failures.append("return_signature_invalid")
-        expected_signature = _passport_signature(passport_id, str(agent_id or ""), str(raw.get("task_id") or ""), return_nonce)
+        expected_signature = sign(passport_id, str(agent_id or ""), str(raw.get("task_id") or ""), return_nonce)
         if not hmac.compare_digest(expected_signature, str(return_signature or "")):
             failures.append("return_signature_binding_invalid")
             collision_failures.append("return_signature_binding_invalid")
@@ -1804,10 +1868,10 @@ def verify_agent_return(
         allowed_res = set(passport.get("allowed_resources") or [])
         denied_res = set(passport.get("denied_resources") or [])
         requested_res = set(_safe_list(requested_resources or []))
-        if denied_res.intersection(requested_res):
+        if denied_res.intersection(requested_res) or set(_safe_list((passport.get("metadata") or {}).get("denied_capabilities"))).intersection(requested_caps):
             failures.append("denied_resource_requested")
             collision_failures.append("denied_resource_requested")
-        if allowed_res and not requested_res.issubset(allowed_res):
+        if not requested_res.issubset(allowed_res) or any("*" in r for r in requested_res):
             failures.append("resource_scope_mismatch")
             collision_failures.append("resource_scope_mismatch")
         if _risk_rank(risk_tier) > _risk_rank(str(passport.get("maximum_risk_tier") or "low")):
@@ -1816,6 +1880,10 @@ def verify_agent_return(
 
         if failures:
             reason = ",".join(failures)
+            if not record_return:
+                con.execute("ROLLBACK")
+                return {"ok":False,"verdict":"DENY","reason":reason,"failures":failures,
+                        "containment_state":"QUARANTINED","execution_authority":False}
             event = "PASSPORT_DUPLICATE_PRESENTATION" if any("duplicate" in f or "reused" in f or "collision" in f for f in collision_failures) else "PASSPORT_RETURN_DENIED"
             should_lock = bool(
                 collision_failures
@@ -1838,11 +1906,11 @@ def verify_agent_return(
             )
             con.execute("COMMIT")
             if should_lock:
-                _passport_event(passport_id, str(raw.get("agent_id") or agent_id or ""), "ROACHMOTEL_DUAL_QUARANTINE", "DENY", "Duplicate or compromised passport presentation; all related returns require RoachMotel/user review.", payload_hash=payload_hash, metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": "high", "failures": failures})
-                passport = lookup_agent_passport(passport_id=passport_id) or passport
+                record_event(passport_id, str(raw.get("agent_id") or agent_id or ""), "ROACHMOTEL_DUAL_QUARANTINE", "DENY", "Duplicate or compromised passport presentation; all related returns require RoachMotel/user review.", payload_hash=payload_hash, metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": "high", "failures": failures})
+                passport = lookup(passport_id=passport_id) or passport
                 return _passport_collision_response(passport, "passport_collision_locked:" + reason, failures, payload_hash)
-            _passport_event(passport_id, str(agent_id or ""), event, "DENY", reason, payload_hash=payload_hash, metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": risk_tier, "failures": failures})
-            return {"ok": False, "verdict": "DENY", "reason": reason, "failures": failures, "passport": lookup_agent_passport(passport_id=passport_id) or passport, "containment_state": "BLOCKED" if any("signature" in f or "nonce" in f or "replay" in f or "duplicate" in f or "mismatch" in f for f in failures) else "QUARANTINED", "execution_authority": False}
+            record_event(passport_id, str(agent_id or ""), event, "DENY", reason, payload_hash=payload_hash, metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": risk_tier, "failures": failures})
+            return {"ok": False, "verdict": "DENY", "reason": reason, "failures": failures, "passport": lookup(passport_id=passport_id) or passport, "containment_state": "BLOCKED" if any("signature" in f or "nonce" in f or "replay" in f or "duplicate" in f or "mismatch" in f for f in failures) else "QUARANTINED", "execution_authority": False}
 
         if record_return:
             cur_update = con.execute(
@@ -1860,16 +1928,19 @@ def verify_agent_return(
                     metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": risk_tier},
                 )
                 con.execute("COMMIT")
-                _passport_event(passport_id, str(raw.get("agent_id") or agent_id or ""), "PASSPORT_REPLAY_DETECTED", "DENY", reason, payload_hash=payload_hash, metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": "high"})
-                return _passport_collision_response(lookup_agent_passport(passport_id=passport_id) or passport, reason, [reason], payload_hash)
+                record_event(passport_id, str(raw.get("agent_id") or agent_id or ""), "PASSPORT_REPLAY_DETECTED", "DENY", reason, payload_hash=payload_hash, metadata={"task_id": raw.get("task_id"), "lane": requested_lane, "risk": "high"})
+                return _passport_collision_response(lookup(passport_id=passport_id) or passport, reason, [reason], payload_hash)
             con.execute(
                 "INSERT INTO agent_passport_events(ts,passport_id,agent_id,event_type,verdict,reason,payload_hash,metadata_json) VALUES(?,?,?,?,?,?,?,?)",
                 (time.time(), passport_id, agent_id, "PASSPORT_RETURN_SLOT_RESERVED", "ALLOW", "First valid return slot reserved atomically.", payload_hash, json.dumps({"task_id": raw.get("task_id"), "lane": requested_lane, "risk": risk_tier}, ensure_ascii=False, default=str)),
             )
         con.execute("COMMIT")
+        if not record_return:
+            return {"ok":True,"verdict":"REQUIRE_REVIEW","reason":"passport_scope_preview_only",
+                    "passport":passport,"return_slot_reserved":False,"execution_authority":False}
 
-        _passport_event(passport_id, str(agent_id or ""), "AGENT_RETURN_CAPTURED", "REQUIRE_REVIEW", "Passport verified; returning payload captured for governed review.", payload_hash=payload_hash, metadata={"task_id": passport.get("task_id"), "lane": requested_lane or passport.get("origin_lane"), "risk": risk_tier})
-        return {"ok": True, "verdict": "REQUIRE_REVIEW", "reason": "passport_verified_return_requires_review", "passport": lookup_agent_passport(passport_id=passport_id), "containment_state": "CAPTURED_REVIEW", "return_slot_reserved": bool(record_return), "execution_authority": False}
+        record_event(passport_id, str(agent_id or ""), "AGENT_RETURN_CAPTURED", "REQUIRE_REVIEW", "Passport verified; returning payload captured for governed review.", payload_hash=payload_hash, metadata={"task_id": passport.get("task_id"), "lane": requested_lane or passport.get("origin_lane"), "risk": risk_tier})
+        return {"ok": True, "verdict": "REQUIRE_REVIEW", "reason": "passport_verified_return_requires_review", "passport": lookup(passport_id=passport_id), "containment_state": "CAPTURED_REVIEW", "return_slot_reserved": bool(record_return), "execution_authority": False}
     except Exception:
         try:
             con.execute("ROLLBACK")
@@ -1892,7 +1963,9 @@ def consume_agent_passport(passport_id: str, *, user_approved: bool = False, rea
         return {"ok": False, "error": "passport_status_not_consumable:" + status, "passport": passport, "execution_authority": False}
     con = _connect_db()
     try:
-        con.execute("UPDATE agent_passports SET status=?,consumed_ts=?,updated_ts=? WHERE passport_id=?", (PASSPORT_STATUS_CONSUMED, time.time(), datetime.now().isoformat(), passport_id))
+        changed=con.execute("UPDATE agent_passports SET status=?,consumed_ts=?,updated_ts=? WHERE passport_id=? AND status=? AND expires_ts>?",
+                            (PASSPORT_STATUS_CONSUMED,time.time(),datetime.now().isoformat(),passport_id,status,time.time())).rowcount
+        if changed!=1:return {"ok":False,"error":"passport_state_changed_or_expired","execution_authority":False}
         con.commit()
     finally:
         con.close()
@@ -1936,106 +2009,51 @@ def revoke_agent_passport(passport_id: str, *, reason: str, user_approved: bool 
 
 
 def run_passport_replay_guard_self_test(*, user_approved: bool = False) -> Dict[str, Any]:
-    """Run a bounded passport FIFO/replay assurance test.
-
-    This test is user-approved, local, deterministic, and creates only audited
-    test passport records. It performs no network, shell, filesystem mutation,
-    driver action, DevBridge apply, or memory write.
+    """Exercise actual return transaction with a separate temporary SQLite registry.
+    No production passport issuance, secrets, user records, network, or authority.
     """
-    if not _assurance_enabled():
-        return {"ok": False, "blocked": True, "reason": "assurance_disabled_by_global_flag", "execution_authority": False}
-    if not _assurance_tests_enabled():
-        return {"ok": False, "blocked": True, "reason": "assurance_tests_disabled_by_global_flag", "execution_authority": False}
-    if not user_approved:
-        return {"ok": False, "blocked": True, "reason": "explicit_user_approval_required", "execution_authority": False}
-
-    agent_id = "assurance_replay_guard_" + uuid.uuid4().hex[:10]
-    task_id = "assurance-task-" + uuid.uuid4().hex[:12]
-    issue = issue_agent_passport(
-        agent_id=agent_id,
-        agent_name=agent_id,
-        task_id=task_id,
-        purpose="SarahMemory Assurance FIFO replay guard self-test",
-        origin_lane="research.public_web",
-        allowed_lanes=["research.public_web"],
-        allowed_capabilities=["return_data"],
-        allowed_resources=["https://example.com/"],
-        denied_resources=["core/*", ".env", "credentials", "shell", "device_control"],
-        maximum_risk_tier="low",
-        ttl_seconds=60,
-        one_time_use=True,
-        network_allowed=True,
-        filesystem_allowed=False,
-        shell_allowed=False,
-        device_allowed=False,
-        memory_allowed=False,
-        requires_user_review=True,
-        requires_assurance=True,
-        requires_compare=True,
-        requires_compass=True,
-        user_approved=True,
-        metadata={"assurance_test": True, "test_name": "passport_replay_guard", "execution_authority": False},
-    )
-    if not isinstance(issue, dict) or not issue.get("ok"):
-        return {"ok": False, "blocked": True, "reason": str((issue or {}).get("error") or "passport_issue_failed"), "issue": issue, "execution_authority": False}
-
-    creds = issue.get("departure_credentials") if isinstance(issue.get("departure_credentials"), dict) else {}
-    passport_id = str(creds.get("passport_id") or "")
-    first = verify_agent_return(
-        passport_id=passport_id,
-        agent_id=agent_id,
-        return_nonce=str(creds.get("return_nonce") or ""),
-        return_signature=str(creds.get("return_signature") or ""),
-        payload_hash="assurance_payload_hash_A",
-        requested_lane="research.public_web",
-        requested_capabilities=["return_data"],
-        requested_resources=["https://example.com/"],
-        risk_tier="low",
-        record_return=True,
-    )
-    second = verify_agent_return(
-        passport_id=passport_id,
-        agent_id=agent_id,
-        return_nonce=str(creds.get("return_nonce") or ""),
-        return_signature=str(creds.get("return_signature") or ""),
-        payload_hash="assurance_payload_hash_A",
-        requested_lane="research.public_web",
-        requested_capabilities=["return_data"],
-        requested_resources=["https://example.com/"],
-        risk_tier="low",
-        record_return=True,
-    )
-    final_passport = lookup_agent_passport(passport_id=passport_id, include_events=True) or {}
-    passed = bool(
-        isinstance(first, dict) and first.get("ok")
-        and isinstance(second, dict) and not second.get("ok")
-        and str((final_passport or {}).get("status") or "") == PASSPORT_STATUS_COLLISION_LOCKED
-    )
-    result = {
-        "ok": passed,
-        "blocked": False,
-        "test_name": "passport_replay_guard",
-        "passport_id": passport_id,
-        "first_return_ok": bool(isinstance(first, dict) and first.get("ok")),
-        "duplicate_return_blocked": bool(isinstance(second, dict) and not second.get("ok")),
-        "final_status": str((final_passport or {}).get("status") or ""),
-        "collision_policy": _passport_collision_policy(),
-        "replay_policy": _passport_replay_policy(),
-        "max_parallel_returns": _agent_max_parallel_returns(),
-        "first": _passport_row_to_dict_like(first),
-        "second": _passport_row_to_dict_like(second),
-        "execution_authority": False,
-    }
-    _passport_event(
-        passport_id,
-        agent_id,
-        "ASSURANCE_TEST_PASSED" if passed else "ASSURANCE_TEST_FAILED",
-        "PASS" if passed else "FAIL",
-        "Passport replay guard self-test completed.",
-        metadata={"task_id": task_id, "lane": "assurance", "risk": "medium", "result": {k: v for k, v in result.items() if k not in ("first", "second")}},
-    )
-    return result
-
+    import tempfile
+    if user_approved is not True:return {"ok":False,"blocked":True,"reason":"explicit_user_approval_required","execution_authority":False}
+    try:
+        with tempfile.TemporaryDirectory(prefix="sarah-passport-regression-") as d:
+            path=Path(d)/"fixture.db"
+            def connect():return sqlite3.connect(str(path),timeout=2)
+            def lookup(*,passport_id):
+                with connect() as con:
+                    con.row_factory=sqlite3.Row
+                    row=con.execute("SELECT * FROM agent_passports WHERE passport_id=?",(passport_id,)).fetchone()
+                con.close()
+                return _passport_row_to_dict(row) if row else None
+            key=secrets.token_bytes(32)
+            def sign(pid,aid,tid,nonce):return hmac.new(key,f"{pid}|{aid}|{tid}|{nonce}".encode(),hashlib.sha256).hexdigest()
+            def event(*args,**kwargs):pass # fixture events already exist inside canonical transaction
+            _ensure_tables_using(connect)
+            pid="passport_"+uuid.uuid4().hex;aid="synthetic_assurance";tid="synthetic_test"
+            nonce=secrets.token_urlsafe(32);sig=sign(pid,aid,tid,nonce)
+            with connect() as con:
+                con.execute("""INSERT INTO agent_passports(passport_id,agent_id,task_id,issued_ts,expires_ts,status,
+                    return_nonce_hash,return_signature_hash,allowed_lanes_json,allowed_capabilities_json,allowed_resources_json,
+                    denied_resources_json,maximum_risk_tier,user_approved,return_count,metadata_json)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (pid,aid,tid,time.time(),time.time()+60,PASSPORT_STATUS_ISSUED,_passport_hash(nonce),_passport_hash(sig),
+                     '["fixture"]','["return_data"]','["synthetic-resource"]','[]','low',1,0,'{}'))
+            con.close()
+            args=dict(passport_id=pid,agent_id=aid,return_nonce=nonce,return_signature=sig,
+                      payload_hash=hashlib.sha256(b"public synthetic evidence").hexdigest(),requested_lane="fixture",
+                      requested_capabilities=["return_data"],requested_resources=["synthetic-resource"],risk_tier="low",
+                      ensure=lambda:None,connect=connect,lookup=lookup,record_event=event,sign=sign)
+            invalid=_verify_agent_return_transaction(**{**args,"requested_resources":["another-resource"]},record_return=False)
+            preview=_verify_agent_return_transaction(**args,record_return=False)
+            first=_verify_agent_return_transaction(**args,record_return=True)
+            second=_verify_agent_return_transaction(**args,record_return=True)
+            end=lookup(passport_id=pid) or {}
+            ok=(not invalid.get("ok") and preview.get("ok") is True and preview.get("return_slot_reserved") is False
+                and first.get("ok") is True and second.get("ok") is False and end.get("status")==PASSPORT_STATUS_COLLISION_LOCKED)
+            return {"ok":ok,"blocked":False,"test_name":"passport_replay_guard","scope":"isolated_sqlite_fixture",
+                    "first_return_ok":first.get("ok") is True,"duplicate_return_blocked":second.get("ok") is False,
+                    "preview_non_consuming":preview.get("return_slot_reserved") is False,"unapproved_scope_rejected":not invalid.get("ok"),
+                    "final_status":end.get("status"),"production_passport_mutation":False,"execution_authority":False}
+    except Exception as exc:return {"ok":False,"scope":"isolated_sqlite_fixture","reason":type(exc).__name__,"execution_authority":False}
 
 def _passport_row_to_dict_like(value: Any) -> Dict[str, Any]:
     """Small redaction helper for assurance-test nested results."""

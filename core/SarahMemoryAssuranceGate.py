@@ -1090,7 +1090,7 @@ def evaluate_rem_candidate_assurance(candidate: Dict[str, Any], *, snapshot: Opt
     proposed = _as_mapping(c.get("proposed_action"))
     targets = c.get("target_files") if isinstance(c.get("target_files"),list) else []
     names = [str(x).replace("\\","/").split("/")[-1].lower() for x in targets]
-    protected = {"sarahmemoryglobals.py","sarahmemoryarile.py","sarahmemorysecuritygovernor.py",
+    protected = {"sarahmemoryglobals.py","sarahmemoryarile.py","sarahmemoryapi.py","sarahmemorysecuritygovernor.py",
                  "sarahmemoryassurancegate.py","sarahmemorycompare.py","sarahmemorycognitivecompass.py",
                  "sarahmemorycognitiveservices.py","sarahmemoryoperatorcore.py","sarahmemorymsdc.py"}
     hits = sorted(set(names)&protected)

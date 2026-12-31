@@ -2584,12 +2584,18 @@ def rem_deep_learning_consolidation_tick(snapshot: Optional[Dict[str, Any]] = No
     status = get_dlengine_status()
     model = status.get("model", {})
     runtime = status.get("runtime", {})
+    try:
+        from SarahMemoryDatabase import knowledge_retrieval_regression
+        measured=knowledge_retrieval_regression()
+    except Exception as exc:
+        measured={"ok":False,"reason":type(exc).__name__,"live_improvement_verified":False}
     return {
-        "ok": True,
+        "ok": measured.get("ok") is True,
+        "measurement": measured,
         "lane": "deep_learning",
         "mode": "telemetry_consolidation",
         "runtime_mode": runtime.get("mode", "auto"),
-        "summary": "Deep learning runtime telemetry consolidated; governed controls observed; no raw model weights were modified.",
+        "summary": "Observed DL controls and ran a bounded retrieval holdout measurement; no raw model weights were modified.",
         "active_provider": model.get("active_provider", "core"),
         "active_model": model.get("active_model", "SarahMemory Core DL Runtime"),
         "active_model_count": model.get("active_model_count", 1),

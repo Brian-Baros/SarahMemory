@@ -442,8 +442,9 @@ def record_governance_receipt(
         effective_payload_hash = _hash_payload(payload)
 
     with _LOCK, _connect(MASTER_DB) as con:
+        con.execute("BEGIN IMMEDIATE")
         row = con.execute(
-            "SELECT receipt_hash FROM governance_receipts WHERE domain=? ORDER BY ts DESC,rowid DESC LIMIT 1",
+            "SELECT receipt_hash FROM governance_receipts WHERE domain=? ORDER BY rowid DESC LIMIT 1",
             (domain_s,),
         ).fetchone()
         previous_hash = str(row[0]) if row else "GENESIS"
@@ -685,18 +686,18 @@ def verify_governance_chain(domain: str = "", limit: int = 5000) -> Dict[str, An
     limit = max(1, min(25000, int(limit or 5000)))
     params: Tuple[Any, ...]
     if domain:
-        sql = "SELECT * FROM governance_receipts WHERE domain=? ORDER BY ts ASC,rowid ASC LIMIT ?"
-        params = (domain, limit)
+        sql = "SELECT * FROM governance_receipts WHERE domain=? ORDER BY rowid ASC LIMIT ?"
+        params = (domain, limit + 1)
     else:
-        sql = "SELECT * FROM governance_receipts ORDER BY domain ASC,ts ASC,rowid ASC LIMIT ?"
-        params = (limit,)
+        sql = "SELECT * FROM governance_receipts ORDER BY domain ASC,rowid ASC LIMIT ?"
+        params = (limit + 1,)
     with _connect(MASTER_DB) as con:
         con.row_factory = sqlite3.Row
         rows = con.execute(sql, params).fetchall()
     previous_by_domain: Dict[str, str] = {}
     failures: List[Dict[str, Any]] = []
     checked = 0
-    for row in rows:
+    for row in rows[:limit]:
         item = dict(row)
         d = str(item.get("domain") or "general")
         expected_previous = previous_by_domain.get(d, "GENESIS")
@@ -724,11 +725,17 @@ def verify_governance_chain(domain: str = "", limit: int = 5000) -> Dict[str, An
             })
         previous_by_domain[d] = str(item.get("receipt_hash"))
         checked += 1
-    return {"ok": bool(not failures and checked < limit), "checked": checked,
-            "failures": failures[:100], "truncated": checked >= limit,
-            "coverage": "partial" if checked >= limit else "complete_within_scan",
-            "authenticated": bool(any(os.getenv(n) for n in
-                ("SARAH_LEDGER_SECRET", "SARAH_AGENT_PASSPORT_SECRET", "MESH_SHARED_SECRET"))),
+    truncated=len(rows)>limit
+    # Authentication requires a configured, nontrivial secret, not the legacy
+    # deterministic development seed. Preserve old receipt hashing for readback.
+    configured=next((str(os.getenv(n) or getattr(config,n,"") or "") for n in
+        ("SARAH_LEDGER_SECRET","SARAH_AGENT_PASSPORT_SECRET","MESH_SHARED_SECRET")
+        if os.getenv(n) or getattr(config,n,"")), "")
+    authenticated=len(configured.encode("utf-8"))>=32 and len(set(configured))>=12
+    return {"ok": bool(not failures and checked and not truncated), "checked": checked,
+            "failures": failures[:100], "truncated": truncated,
+            "coverage": "partial" if truncated else "complete_within_scan" if checked else "empty",
+            "authenticated": authenticated,"integrity_only":not authenticated,
             "execution_authority": False, "domain": domain or "*"}
 
 

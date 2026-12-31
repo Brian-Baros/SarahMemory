@@ -1033,6 +1033,12 @@ def get_verified_exact_answer(query):
     if not q or len(q) > 700 or _sm_is_volatile_body_fact_query(q):
         return None
     try:
+        from SarahMemorySMLProtocol import sml_live_data_kind
+        if sml_live_data_kind(q): return None
+    except Exception:
+        # Do not release stale live claims if freshness classifier is unavailable.
+        if re.search(r"\b(today|current|currently|latest|right now|weather|forecast|news)\b", q, re.I): return None
+    try:
         if not bool(getattr(config, "LOCAL_DATA_ENABLED", True)):
             return None
         from pathlib import Path
@@ -1048,7 +1054,7 @@ def get_verified_exact_answer(query):
             if not any(row[1] == "idx_qa_cache_query" for row in indexes):
                 return None
             rows = conn.execute("""SELECT ai_answer, source, source_type, verification_state, verifier
-                FROM qa_cache INDEXED BY idx_qa_cache_query WHERE query = ?
+                FROM qa_cache INDEXED BY idx_qa_cache_query WHERE query = ? COLLATE BINARY
                 AND verified = 1 AND UPPER(verification_state) IN ('VERIFIED','PASS')
                 AND COALESCE(volatile,0)=0 AND COALESCE(do_not_learn,0)=0 LIMIT 9""", (q,)).fetchall()
         if not rows or len(rows) > 8:
@@ -2199,10 +2205,109 @@ def _sm_dataset_db_skip_name(filename: str) -> bool:
     return any(part in low for part in noisy)
 
 
+def _retrieval_features(query,text):
+    import re
+    words=[w for w in _sm_dataset_query_terms(query) if " " not in w]
+    tokens=re.findall(r"[a-z0-9]+",str(text).casefold())
+    if not tokens:return (0.0,0.0,0.0,0.0)
+    topic=set(words)
+    coverage=len(topic & set(tokens))/max(1,len(topic))
+    unique=len(set(tokens))/len(tokens)
+    novel=min(1.0,len(set(tokens)-topic)/10)
+    length=min(1.0,len(tokens)/16)
+    return (coverage,unique,novel,length)
+
+
+def train_local_retrieval_ranker():
+    """Fit a compact pairwise linear ranker from fixed public synthetic examples.
+    No private files, external calls, downloaded weights or persistence.
+    The trained parameters are advisory relevance features only.
+    """
+    examples=(
+        ("solar cell", "a solar cell converts light energy into electric current using semiconductor materials", "solar cell solar cell solar cell"),
+        ("water turbine", "a water turbine converts flowing water into rotational mechanical energy", "water turbine water turbine"),
+        ("sorting algorithm", "a sorting algorithm arranges values in a specified order based on a comparison", "sorting algorithm sorting algorithm"),
+        ("copper wire", "copper wire carries electrical current because copper has low electrical resistance", "copper wire copper wire"),
+        ("computer memory", "computer memory stores instructions and data for processing", "computer memory computer memory"),
+        ("pressure gauge", "a pressure gauge measures fluid or gas pressure relative to a reference", "pressure gauge pressure gauge"),
+    )
+    weights=[0.0]*4
+    for _ in range(24):
+        for query,good,bad in examples:
+            diff=[a-b for a,b in zip(_retrieval_features(query,good),_retrieval_features(query,bad))]
+            if sum(w*d for w,d in zip(weights,diff))<1.0:
+                weights=[max(-4.0,min(4.0,w+.25*d)) for w,d in zip(weights,diff)]
+    return tuple(round(x,8) for x in weights)
+
+
+def rank_local_knowledge_hits(query, hits, limit=8):
+    """Rank bounded, unverified excerpts; no training, promotion or storage.
+    Prefer complete query-topic coverage and exact phrase over repetitive rows.
+    Source diversity breaks ties, not truth or authority.
+    """
+    import re
+    terms = _sm_dataset_query_terms(query)
+    words = [t for t in terms if " " not in t]
+    phrase = next((t for t in terms if " " in t), "")
+    ranked = []
+    weights=train_local_retrieval_ranker()
+    for hit in hits[:256]:
+        if not isinstance(hit,dict): continue
+        snippet = str(hit.get("snippet") or hit.get("answer") or "").strip()
+        if not snippet: continue
+        normalized = " ".join(snippet.casefold().split())
+        coverage = sum(bool(re.search(r"(?<![\w])"+re.escape(w)+r"(?![\w])", normalized)) for w in words)/max(1,len(words))
+        exact = bool(phrase and phrase in normalized)
+        score = _sm_dataset_score(query,snippet)
+        if score < .42: continue
+        model_score=sum(w*v for w,v in zip(weights,_retrieval_features(query,snippet)))
+        ranked.append((coverage,int(exact),score,model_score,normalized,hit))
+    ranked.sort(key=lambda x:(-x[0],-x[1],-x[2],-x[3],str(x[5].get("db") or ""),str(x[5].get("table") or ""),x[4]))
+    output=[]; seen=set()
+    for _,_,score,model_score,normalized,hit in ranked:
+        if normalized in seen: continue
+        seen.add(normalized)
+        output.append({**hit,"score":float(score),"ranking_model_score":round(model_score,6),"verification_state":"UNVERIFIED_RETRIEVED","execution_authority":False})
+        if len(output)>=max(1,min(32,int(limit))):break
+    return output
+
+
+def knowledge_retrieval_regression():
+    """Fixed labelled synthetic retrieval holdout; compare original score-only ranking
+    against diversity-aware candidate ranking without user data or production mutation."""
+    fixtures=(
+        ("what is a hydraulic pump", "hydraulic pump converts mechanical energy into fluid flow", "hydraulic pump is a term; hydraulic pump is repeated"),
+        ("explain electric motor", "electric motor converts electrical energy to mechanical motion", "electric motor and motor electric are words"),
+        ("define binary search", "binary search halves an ordered search interval", "binary search binary search binary search"),
+        ("describe heat exchanger", "heat exchanger transfers thermal energy between fluids", "heat exchanger heat exchanger"),
+    )
+    # Assess deduplication as a measurable retrieval property, not semantic correctness.
+    rows=[]
+    for query,relevant,noise in fixtures:
+        hits=[{"db":"a.db","table":"knowledge","snippet":noise,"score":_sm_dataset_score(query,noise)},
+              {"db":"b.db","table":"knowledge","snippet":noise,"score":_sm_dataset_score(query,noise)},
+              {"db":"c.db","table":"knowledge","snippet":relevant,"score":_sm_dataset_score(query,relevant)}]
+        baseline=sorted(hits,key=lambda h:-h["score"])[:2]
+        candidate=rank_local_knowledge_hits(query,hits,2)
+        rows.append({"fixture":query,"baseline_distinct":len({h["snippet"] for h in baseline}),
+                     "candidate_distinct":len({h["snippet"] for h in candidate}),
+                     "baseline_relevant_at_2":any(h["snippet"]==relevant for h in baseline),
+                     "candidate_relevant_at_2":any(h["snippet"]==relevant for h in candidate)})
+    return {"ok":True,"fixtures":rows,"baseline_recall_at_2":sum(r["baseline_relevant_at_2"] for r in rows)/len(rows),
+            "candidate_recall_at_2":sum(r["candidate_relevant_at_2"] for r in rows)/len(rows),
+            "baseline_distinct":sum(r["baseline_distinct"] for r in rows),"candidate_distinct":sum(r["candidate_distinct"] for r in rows),
+            "scope":"synthetic_duplicate_dominated_retrieval","live_improvement_verified":False,"execution_authority":False,
+            "trained_ranker":{"weights":list(train_local_retrieval_ranker()),"training_pairs":6,"epochs":24,
+                "heldout_pairs":len(rows),"heldout_preferred":sum(
+                    sum(w*v for w,v in zip(train_local_retrieval_ranker(),_retrieval_features(q,good))) >
+                    sum(w*v for w,v in zip(train_local_retrieval_ranker(),_retrieval_features(q,bad)))
+                    for q,good,bad in fixtures),"promotion_authority":False}}
+
+
 def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: float = 2.0,
                               max_tables_per_db: int = 40, max_rows_per_table: int = 6,
                               max_db_bytes: int = 256 * 1024 * 1024,
-                              max_db_files: int = 12):
+                              max_db_files: int = 12, *, include_file_reviews: bool = True):
     """Search local SQLite databases directly without Phase-7 vector embedding.
 
     Purpose:
@@ -2220,8 +2325,17 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
         pass
     import re
     started = time.monotonic()
-    deadline = started + max(0.01, float(time_budget_sec))
-    q = str(query or "").strip()
+    import math
+    try:
+        budget=float(time_budget_sec)
+        if not math.isfinite(budget):raise ValueError("invalid budget")
+        max_hits=max(1,min(32,int(max_hits))); max_tables_per_db=max(1,min(64,int(max_tables_per_db)))
+        max_rows_per_table=max(1,min(32,int(max_rows_per_table))); max_db_files=max(1,min(32,int(max_db_files)))
+        max_db_bytes=max(1,min(512*1024*1024,int(max_db_bytes)))
+    except (ValueError,TypeError,OverflowError):
+        return {"ok":False,"hits":[],"errors":["invalid_search_budget"]}
+    deadline = started + max(0.01,min(5.0,budget))
+    q = str(query or "").strip()[:2000]
     out = {
         "ok": False,
         "query": q,
@@ -2253,6 +2367,7 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
         return out
 
     hits = []
+    distinct = set()
     for db_file in db_files[:max(1, int(max_db_files))]:
         if time.monotonic() >= deadline:
             break
@@ -2341,11 +2456,15 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
                         score = _sm_dataset_score(q, row_text)
                         if score < 0.42:
                             continue
+                        snippet = _sm_dataset_snippet(row_text,q)
+                        normalized = " ".join(snippet.casefold().split())
+                        if normalized in distinct: continue
+                        distinct.add(normalized)
                         hits.append({
                             "db": db_file,
                             "table": table,
                             "score": float(score),
-                            "snippet": _sm_dataset_snippet(row_text, q),
+                            "snippet": snippet,
                         })
                         if len(hits) >= int(max_hits) * 2:
                             break
@@ -2365,8 +2484,31 @@ def search_local_dataset_pool(query: str, max_hits: int = 8, time_budget_sec: fl
         if len(hits) >= int(max_hits) * 2:
             break
 
-    hits.sort(key=lambda h: float(h.get("score") or 0.0), reverse=True)
-    out["hits"] = hits[:int(max_hits)]
+    # Review-only file chunks are not verified QA. They can contribute
+    # local excerpts; never expose them to a remote provider or training queue.
+    if include_file_reviews is True and time.monotonic()<deadline:
+        try:
+            from pathlib import Path
+            from contextlib import closing
+            db=Path(root)/"synapses.db"
+            if db.is_file() and not db.is_symlink():
+                with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro",uri=True,timeout=.1)) as con:
+                    con.set_progress_handler(lambda:int(time.monotonic()>=deadline),1000)
+                    term=next((t for t in terms if " " not in t),"")
+                    rows=con.execute("SELECT content_json,content_sha256 FROM dataset_ledger WHERE dataset_id=? AND sample_type=? AND verified=0 AND content_json LIKE ? LIMIT 48",
+                       ("sm_file_review_candidates_v1","unverified_file_knowledge_candidate","%"+term+"%")).fetchall()
+                for raw,digest in rows:
+                    if time.monotonic()>=deadline:break
+                    if hashlib.sha256(raw.encode()).hexdigest()!=digest:continue
+                    record=json.loads(raw)
+                    if (record.get("schema")!="SarahMemory.file_review_candidate.v1" or record.get("verified") is not False
+                        or record.get("approved_for_learning") is not False or record.get("execution_authority") is not False):continue
+                    snippet=_sm_dataset_snippet(record.get("text",""),q)
+                    score=_sm_dataset_score(q,snippet)
+                    if score>=.42 and not _sm_is_low_quality_cached_answer(snippet):
+                        hits.append({"db":"synapses.db","table":"file_review","score":score,"snippet":snippet})
+        except (OSError,sqlite3.Error,ValueError,TypeError):pass
+    out["hits"] = rank_local_knowledge_hits(q,hits,max_hits)
     out["ok"] = bool(out["hits"])
     out["latency_ms"] = int((time.monotonic() - started) * 1000)
     return out
@@ -4084,7 +4226,10 @@ class MemoryRetentionPolicy:
     def classify(self, record: MemoryLifecycleRecord) -> Dict[str, Any]:
         privacy = str(record.privacy_class or "local_private")
         confidence = float(record.confidence or 0.0)
-        retain = confidence >= 0.50 or bool(record.user_approved)
+        import math
+        if not math.isfinite(confidence): confidence=0.0
+        state = str(record.contradiction_status or "unchecked").lower()
+        retain = (confidence >= 0.50 or record.user_approved is True) and state not in {"contradicted","disproven","revoked","conflict"}
         if privacy in {"sensitive", "private_sensitive"} and not record.user_approved:
             retain = False
         return {
@@ -4103,6 +4248,11 @@ def build_memory_lifecycle_record(fact: str, *, source: str = "unknown", confide
         fact=str(fact or ""),
         source=str(source or "unknown"),
         confidence=max(0.0, min(1.0, float(confidence or 0.0))),
+        privacy_class=str(metadata.get("privacy_class") or "local_private"),
+        retention_class=str(metadata.get("retention_class") or "standard"),
+        contradiction_status=str(metadata.get("contradiction_status") or "unchecked"),
+        # Approval is a review witness only; this constructor never persists.
+        user_approved=metadata.get("user_approved") is True,
         metadata=dict(metadata or {}),
     )
     policy = MemoryRetentionPolicy().classify(rec)

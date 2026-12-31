@@ -2002,15 +2002,28 @@ class MusicStudio:
         if sample_rate not in SUPPORTED_SAMPLE_RATES:
             raise ValueError("unsupported PCM sample rate")
         values = np.asarray(audio)
-        if values.ndim != 1 or values.size > 300 * sample_rate or not np.isfinite(values).all():
+        if values.ndim != 1 or not 0 < values.size <= 300 * sample_rate or not np.isfinite(values).all():
             raise ValueError("unbounded, invalid or non-finite audio")
         root.mkdir(parents=True, exist_ok=True)
         audio_int16 = (np.clip(values, -1.0, 1.0) * 32767).astype(np.int16)
-        with wave.open(str(target), 'wb') as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)
-            wf.setframerate(sample_rate)
-            wf.writeframes(audio_int16.tobytes())
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp = tempfile.mkstemp(prefix=".music-", suffix=".wav", dir=str(target.parent))
+        os.close(fd)
+        try:
+            with wave.open(temp, 'wb') as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sample_rate)
+                wf.writeframes(audio_int16.tobytes())
+            with wave.open(temp, 'rb') as check:
+                if (check.getnchannels(), check.getsampwidth(), check.getframerate(), check.getnframes()) != (1, 2, sample_rate, len(audio_int16)):
+                    raise ValueError("PCM export verification failed")
+                if len(check.readframes(check.getnframes())) != len(audio_int16) * 2:
+                    raise ValueError("PCM export truncated")
+            os.replace(temp, target)
+        finally:
+            if os.path.exists(temp):
+                os.unlink(temp)
     
     # ========================================================================
     # UTILITY FUNCTIONS

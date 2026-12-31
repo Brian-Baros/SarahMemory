@@ -635,8 +635,9 @@ class SystemIndexAutoLearner:
                 return False
             category = SML.categorize_text_by_path_or_content(file_path, text)
             if not SML.entry_already_learned(category, text, file_path):
-                SML.insert_to_database(category, text, file_path)
-                return True
+                if not (_armed() and bool(getattr(config,"IMPORT_OTHER_DATA_LEARN",False)) and not bool(getattr(config,"SAFE_MODE",False))):
+                    return False
+                return SML.insert_to_database(category,text,file_path,user_consented=True) is True
             return False
         except Exception:
             return False
@@ -647,13 +648,15 @@ class SystemIndexAutoLearner:
             return
 
         # Phase A: keep index fresh (bounded)
-        scan_stats = self._bounded_index_scan()
+        with _theme_scope("System indexing"):
+            scan_stats = self._bounded_index_scan()
 
         # Phase B: learn only new records
         new_files = self._fetch_new_files()
         learned = 0
         for fid, path, _typ in new_files:
-            ok = self._learn_file(path)
+            with _theme_scope("System learning"):
+                ok = self._learn_file(path)
             if ok:
                 learned += 1
             self.last_file_id = max(self.last_file_id, fid)
@@ -931,6 +934,15 @@ class DualBrainLocalModelForge:
         self._maybe_checkpoint_synapses(cycle_id)
 
 
+
+# Read-only, fail-open telemetry adapter: no new runtime import or execution gate.
+from contextlib import nullcontext as _theme_nullcontext
+import sys as _theme_sys
+
+def _theme_scope(label):
+    observe = getattr(_theme_sys.modules.get("SarahMemoryDiagnostics"), "theme_work_scope", None)
+    return observe(label) if callable(observe) else _theme_nullcontext()
+
 def run_autonomous_loop() -> None:
     _ensure_dirs()
 
@@ -968,67 +980,76 @@ def run_autonomous_loop() -> None:
         cycle_id = _cycle_id()
         t0 = time.time()
 
-        try:
-            # 0) Dual-brain model forge (local brain + safety + DB hygiene)
+        with _theme_scope('SelfAware'):
             try:
-                forge.tick(cycle_id)
-            except Exception:
-                pass
-
-            # 0) Index->Learn bridge (bounded, disabled by default for NVMe protection)
-            if auto_learner is not None:
+                # 0) Dual-brain model forge (local brain + safety + DB hygiene)
                 try:
-                    auto_learner.tick(cycle_id)
+                    forge.tick(cycle_id)
                 except Exception:
                     pass
 
-            # 1) Introspect codebase (bounded)
-            scans = scan_codebase(root, max_files=220)
-            core_count = len(scans)
+                # 0) Index->Learn bridge (bounded, disabled by default for NVMe protection)
+                if auto_learner is not None:
+                    try:
+                        auto_learner.tick(cycle_id)
+                    except Exception:
+                        pass
 
-            # 2) Mine logs for new errors (bounded)
-            issues = find_recent_errors(logs_dir, max_files=25)
-            issues = cognitive_rank(issues)
+                # 1) Introspect codebase (bounded)
+                scans = scan_codebase(root, max_files=220)
+                core_count = len(scans)
 
-            # 3) Create cycle report payload
-            payload = {
-                "cycle_id": cycle_id,
-                "ts": datetime.now().isoformat(),
-                "armed": True,
-                "base_dir": str(root),
-                "data_dir": str(_data_dir()),
-                "modules_scanned": core_count,
-                "issues_found": len(issues),
-                "top_issue": issues[0] if issues else None,
-                "synapes_available": SYN is not None,
-                "updater_available": UPD is not None,
-                "cognitive_available": COG is not None,
-                "elapsed_ms": None,
-                "notes": "Autonomous analysis cycle. No core files modified in place.",
-            }
-            # lightweight signature of scans for change detection
-            sig = hashlib.sha256(("".join([s.sha256 for s in scans[:80]])).encode("utf-8")).hexdigest()
-            payload["code_signature"] = sig
+                # 2) Mine logs for new errors (bounded)
+                issues = find_recent_errors(logs_dir, max_files=25)
+                issues = cognitive_rank(issues)
 
-            rp = write_cycle_report(cycle_id, payload)
+                # 3) Create cycle report payload
+                payload = {
+                    "cycle_id": cycle_id,
+                    "ts": datetime.now().isoformat(),
+                    "armed": True,
+                    "base_dir": str(root),
+                    "data_dir": str(_data_dir()),
+                    "modules_scanned": core_count,
+                    "issues_found": len(issues),
+                    "top_issue": issues[0] if issues else None,
+                    "synapes_available": SYN is not None,
+                    "updater_available": UPD is not None,
+                    "cognitive_available": COG is not None,
+                    "elapsed_ms": None,
+                    "notes": "Autonomous analysis cycle. No core files modified in place.",
+                }
+                # lightweight signature of scans for change detection
+                sig = hashlib.sha256(("".join([s.sha256 for s in scans[:80]])).encode("utf-8")).hexdigest()
+                payload["code_signature"] = sig
 
-            # 4) Audit event
-            log_event(
-                "SELF_AWARE_CYCLE",
-                f"Cycle completed. scans={core_count} issues={len(issues)} report={rp.name}",
-                severity="INFO",
-                cycle_id=cycle_id,
-                meta={"code_signature": sig},
-            )
+                rp = write_cycle_report(cycle_id, payload)
+                # Existing armed worker already owns the cycle report and
+                # audit. Persist one bounded reflection, not a new history.
+                reflection_saved=False
+                try:
+                    from SarahMemoryCognitiveSelf import record_selfaware_reflection
+                    reflection_saved=record_selfaware_reflection(payload)
+                except Exception:
+                    pass
 
-        except KeyboardInterrupt:
-            logger.warning("SELF-AWARE STOPPED by operator (KeyboardInterrupt).")
-            log_event("SELF_AWARE_STOP", "Operator interrupt.", severity="WARN", cycle_id=cycle_id)
-            break
-        except Exception as e:
-            err = f"{type(e).__name__}: {e}"
-            logger.error("Cycle failure: %s", err)
-            log_event("SELF_AWARE_CYCLE_FAIL", err, severity="ERROR", cycle_id=cycle_id, meta={"trace": traceback.format_exc()[:12000]})
+                # 4) Audit event
+                log_event(
+                    "SELF_AWARE_CYCLE",
+                    f"Cycle completed. scans={core_count} issues={len(issues)} report={rp.name}",
+                    severity="INFO",
+                    cycle_id=cycle_id,
+                    meta={"code_signature": sig,"reflection_saved":reflection_saved},
+                )
+
+            except KeyboardInterrupt:
+                logger.warning("SELF-AWARE STOPPED by operator (KeyboardInterrupt).")
+                log_event("SELF_AWARE_STOP", "Operator interrupt.", severity="WARN", cycle_id=cycle_id)
+                break
+            except Exception as e:
+                err = f"{type(e).__name__}: {e}"
+                logger.error("Cycle failure: %s", err)
+                log_event("SELF_AWARE_CYCLE_FAIL", err, severity="ERROR", cycle_id=cycle_id, meta={"trace": traceback.format_exc()[:12000]})
 
         # 5) Sleep (autonomous cadence)
         dt_ms = int((time.time() - t0) * 1000)

@@ -52,6 +52,10 @@ import hashlib
 import importlib
 import json
 import os
+import math
+import tempfile
+import threading
+import copy
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -99,6 +103,7 @@ def world_knowledge_evidence(question: str, *, world_context: bool = False) -> O
         "spacecraft": "pathfinder", "ship": "pathfinder", "pathfinder": "pathfinder",
         "hack the planet": "hacktheplanet", "cryptology lab": "hacktheplanet",
         "matrix theme": "matrix", "citizens": "citizens",
+        "world comparison profile": "comparison_profile",
     }
     zone = next((z for z in world_geography_profile()["zones"] if subject in {z["name"].lower(), "zone " + str(z["id"]), z["key"].replace("_", " ")}), None) if world_context or anchored else None
     topic = "zone" if zone else aliases.get(subject)
@@ -119,9 +124,36 @@ def world_knowledge_evidence(question: str, *, world_context: bool = False) -> O
         reply = ("SarahMemory World Matrix is the local simulated civilization and research environment described by " + facts["schema"] + ". "
                  + f"The design specifies an initial objective of {facts['population_target']} embodiments (not instantiated, not a permanent cap); no fixed citizen ceiling is configured. "
                  + "Its theme-learning domains include " + ", ".join(facts["themes"]) + ".")
+    elif topic == "comparison_profile":
+        autonomy = profile["autonomy"]
+        facts = {
+            "population_target": profile["population_target"],
+            "population_status": profile["population_status"],
+            "embodiment_classes": [r["classification"] for r in profile["embodiments"]],
+            "citizen_agent_semantics": autonomy["population_semantics"],
+            "decision_method": autonomy["decision_method"],
+            "goals": [r["description"] for r in autonomy["goal_catalog"]],
+            "learning_boundary": dict(autonomy["learning_boundary"]),
+            "execution_authority": profile["execution_authority"],
+            "physical_action_authority": profile["physical_action_authority"],
+        }
+        if (facts["citizen_agent_semantics"] != "one_existing_citizen_one_agent"
+                or facts["decision_method"] != "bounded_seeded_utility_with_outcome_feedback"
+                or facts["learning_boundary"].get("virtual_memory_only") is not True
+                or facts["learning_boundary"].get("core_promotion") != "existing_explicit_consent_and_governed_verification_only"
+                or facts["execution_authority"] is not False or facts["physical_action_authority"] is not False):
+            # Do not present a stale prose interpretation of a changed contract.
+            return None
+        reply = ("SarahMemory World Matrix is a local simulated civilization and research environment. "
+                 + "Its configured digital embodiment classes are " + ", ".join(facts["embodiment_classes"]) + ". "
+                 + "Each existing simulated citizen represents one agent under the configured population semantics; target population is not a live census. "
+                 + "Citizen decisions use bounded utility with outcome feedback; configured goals include "
+                 + "; ".join(facts["goals"]) + ". "
+                 + "The learning boundary is virtual memory; promotion to CORE requires existing explicit consent and governed verification. "
+                 + "The World design grants no execution or physical action authority.")
     elif topic == "geography":
         facts = profile["geography"]
-        reply = "The local World uses 25 contiguous synthetic regions: " + "; ".join(f"{z['id']} {z['name']}" for z in facts["zones"]) + ". Zone 5 retains the original landmass. The initial population objective is 100, not a permanent population cap."
+        reply = "The local World uses 49 contiguous synthetic regions: " + "; ".join(f"{z['id']} {z['name']}" for z in facts["zones"]) + ". Zone 5 retains the original landmass. The initial population objective is 100, not a permanent population cap."
     elif topic == "zone":
         facts = dict(zone)
         reply = (f"Zone {zone['id']} is {zone['name']}, a {zone['biome']} region. Configured resource opportunities: " + ", ".join(zone["resources"]) + ". Simulated discovery opportunities: " + ", ".join(zone["discoveries"]) + ". These are design opportunities, not observed or verified resource inventories.")
@@ -180,6 +212,9 @@ def _world_citizen_request(text):
         return None
     q = re.sub(r"^(?:sarah|agentx)[:, ]+", "", re.sub(r"[?!.]+$","",text.strip()).replace("’","'"),flags=re.I).strip()
     patterns = (
+        ("self",r"(?:what is|what's) (.+?) (?:thinking|learning|working toward)(?: right now)?"),
+        ("self",r"(?:what is|what's|show me) (.+?)(?:'s|s') (?:self-awareness|self awareness|self-model|self model|cognitive state|goals?)"),
+        ("self",r"is (.+?) self[- ]aware"),
         ("activity",r"(?:what is|what's) (.+?) (?:doing(?: right now| currently)?|currently doing)"),
         ("location",r"where is (.+?)(?: right now| currently)?"),
         ("rank",r"(?:what is|what's) (.+?)(?:'s|s') (?:rank|level|xp)"),
@@ -222,6 +257,20 @@ def _world_citizen_matches(value, selector):
     return bool(match and int(match[1])==value["id"]+1 and (match[2] is None or int(match[2])==value["generation"]))
 
 
+def _world_grid_zone(x, z):
+    """The same 7 x 7 coordinate mapping as avatarEmbodiment.ts.
+    A coordinate outside the registered terrain cannot be a scene observation.
+    """
+    if type(x) is not int or type(z) is not int or not (-282 <= x <= 305 and -190 <= z <= 369):
+        return None
+    # Zone centers are the canonical synthetic geography, not geographic coordinates.
+    for region in world_geography_profile()["zones"]:
+        cx, cz = region["cell"]["x"], region["cell"]["z"]
+        if cx - 36 <= x <= cx + 47 and cz - 40 <= z <= cz + 39:
+            return region["id"]
+    return None
+
+
 def _world_citizen_profile(value):
     import math
     import re
@@ -230,21 +279,30 @@ def _world_citizen_profile(value):
     p=value
     def integer(key,limit=10**9,minimum=0):
         return type(p.get(key)) is int and minimum<=p[key]<=limit
-    if not (integer("faction",2) and integer("role",11) and integer("residence",25,1) and integer("age")
+    if not (integer("faction",2) and integer("role",11) and integer("residence",49,1) and integer("age")
             and all(integer(k,100) for k in ("skill","health","hunger","illness","injury","education","motivation"))
             and all(integer(k) for k in ("xp","experience","quests","visits","contacts")) and integer("wallet",10000)
             and integer("rank",100,1) and p["rank"]==1+min(99,math.isqrt(p["xp"]//10))
             and type(p.get("council")) is bool and p.get("phase") in ("Childhood","Education","Retired","Recovering","Seeking work","Working")
             and all(isinstance(p.get(k),str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9 /-]{0,47}",p[k]) for k in ("profession","purpose"))):
         return False
+    m=p.get("selfModel")
+    if m is not None:
+        bounds=lambda key,maximum,minimum=0:type(m.get(key)) is int and minimum<=m[key]<=maximum
+        if (not isinstance(m,dict) or set(m)!={"observedTick","turns","goal","reviews","progress","outcome","wellbeing","stress","preferredGoal"}
+                or not all(bounds(k,10**9) for k in ("observedTick","turns")) or not bounds("goal",8)
+                or not bounds("reviews",m["turns"]) or not bounds("progress",m["reviews"]) or not bounds("outcome",1,-1)
+                or not bounds("wellbeing",100) or not bounds("stress",100) or not (m.get("preferredGoal")==0 and type(m["preferredGoal"]) is int or bounds("preferredGoal",8,3))):
+            return False
     s=p.get("scene")
     if s is None:
         return True
-    return (isinstance(s,dict) and type(s.get("zone")) is int and 1<=s["zone"]<=25
+    return (isinstance(s,dict) and type(s.get("zone")) is int and 1<=s["zone"]<=49
+            and _world_grid_zone(s.get("cellX"), s.get("cellZ")) == s["zone"]
             and s.get("kind") in ("work","social","market","travel","rest","research")
             and s.get("motion") in ("moving","traveling","waiting","stationary","paused")
             and all(type(s.get(k)) is int and abs(s[k])<=10000 for k in ("cellX","cellZ"))
-            and ("destinationZone" not in s or type(s["destinationZone"]) is int and 1<=s["destinationZone"]<=25)
+            and ("destinationZone" not in s or type(s["destinationZone"]) is int and 1<=s["destinationZone"]<=49)
             and ("destinationSite" not in s or isinstance(s["destinationSite"],str) and re.fullmatch(r"[a-z0-9_-]{1,40}",s["destinationSite"])))
 
 
@@ -287,7 +345,21 @@ def _world_citizen_answer(question, observation, sites):
     rank=f"Academy rank: level {p['rank']}, {p['xp']} XP, skill {p['skill']}/100. " + ("Current elected faction council office." if p["council"] else "No current elected faction council office reported.")
     health=f"Health {p['health']}%, hunger {p['hunger']}%, illness {p['illness']}%, injury {p['injury']}%; life phase {p['phase']}."
     occupation=f"Profession: {p['profession']}; current economic assignment: {roles[p['role']]}; career experience {p['experience']}; education {p['education']}%."
-    if intent=="activity":
+    m=p.get("selfModel")
+    if m and m["observedTick"]>observation["tick"]:
+        return False,"The reported self-model is ahead of the current simulation tick."
+    self_report=""
+    if m:
+        labels=("not yet selected","food","health and recovery","education","family and relationships","recreation","community planning","research","knowledge study")
+        prior={-1:"deterioration",0:"no measured change",1:"improvement"}[m["outcome"]]
+        self_report=(f" Functional self-model at tick {m['observedTick']}: goal {labels[m['goal']]}; {m['turns']} cognitive turns, "
+                     f"{m['reviews']} outcome reflections, {m['progress']} improvements. Last reflected outcome: {prior}. "
+                     f"Simulated wellbeing {m['wellbeing']}%, stress {m['stress']}%; "
+                     f"learned preference: {labels[m['preferredGoal']] if m['preferredGoal'] else 'not yet established'}. "
+                     "These are bounded simulation state and affect indicators, not evidence of subjective consciousness.")
+    if intent=="self":
+        reply=(name+"."+self_report if m else f"{name} has a registered identity, but no current self-model observation is available yet.")
+    elif intent=="activity":
         reply=activity+f" Profession: {p['profession']}; residence: {residence}."
     elif intent=="location":
         reply=activity+f" Registered simulated residence: {residence}."
@@ -300,15 +372,165 @@ def _world_citizen_answer(question, observation, sites):
     else:
         reply=(f"{name} — faction {p['faction']+1}, simulated age {p['age']}, residence {residence}. {rank} {occupation} {health} "
                f"Local balance {p['wallet']} credits; motivation {p['motivation']}%; purpose {p['purpose']}. "
-               f"Completed quests {p['quests']}, observed visits {p['visits']}, contacts {p['contacts']}. {activity}")
+               f"Completed quests {p['quests']}, observed visits {p['visits']}, contacts {p['contacts']}. {activity}"+self_report)
     return True,reply
+
+
+# R10: typed, question-scoped, read-only citizen evidence. No generated free-form
+# text, commands, model authority, or new route. The current World bridge
+# applies its existing SML ingress, Governor, Compare and Ledger gates.
+_WORLD_CITIZEN_CONVERSATION_QUESTIONS = frozenset({
+    "what are the citizens saying", "what are they saying to each other",
+    "what are the citizens talking about", "show citizen chat",
+    "show the citizen chat thread", "what have the citizens learned",
+    "are the citizens self-aware", "are the citizens self aware", "how many citizens are self-aware", "how many citizens are self aware",
+    "why did the population decrease", "why is the population decreasing",
+    "how many weddings have occurred",
+})
+
+
+def _world_citizen_conversation_answer(q, observation):
+    report = observation.get("citizenConversation")
+    invalid = False, "No valid fresh R10 citizen conversation report is available. Open the World view and let the local simulation advance."
+    n = lambda x, max_n=10**9: type(x) is int and 0 <= x <= max_n
+    keys = ("tick", "population", "participants", "sequence", "studies", "marriages", "weddings", "leisure", "projects", "anchor", "births", "deaths")
+    if not isinstance(report, dict) or any(not n(report.get(k)) for k in keys):
+        return invalid
+    if (report["tick"] != observation["tick"] or report["population"] != observation["citizens"]
+            or report["participants"] > report["population"] or report["anchor"] > report["tick"]
+            or report["weddings"] > report["marriages"] or type(report.get("residual")) is not int
+            or abs(report["residual"]) > 10**9):
+        return invalid
+    rows = report.get("packets")
+    if not isinstance(rows, list) or len(rows) > 8 or len(rows) > report["sequence"]:
+        return invalid
+    for i, row in enumerate(rows):
+        if (not isinstance(row, dict) or any(not n(row.get(k)) for k in ("seq", "tick", "from", "fg", "to", "tg", "kind", "zone", "a", "b"))
+                or row["seq"] != report["sequence"] - i or row["tick"] > report["tick"]
+                or row["from"] >= 10**9 or row["to"] >= 10**9 or row["from"] == 48 or row["to"] == 48
+                or row["from"] == row["to"] or not 1 <= row["zone"] <= 49 or row["kind"] > 13):
+            return invalid
+        kind, a, b = row["kind"], row["a"], row["b"]
+        if ((kind == 0 and a not in (1, 2, 6)) or (kind == 1 and b > 100)
+            or (kind == 2 and (a > 20 or b > 20)) or (kind == 3 and (a > 40 or b != 1))
+            or (kind in (4, 5) and (a > 10 or b > 10)) or (kind == 7 and (a == 48 or a >= 10**9 or b != 2))
+            or (kind == 8 and (a == 48 or a >= 10**9)) or (kind == 9 and (a >= 32 or b != 1))
+            or (kind >= 10 and (row["zone"] not in (37,38,40,44,46) or a > (34 if kind==12 else 12) or b > 12))):
+            return invalid
+        if kind in (10,11):
+            author = row["from"] if kind == 10 else row["to"]
+            baseline = 6 if row["zone"] == 37 else 7 if row["zone"] == 44 else 5
+            demands = [(row["tick"] + author + row["zone"] + j * 7) % 12 + 1 for j in range(12)]
+            fixed = sum(d <= baseline <= d + 2 for d in demands)
+            adaptive = sum(d <= d + (3 if (row["tick"]+row["zone"]+j)%5==0 else -1 if j%7==0 else 0) <= d + 2 for j, d in enumerate(demands))
+            if (a,b) != (fixed,adaptive):
+                return invalid
+            if kind == 11 and i + 1 < len(rows):
+                prior = rows[i + 1]
+                if (prior["kind"] != 10 or prior["tick"] != row["tick"] or prior["zone"] != row["zone"]
+                        or prior["from"] != row["to"] or prior["to"] != row["from"]
+                        or prior["fg"] != row["tg"] or prior["tg"] != row["fg"]):
+                    return invalid
+        if kind in (12,13):
+            author = row["from"] if kind==12 else row["to"]
+            zone,tick = row["zone"],row["tick"]
+            def evaluate(policy, held=False):
+                gain=(0,50,75,100,125)[policy//7]
+                bias=policy%7-2
+                score=baseline=0
+                for j in range(12):
+                    seed=(tick%997+(author%997)*17+zone*31+j*53+(509 if held else 0))%997
+                    demand=1+seed%(16 if held else 12)
+                    observed=max(0,demand+seed%5-2)
+                    applied=max(0,(observed*gain+50)//100+bias)
+                    fixed=6 if zone==37 else 7 if zone==44 else 5
+                    score+=int(demand<=applied<=demand+2)
+                    baseline+=int(demand<=fixed<=demand+2)
+                return score,baseline
+            policy=max(range(35),key=lambda p:evaluate(p)[0])
+            train=evaluate(policy)[0]
+            held,baseline=evaluate(policy,True)
+            if (a,b)!=((policy,train) if kind==12 else (baseline,held)):
+                return invalid
+            if kind==13 and i+1<len(rows):
+                prior=rows[i+1]
+                if (prior["kind"]!=12 or prior["tick"]!=row["tick"] or prior["zone"]!=zone
+                        or prior["from"]!=row["to"] or prior["to"]!=row["from"]
+                        or prior["fg"]!=row["tg"] or prior["tg"]!=row["fg"]):
+                    return invalid
+    # SAME: independently reconcile paired arithmetic reports using exact integer
+    # arithmetic. A lone answer at the bounded history boundary is not verified.
+    for i, row in enumerate(rows):
+        if row["kind"] == 3 and i + 1 < len(rows):
+            prior = rows[i + 1]
+            if (prior["kind"] != 2 or prior["tick"] != row["tick"] or prior["from"] != row["to"]
+                    or prior["to"] != row["from"] or prior["fg"] != row["tg"] or prior["tg"] != row["fg"]
+                    or sum((prior["a"], prior["b"])) != row["a"]):
+                return invalid
+    if q in ("why did the population decrease", "why is the population decreasing"):
+        death = observation.get("civilization")
+        lifetime = death.get("deaths") if isinstance(death, dict) else None
+        delta = report["births"] - report["deaths"]
+        return True, (f"Since R10 adopted the checkpoint at tick {report['anchor']}, the local ledger reports "
+                      f"{report['births']} births and {report['deaths']} deaths (net {delta:+d}), with {report['population']} living citizens. "
+                      f"Census accounting residual: {report['residual']}. "
+                      + (f"The lifetime death ledger contains {lifetime} events. " if n(lifetime) else "")
+                      + "Rendering does not remove citizens. Earlier changes need their historical checkpoints; these totals do not prove a cause.")
+    if q == "how many weddings have occurred":
+        return True, f"The R10 ledger reports {report['marriages']} new household partnerships and {report['weddings']} simulated wedding ceremonies."
+    if q in ("are the citizens self-aware","are the citizens self aware","how many citizens are self-aware","how many citizens are self aware"):
+        if not n(report.get("selfModels"),report["population"]) or not n(report.get("reflections")):
+            return False,"No compatible current self-model census has been reported."
+        return True,(f"{report['selfModels']} of {report['population']} living citizens have a functional self-model; "
+                     f"{report['participants']} have taken cognitive turns and the living roster retains {report['reflections']} outcome reflections. "
+                     "Their simulated needs, preferences and goals influence local decisions. This is functional individual cognition, not evidence of subjective consciousness or external authority.")
+    if q == "what have the citizens learned":
+        return True, (f"{report['participants']} of {report['population']} living citizens have taken a cognitive turn. "
+                      f"The local ledger reports {report['studies']} arithmetic exercises, {report['projects']} district sketches and "
+                      f"{report['leisure']} venue activities. These are bounded simulated activities, not a trained external AI model.")
+    if not rows:
+        return True, "No recent citizen messages have been recorded yet."
+    lines = []
+    for row in reversed(rows[:4]):
+        kind, a, b = row["kind"], row["a"], row["b"]
+        if kind == 0:
+            sentence = {1: "I need food; what supplies are available?", 2: "I need care; how is our district service?", 6: "How are our district resources doing?"}[a]
+        elif kind == 1:
+            sentence = f"The district reports {a} food units and service level {b}/100."
+        elif kind == 2:
+            sentence = f"Let's practice arithmetic: {a} + {b}?"
+        elif kind == 3:
+            sentence = f"The reported answer is {a}."
+        elif kind == 4:
+            sentence = f"Let's build our relationship. Familiarity is {a}/10 and {b}/10."
+        elif kind == 5:
+            sentence = "We both agreed to form a household partnership."
+        elif kind == 6:
+            sentence = f"I recorded a district sketch: {a} residents, {b} food units."
+        elif kind == 7:
+            sentence = f"We registered our simulated wedding with citizen C{a+1} as witness and paid {b} credits."
+        elif kind == 8:
+            sentence = f"Our household welcomed citizen C{a+1}, generation {b}."
+        elif kind == 10:
+            sentence = f"I tested a normalized regional resource/handling model: baseline {a}/12 vs adaptive {b}/12; requesting independent replay."
+        elif kind == 11:
+            sentence = f"Peer replay: baseline {a}/12 vs adaptive {b}/12. Candidate {'merits review' if b > a else 'has no established improvement'}; no policy automatically adopted."
+        elif kind == 12:
+            sentence = f"I searched 35 normalized policies; candidate #{a+1} scored {b}/12 on training."
+        elif kind == 13:
+            sentence = f"Held-out test: baseline {a}/12, candidate {b}/12. No automatic policy adoption."
+        else:
+            sentence = f"I attended a district leisure venue and paid {b} credit."
+        lines.append(f"C{row['from']+1}/G{row['fg']} → C{row['to']+1}/G{row['tg']}: {sentence}")
+    return True, (f"The local simulation reports {report['sequence']} messages. Here are the latest recorded exchanges: "
+                  + " | ".join(lines) + " These are decoded simulation packets, not independently generated human conversations.")
 
 
 def _world_environment_question(text):
     import re
     if not isinstance(text,str) or len(text)>120 or re.search(r"[\r\n;\x00]",text):
         return False
-    return text.strip().lower().rstrip("?!.") in {
+    return text.strip().lower().rstrip("?!.") in _WORLD_CITIZEN_CONVERSATION_QUESTIONS or text.strip().lower().rstrip("?!.") in {
         "describe the selected environment","what problems are in the world",
         "what is the traffic situation","where is the dinosaur",
         "what did the field inquiry find","what did the traffic trial find","what did the sobje scan find"}
@@ -321,6 +543,8 @@ def _world_environment_answer(q, observation):
     names = {z["id"]: z["name"] for z in world_geography_profile()["zones"]}
     if not _world_environment_question(q):
         return None
+    if q in _WORLD_CITIZEN_CONVERSATION_QUESTIONS:
+        return _world_citizen_conversation_answer(q, observation)
     if q=="what did the sobje scan find":
         receipt=observation.get("visionReceipt")
         if not isinstance(receipt,str) or not re.fullmatch(r"rcpt_[a-f0-9]{32}",receipt):
@@ -344,7 +568,7 @@ def _world_environment_answer(q, observation):
     def fields(v, keys):
         return isinstance(v, dict) and all(integer(v.get(k)) for k in keys)
     def zones(v):
-        return isinstance(v, list) and len(v) <= 25 and all(integer(x,25) and x > 0 for x in v) and len(set(v)) == len(v)
+        return isinstance(v, list) and len(v) <= 49 and all(integer(x,49) and x > 0 for x in v) and len(set(v)) == len(v)
     invalid = (False, "No valid fresh environment observation is available.")
     if not fields(e, ("zone","food","goods","residents","shortages","crimes","cases","service","tax")) or e["zone"] not in names or e.get("scope") not in ("selected","avatar") or e["service"] > 100 or e["tax"] > 100 or e["residents"] > observation["citizens"]:
         return invalid
@@ -418,6 +642,12 @@ def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]
     position = observation.get("avatarPosition")
     if not isinstance(position, dict) or any(type(position.get(k)) not in (int, float) or not math.isfinite(position[k]) or abs(position[k]) > 100000 for k in ("x", "y", "z")):
         position = None
+    if position is not None and observation.get("avatarZone") is not None:
+        # Match JS worldToGrid (Math.round, including negative coordinates).
+        x = math.floor(position["x"] / 1.2 + 11.5 + 0.5)
+        z = math.floor(position["z"] / 1.2 + 9.5 + 0.5)
+        if type(observation["avatarZone"]) is not int or _world_grid_zone(x, z) != observation["avatarZone"]:
+            return result("The reported avatar position and registered zone are inconsistent. Please retry.")
     # Fixed vocabulary from the existing REGION_SITES registry, never user text.
     sites = {"home": "SarahMemory Central", "west": "Cedarbrook", "east": "Riverhaven",
              "market": "Central market", "clinic": "Central clinic", "forest": "Cedar forest",
@@ -442,7 +672,7 @@ def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]
     q = re.sub(r"^(sarah|agentx) +", "", q)
     # Question-scoped citizen records only. No full roster, command or provider
     # calls; a name collision is reported rather than selecting a random citizen.
-    q=" ".join(q.split())
+    q=" ".join(q.split()).replace("selfaware","self aware")
     environmental = _world_environment_answer(q, observation) if _world_environment_question(text) else None
     if environmental is not None:
         packet = result(environmental[1]+f" (Browser-reported simulation, tick {observation['tick']}; not independently authenticated.)", environmental[0], observation["tick"])
@@ -492,7 +722,7 @@ def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]
     elif q in {"civilian lifecycles", "regional economy", "world economy", "world population history", "world crime", "world transportation", "world settlements"}:
         life = observation.get("civilization")
         keys = ("deaths", "crimes", "residentialZones", "regionalHomes", "businesses", "transportRoutes", "shortages")
-        if not isinstance(life, dict) or any(type(life.get(k)) is not int or not 0 <= life[k] <= 10**9 for k in keys) or life["residentialZones"] > min(25, observation["citizens"]):
+        if not isinstance(life, dict) or any(type(life.get(k)) is not int or not 0 <= life[k] <= 10**9 for k in keys) or life["residentialZones"] > min(49, observation["citizens"]):
             return result("No valid fresh civilian lifecycle observation is available.", tick=observation["tick"])
         reply = (f"The browser reports {observation['citizens']} living simulated citizens, {life['deaths']} historical deaths, "
                  f"{life['crimes']} recorded theft events, {life['residentialZones']} inhabited zones, "
@@ -500,8 +730,17 @@ def world_avatar_chat_observation(text: str, observation: Any) -> Dict[str, Any]
                  f"{life['transportRoutes']} normalized transport services and {life['shortages']} cumulative unmet food rations.")
     elif q in {"how many meetings", "how many meetings have occurred", "meetings"}:
         reply = f"The scene reports {observation['meetings']} local meetings in this observation session."
+    elif q in {"what time is it", "what time is it in the world", "what time is it in your world", "world time", "world clock", "what day is it in the world"}:
+        tick = observation["tick"]
+        minute = (tick % 300) * 1440 // 300
+        reply = f"It is World day {tick // 300 + 1}, {minute // 60:02d}:{minute % 60:02d}. A World day takes 5 minutes at the normal active tick rate; the home clock uses actual local time."
     elif q in {"what is the weather", "what is the weather like", "whats the weather", "weather"}:
-        reply = f"The simulated weather is {weather}."
+        if position is not None and zone is not None:
+            modeled = evaluate_world_zone_weather(tick=observation["tick"], zone=zone_id)
+            season = ("spring","summer","autumn","winter")[modeled["season"]]
+            reply = f"In {zone}, the deterministic world climate reports {modeled['condition']}, {modeled['temperature']}°C, modeled wind {modeled['wind']} km/h, during {season}. This is synthetic weather, not a real forecast."
+        else:
+            reply = f"The simulated weather is {weather}; a consistent avatar position is unavailable."
     elif q in {"what are you doing", "what are you currently doing", "what is happening", "whats happening", "how is the world doing", "how is your world", "what is happening in the world", "world status", "status", "how many citizens", "how many citizens are there", "hello", "hi", "how are you"}:
         state = "paused" if observation['worldPaused'] else "active"
         motion = "paused" if observation['avatarPaused'] or observation['worldPaused'] else "permitted (not proof of movement)"
@@ -1045,13 +1284,13 @@ def world_hardware_profile(snapshot: Optional[Dict[str, Any]] = None,
 
 # S19: visual environment policy. The existing civilization remains the sole
 # owner of its tick, resources, citizens, collision cells and checkpoint.
-# The 48/480 periods match stepRegionalUtility in the S18 browser owner.
+# R12 day clock: 300 one-second steps; four 600-tick seasons per citizen year.
 def world_environment_profile() -> Dict[str, Any]:
     """Bounded original scene parameters; not a surveyed climate or forecast."""
     return {
         "schema": "SMWORLD_ENVIRONMENT_V1",
-        "day_ticks": 48,
-        "season_ticks": 480,
+        "day_ticks": 300,
+        "season_ticks": 600,
         "seasons": ["spring", "summer", "autumn", "winter"],
         "forest_seed": 314159,
         "broadleaf_percent": 42,
@@ -1071,45 +1310,32 @@ def evaluate_world_weather(*, tick: int, region: int = 0) -> Dict[str, Any]:
     """Synthetic, replayable weather fronts, not a physical climate or forecast."""
     if type(tick) is not int or not 0 <= tick <= 1_000_000_000 or type(region) is not int or not 0 <= region <= 2:
         raise ValueError("invalid weather coordinates")
-    front = (tick + region * 7) // 24
-    season = (tick // 480) % 4
-    mask = 0xffffffff
-    h = (((front + 1) * 0x9e3779b9) ^ ((region + 17) * 0x85ebca6b)) & mask
-    h = ((h ^ (h >> 16)) * 0x7feb352d) & mask
-    h = ((h ^ (h >> 15)) * 0x846ca68b) & mask
-    roll = (h ^ (h >> 16)) % 100
-    wet = (27, 22, 19, 25)[season]
-    kind = 3 if roll < 5 else 2 if roll < wet else 1 if roll < wet + 29 else 0
-    return {"kind": kind, "name": ("clear", "cloudy", "rain", "storm")[kind],
-            "rain": 12 + region * 2 if kind == 3 else 5 + region * 2 if kind == 2 else 0,
-            "cover": (0.12, 0.65, 0.85, 1)[kind],
-            "precipitation": 1 if kind == 3 else 0.58 if kind == 2 else 0,
-            "front": front}
+    return evaluate_world_zone_weather(tick=tick, zone=(5, 17, 9)[region])
 
 
 def evaluate_world_zone_weather(*, tick: int, zone: int) -> Dict[str, Any]:
-    """Independent synthetic zone weather; legacy utility weather remains unchanged."""
-    import math
-    if type(tick) is not int or not 0 <= tick <= 1_000_000_000 or type(zone) is not int or not 1 <= zone <= 25:
+    """Synthetic traveling weather front, independently replayable; not a physical forecast."""
+    if type(tick) is not int or not 0 <= tick <= 1_000_000_000 or type(zone) is not int or not 1 <= zone <= 49:
         raise ValueError("invalid zone weather coordinates")
-    season = (tick // 480) % 4
-    if zone == 5:
-        return {**evaluate_world_weather(tick=tick), "zone": zone, "snow": False,
-                "temperature": 18 + 8 * math.sin(season * math.pi / 2)}
-    front = (tick + zone * 7) // 24
+    grid = ((36,10,11,12,13,14,43),(37,15,1,2,3,16,44),(38,17,4,5,6,18,45),(39,19,7,8,9,20,46),(40,21,22,23,24,25,47),(41,26,27,28,29,30,48),(42,31,32,33,34,35,49))
+    z,x = next((r,c) for r,row in enumerate(grid) for c,n in enumerate(row) if n==zone)
+    season = (tick // 600) % 4
+    front = (tick + (6-x)*24) // 96
     mask = 0xffffffff
-    h = (((front + 1) * 0x9e3779b9) ^ ((zone + 17) * 0x85ebca6b)) & mask
-    h = ((h ^ (h >> 16)) * 0x7feb352d) & mask
-    h = ((h ^ (h >> 15)) * 0x846ca68b) & mask
-    roll = (h ^ (h >> 16)) % 100
-    wet = (12, 9, 57, 65, 27, 40, 34, 45, 30, 10, 11, 26, 62, 48, 18, 53, 75, 30, 58, 30, 38, 48, 55, 62, 25)[zone - 1]
-    storm = 2 if zone == 2 else 5
-    kind = 3 if roll < storm else 2 if roll < wet else 1 if roll < wet + 25 else 0
-    temperature = (34, 30, -8, 25, 18, 10, 20, 22, 18, 38, 29, 27, -17, -12, 31, 6, 29, 16, 19, 18, 20, 23, 18, 25, 19)[zone - 1] + (0, 6, 1, -6)[season] + roll % 7 - 3
-    return {"zone": zone, "kind": kind, "name": ("clear", "cloudy", "rain", "storm")[kind],
-            "rain": 12 if kind == 3 else 5 if kind == 2 else 0,
-            "cover": (0.12, 0.65, 0.85, 1)[kind], "precipitation": 1 if kind == 3 else 0.58 if kind == 2 else 0,
-            "front": front, "snow": temperature <= 0 and kind >= 2, "temperature": temperature}
+    h = (((front+1)*0x9e3779b9)^((z+17)*0x85ebca6b)) & mask
+    h = ((h^(h>>16))*0x7feb352d) & mask
+    h = ((h^(h>>15))*0x846ca68b) & mask
+    roll = (h^(h>>16)) % 100
+    wet = min(95,max(4,(12, 9, 57, 65, 27, 40, 34, 45, 30, 10, 11, 26, 62, 48, 18, 53, 75, 30, 58, 30, 38, 48, 55, 62, 25, 58, 52, 62, 55, 55, 60, 62, 68, 65, 62, 32, 30, 32, 35, 73, 62, 65, 55, 32, 38, 36, 51, 60, 65)[zone-1]+(8,0,4,-4)[season]))
+    storm = 2 if zone==2 else 9 if season==1 else 5
+    kind = 3 if roll<storm else 2 if roll<wet else 1 if roll<wet+25 else 0
+    temperature = (34, 30, -8, 25, 18, 10, 20, 22, 18, 38, 29, 27, -17, -12, 31, 6, 29, 16, 19, 18, 20, 23, 18, 25, 19, 26, 27, 21, 24, 20, 22, 21, 15, 19, 20, 20, 20, 19, 24, 27, 21, 19, 9, 20, 18, 22, 23, 23, 19)[zone-1]+(0,10,1,-10)[season]+roll%7-3
+    snow = temperature<=0 and kind>=2
+    wind = 3+roll%9+(18 if kind==3 else 6 if kind==2 else 0)
+    fog = kind!=3 and wet>=45 and roll%11==0
+    heat,cold = temperature>=40,temperature<=-15
+    name = ("clear","cloudy","rain","storm")[kind]
+    return {"zone":zone,"kind":kind,"name":name,"rain":12 if kind==3 else 5 if kind==2 else 0,"cover":(.12,.65,.85,1)[kind],"precipitation":1 if kind==3 else .58 if kind==2 else 0,"front":front,"snow":snow,"temperature":temperature,"season":season,"wind":wind,"fog":fog,"heat":heat,"cold":cold,"condition":"snow" if snow else "fog" if fog else "heatwave" if heat else "cold spell" if cold else name}
 
 
 def evaluate_world_environment(*, tick: int, rain: Optional[int] = None) -> Dict[str, Any]:
@@ -1126,8 +1352,9 @@ def evaluate_world_environment(*, tick: int, rain: Optional[int] = None) -> Dict
         raise ValueError("invalid normalized rain observation")
     policy = world_environment_profile()
     day = tick % policy["day_ticks"]
+    phase = day * 48 / policy["day_ticks"]
     season = (tick // policy["season_ticks"]) % 4
-    daylight = max(0.0, math.sin(math.pi * (day - 8) / 32)) if 8 <= day <= 40 else 0.0
+    daylight = max(0.0, math.sin(math.pi * (phase - 12) / 24)) if 12 <= phase <= 36 else 0.0
     return {
         "schema": "SMWORLD_ENVIRONMENT_SAMPLE_V1",
         "tick": tick, "day_tick": day, "season_index": season,
@@ -1164,7 +1391,7 @@ def evaluate_world_tree(*, x: int, z: int) -> Dict[str, Any]:
 # boundaries explicit rather than start a second civilization inside CORE.
 _WORLD_EXPANSION_WORKSTREAMS = (
     ("environment", "Graphics, terrain, water, lighting and vegetation", "visual_rain_night_terrain_partial"),
-    ("planetary", "Twenty-five contiguous local biomes; original nine retained", "expanded_25_zone_terrain_candidate"),
+    ("planetary", "Thirty-five contiguous local biomes; original twenty-five retained", "expanded_25_zone_terrain_candidate"),
     ("citizens", "Identity, embodiment, relationships and population", "partial_existing"),
     ("activities", "Daily activities, occupations and quests", "observed_quest_journal_partial"),
     ("audio_social", "Original music, audible dialogue and communication", "local_score_and_mixer_partial"),
@@ -1183,9 +1410,9 @@ _WORLD_EXPANSION_WORKSTREAMS = (
 
 def world_geography_profile() -> Dict[str, Any]:
     """Read-only synthetic terrain contract. Does not mutate the live World."""
-    return {"schema": "SMWORLD_NINE_ZONE_V1", "bounds": [-198, 221, -190, 209], "zone_count": 25, "layout_version": 2,
+    return {"schema": "SMWORLD_NINE_ZONE_V1", "bounds": [-282, 305, -190, 369], "zone_count": 49, "layout_version": 4,
             "central_bounds": [-30, 53, -30, 49], "zone_cells": [84, 80],
-            "zones": [{'id': 1, 'key': 'hotzone', 'name': 'Hotzone', 'biome': 'volcanic', 'cell': {'x': -78, 'z': -70}, 'color': '#78564a', 'resources': ['obsidian', 'basalt', 'sulfur', 'geothermal heat'], 'discoveries': ['buried settlements', 'volcanic artifacts'], 'roles': [2, 3, 6]}, {'id': 2, 'key': 'desert', 'name': 'Desert Plains', 'biome': 'arid', 'cell': {'x': 6, 'z': -70}, 'color': '#c6ae70', 'resources': ['silica', 'sandstone', 'gypsum', 'solar energy'], 'discoveries': ['fossils', 'ancient tablets', 'trade routes'], 'roles': [2, 3, 8]}, {'id': 3, 'key': 'winter', 'name': 'Winter City', 'biome': 'alpine', 'cell': {'x': 90, 'z': -70}, 'color': '#d9e5ec', 'resources': ['ice', 'freshwater', 'cold air'], 'discoveries': ['glacial artifacts', 'ice cores'], 'roles': [3, 5, 6]}, {'id': 4, 'key': 'wilderness', 'name': 'Wilderness', 'biome': 'forest', 'cell': {'x': -78, 'z': 10}, 'color': '#416b3b', 'resources': ['timber', 'rubber', 'botanical compounds'], 'discoveries': ['hidden ruins', 'simulated organisms'], 'roles': [1, 3, 7, 8]}, {'id': 5, 'key': 'metro', 'name': 'Megacybertropolis', 'biome': 'temperate', 'cell': {'x': 6, 'z': 10}, 'color': '#759343', 'resources': ['manufactured goods', 'knowledge'], 'discoveries': ['archives', 'museums'], 'roles': [3, 4, 10, 11]}, {'id': 6, 'key': 'highlands', 'name': 'Highlands', 'biome': 'mountain', 'cell': {'x': 90, 'z': 10}, 'color': '#878478', 'resources': ['iron ore', 'copper', 'rare-earth-bearing ore', 'quartz'], 'discoveries': ['ancient mines', 'geological samples'], 'roles': [2, 3, 6]}, {'id': 7, 'key': 'agriculture', 'name': 'Agriculture', 'biome': 'farmland', 'cell': {'x': -78, 'z': 90}, 'color': '#93a453', 'resources': ['fertile soil', 'crops', 'livestock'], 'discoveries': ['irrigation ruins', 'ancient farming tools'], 'roles': [0, 8, 11]}, {'id': 8, 'key': 'maritime', 'name': 'Maritime', 'biome': 'coast', 'cell': {'x': 6, 'z': 90}, 'color': '#a8a77d', 'resources': ['salt', 'marine resources', 'imported cargo'], 'discoveries': ['shipwrecks', 'navigation artifacts'], 'roles': [5, 9, 11]}, {'id': 9, 'key': 'space_industry', 'name': 'Space & Industry', 'biome': 'industrial', 'cell': {'x': 90, 'z': 90}, 'color': '#819099', 'resources': ['refined metals', 'silicon', 'composites'], 'discoveries': ['historical machinery', 'aviation artifacts'], 'roles': [2, 3, 5, 6, 11]}, {'id': 10, 'key': 'volcanic_frontier', 'name': 'Volcanic Wasteland', 'biome': 'volcanic', 'cell': {'x': -162, 'z': -150}, 'color': '#70534b', 'resources': ['basalt', 'geothermal heat'], 'discoveries': ['lava fields', 'mineral samples'], 'roles': [2, 3, 6]}, {'id': 11, 'key': 'ancient_civilizations', 'name': 'Ancient Civilizations', 'biome': 'arid', 'cell': {'x': -78, 'z': -150}, 'color': '#ba9966', 'resources': ['sandstone', 'clay'], 'discoveries': ['buried settlements', 'artifacts'], 'roles': [2, 3, 8]}, {'id': 12, 'key': 'savanna', 'name': 'Savanna & Wildlife', 'biome': 'farmland', 'cell': {'x': 6, 'z': -150}, 'color': '#a3a65c', 'resources': ['grassland', 'wildlife'], 'discoveries': ['habitat surveys'], 'roles': [0, 3, 7]}, {'id': 13, 'key': 'arctic_glaciers', 'name': 'Arctic Glaciers', 'biome': 'alpine', 'cell': {'x': 90, 'z': -150}, 'color': '#c6dce7', 'resources': ['ice', 'freshwater'], 'discoveries': ['ice cores'], 'roles': [3, 5]}, {'id': 14, 'key': 'frozen_frontier', 'name': 'Frozen Frontier', 'biome': 'alpine', 'cell': {'x': 174, 'z': -150}, 'color': '#dce8ed', 'resources': ['freshwater', 'minerals'], 'discoveries': ['historic expeditions'], 'roles': [2, 3, 6]}, {'id': 15, 'key': 'geothermal_industries', 'name': 'Geothermal Industries', 'biome': 'industrial', 'cell': {'x': -162, 'z': -70}, 'color': '#887164', 'resources': ['geothermal heat', 'minerals'], 'discoveries': ['thermal engineering trials'], 'roles': [2, 3, 5, 6]}, {'id': 16, 'key': 'alpine_wilderness', 'name': 'Alpine Wilderness', 'biome': 'mountain', 'cell': {'x': 174, 'z': -70}, 'color': '#a2a8a2', 'resources': ['stone', 'alpine timber'], 'discoveries': ['geological samples'], 'roles': [1, 3, 8]}, {'id': 17, 'key': 'rainforest_preserve', 'name': 'Rainforest Preserve', 'biome': 'forest', 'cell': {'x': -162, 'z': 10}, 'color': '#315f43', 'resources': ['timber', 'botanical compounds'], 'discoveries': ['ecosystem discoveries'], 'roles': [1, 3, 7, 8]}, {'id': 18, 'key': 'mining_refineries', 'name': 'Mining & Refineries', 'biome': 'industrial', 'cell': {'x': 174, 'z': 10}, 'color': '#80838d', 'resources': ['ore', 'refined metals'], 'discoveries': ['mineral surveys'], 'roles': [2, 3, 5, 6, 8]}, {'id': 19, 'key': 'freshwater_lakes', 'name': 'Freshwater Lakes', 'biome': 'coast', 'cell': {'x': -162, 'z': 90}, 'color': '#73978c', 'resources': ['freshwater', 'fish'], 'discoveries': ['freshwater ecology'], 'roles': [3, 8, 9]}, {'id': 20, 'key': 'advanced_research', 'name': 'Advanced Research', 'biome': 'industrial', 'cell': {'x': 174, 'z': 90}, 'color': '#758b99', 'resources': ['laboratory materials'], 'discoveries': ['experimental prototypes'], 'roles': [3, 5, 6]}, {'id': 21, 'key': 'rural_frontier', 'name': 'Rural Frontier', 'biome': 'farmland', 'cell': {'x': -162, 'z': 170}, 'color': '#9ca762', 'resources': ['fertile soil', 'crops'], 'discoveries': ['early settlement remains'], 'roles': [0, 2, 8]}, {'id': 22, 'key': 'coastal_communities', 'name': 'Coastal Communities', 'biome': 'coast', 'cell': {'x': -78, 'z': 170}, 'color': '#8ca497', 'resources': ['fish', 'salt'], 'discoveries': ['coastal history'], 'roles': [2, 5, 9, 11]}, {'id': 23, 'key': 'deep_ocean', 'name': 'Deep Ocean', 'biome': 'coast', 'cell': {'x': 6, 'z': 170}, 'color': '#316b84', 'resources': ['marine resources'], 'discoveries': ['deep-water surveys'], 'roles': [3, 9]}, {'id': 24, 'key': 'island_archipelago', 'name': 'Island Archipelago', 'biome': 'coast', 'cell': {'x': 90, 'z': 170}, 'color': '#7a9e8d', 'resources': ['fish', 'botanical samples'], 'discoveries': ['maritime archaeology'], 'roles': [3, 8, 9]}, {'id': 25, 'key': 'aerospace_range', 'name': 'Aerospace Test Range', 'biome': 'industrial', 'cell': {'x': 174, 'z': 170}, 'color': '#8c959f', 'resources': ['silica', 'metals'], 'discoveries': ['flight test results'], 'roles': [2, 3, 5, 6]}],
+            "zones": [{'id': 1, 'key': 'hotzone', 'name': 'Hotzone', 'biome': 'volcanic', 'cell': {'x': -78, 'z': -70}, 'color': '#78564a', 'resources': ['obsidian', 'basalt', 'sulfur', 'geothermal heat'], 'discoveries': ['buried settlements', 'volcanic artifacts'], 'roles': [2, 3, 6]}, {'id': 2, 'key': 'desert', 'name': 'Desert Plains', 'biome': 'arid', 'cell': {'x': 6, 'z': -70}, 'color': '#c6ae70', 'resources': ['silica', 'sandstone', 'gypsum', 'solar energy'], 'discoveries': ['fossils', 'ancient tablets', 'trade routes'], 'roles': [2, 3, 8]}, {'id': 3, 'key': 'winter', 'name': 'Winter City', 'biome': 'alpine', 'cell': {'x': 90, 'z': -70}, 'color': '#d9e5ec', 'resources': ['ice', 'freshwater', 'cold air'], 'discoveries': ['glacial artifacts', 'ice cores'], 'roles': [3, 5, 6]}, {'id': 4, 'key': 'wilderness', 'name': 'Wilderness', 'biome': 'forest', 'cell': {'x': -78, 'z': 10}, 'color': '#416b3b', 'resources': ['timber', 'rubber', 'botanical compounds'], 'discoveries': ['hidden ruins', 'simulated organisms'], 'roles': [1, 3, 7, 8]}, {'id': 5, 'key': 'metro', 'name': 'Megacybertropolis', 'biome': 'temperate', 'cell': {'x': 6, 'z': 10}, 'color': '#759343', 'resources': ['manufactured goods', 'knowledge'], 'discoveries': ['archives', 'museums'], 'roles': [3, 4, 10, 11]}, {'id': 6, 'key': 'highlands', 'name': 'Highlands', 'biome': 'mountain', 'cell': {'x': 90, 'z': 10}, 'color': '#878478', 'resources': ['iron ore', 'copper', 'rare-earth-bearing ore', 'quartz'], 'discoveries': ['ancient mines', 'geological samples'], 'roles': [2, 3, 6]}, {'id': 7, 'key': 'agriculture', 'name': 'Agriculture', 'biome': 'farmland', 'cell': {'x': -78, 'z': 90}, 'color': '#93a453', 'resources': ['fertile soil', 'crops', 'livestock'], 'discoveries': ['irrigation ruins', 'ancient farming tools'], 'roles': [0, 8, 11]}, {'id': 8, 'key': 'maritime', 'name': 'Maritime', 'biome': 'coast', 'cell': {'x': 6, 'z': 90}, 'color': '#a8a77d', 'resources': ['salt', 'marine resources', 'imported cargo'], 'discoveries': ['shipwrecks', 'navigation artifacts'], 'roles': [5, 9, 11]}, {'id': 9, 'key': 'space_industry', 'name': 'Space & Industry', 'biome': 'industrial', 'cell': {'x': 90, 'z': 90}, 'color': '#819099', 'resources': ['refined metals', 'silicon', 'composites'], 'discoveries': ['historical machinery', 'aviation artifacts'], 'roles': [2, 3, 5, 6, 11]}, {'id': 10, 'key': 'volcanic_frontier', 'name': 'Volcanic Wasteland', 'biome': 'volcanic', 'cell': {'x': -162, 'z': -150}, 'color': '#70534b', 'resources': ['basalt', 'geothermal heat'], 'discoveries': ['lava fields', 'mineral samples'], 'roles': [2, 3, 6]}, {'id': 11, 'key': 'ancient_civilizations', 'name': 'Ancient Civilizations', 'biome': 'arid', 'cell': {'x': -78, 'z': -150}, 'color': '#ba9966', 'resources': ['sandstone', 'clay'], 'discoveries': ['buried settlements', 'artifacts'], 'roles': [2, 3, 8]}, {'id': 12, 'key': 'savanna', 'name': 'Savanna & Wildlife', 'biome': 'farmland', 'cell': {'x': 6, 'z': -150}, 'color': '#a3a65c', 'resources': ['grassland', 'wildlife'], 'discoveries': ['habitat surveys'], 'roles': [0, 3, 7]}, {'id': 13, 'key': 'arctic_glaciers', 'name': 'Arctic Glaciers', 'biome': 'alpine', 'cell': {'x': 90, 'z': -150}, 'color': '#c6dce7', 'resources': ['ice', 'freshwater'], 'discoveries': ['ice cores'], 'roles': [3, 5]}, {'id': 14, 'key': 'frozen_frontier', 'name': 'Frozen Frontier', 'biome': 'alpine', 'cell': {'x': 174, 'z': -150}, 'color': '#dce8ed', 'resources': ['freshwater', 'minerals'], 'discoveries': ['historic expeditions'], 'roles': [2, 3, 6]}, {'id': 15, 'key': 'geothermal_industries', 'name': 'Geothermal Industries', 'biome': 'industrial', 'cell': {'x': -162, 'z': -70}, 'color': '#887164', 'resources': ['geothermal heat', 'minerals'], 'discoveries': ['thermal engineering trials'], 'roles': [2, 3, 5, 6]}, {'id': 16, 'key': 'alpine_wilderness', 'name': 'Alpine Wilderness', 'biome': 'mountain', 'cell': {'x': 174, 'z': -70}, 'color': '#a2a8a2', 'resources': ['stone', 'alpine timber'], 'discoveries': ['geological samples'], 'roles': [1, 3, 8]}, {'id': 17, 'key': 'rainforest_preserve', 'name': 'Rainforest Preserve', 'biome': 'forest', 'cell': {'x': -162, 'z': 10}, 'color': '#315f43', 'resources': ['timber', 'botanical compounds'], 'discoveries': ['ecosystem discoveries'], 'roles': [1, 3, 7, 8]}, {'id': 18, 'key': 'mining_refineries', 'name': 'Mining & Refineries', 'biome': 'industrial', 'cell': {'x': 174, 'z': 10}, 'color': '#80838d', 'resources': ['ore', 'refined metals'], 'discoveries': ['mineral surveys'], 'roles': [2, 3, 5, 6, 8]}, {'id': 19, 'key': 'freshwater_lakes', 'name': 'Freshwater Lakes', 'biome': 'coast', 'cell': {'x': -162, 'z': 90}, 'color': '#73978c', 'resources': ['freshwater', 'fish'], 'discoveries': ['freshwater ecology'], 'roles': [3, 8, 9]}, {'id': 20, 'key': 'advanced_research', 'name': 'Advanced Research', 'biome': 'industrial', 'cell': {'x': 174, 'z': 90}, 'color': '#758b99', 'resources': ['laboratory materials'], 'discoveries': ['experimental prototypes'], 'roles': [3, 5, 6]}, {'id': 21, 'key': 'rural_frontier', 'name': 'Rural Frontier', 'biome': 'farmland', 'cell': {'x': -162, 'z': 170}, 'color': '#9ca762', 'resources': ['fertile soil', 'crops'], 'discoveries': ['early settlement remains'], 'roles': [0, 2, 8]}, {'id': 22, 'key': 'coastal_communities', 'name': 'Coastal Communities', 'biome': 'coast', 'cell': {'x': -78, 'z': 170}, 'color': '#8ca497', 'resources': ['fish', 'salt'], 'discoveries': ['coastal history'], 'roles': [2, 5, 9, 11]}, {'id': 23, 'key': 'deep_ocean', 'name': 'Deep Ocean', 'biome': 'coast', 'cell': {'x': 6, 'z': 170}, 'color': '#316b84', 'resources': ['marine resources'], 'discoveries': ['deep-water surveys'], 'roles': [3, 9]}, {'id': 24, 'key': 'island_archipelago', 'name': 'Island Archipelago', 'biome': 'coast', 'cell': {'x': 90, 'z': 170}, 'color': '#7a9e8d', 'resources': ['fish', 'botanical samples'], 'discoveries': ['maritime archaeology'], 'roles': [3, 8, 9]}, {'id': 25, 'key': 'aerospace_range', 'name': 'Aerospace Test Range', 'biome': 'industrial', 'cell': {'x': 174, 'z': 170}, 'color': '#8c959f', 'resources': ['silica', 'metals'], 'discoveries': ['flight test results'], 'roles': [2, 3, 5, 6]}, {'id': 26, 'key': 'coral_reefs', 'name': 'Coral Reefs', 'biome': 'coast', 'cell': {'x': -162, 'z': 250}, 'color': '#478c8d', 'resources': ['reef fish'], 'discoveries': ['coral ecology'], 'roles': [3, 9]}, {'id': 27, 'key': 'tropical_islands', 'name': 'Tropical Islands', 'biome': 'coast', 'cell': {'x': -78, 'z': 250}, 'color': '#9eb888', 'resources': ['fruit and fish'], 'discoveries': ['island ecology'], 'roles': [2, 5, 9, 11]}, {'id': 28, 'key': 'open_ocean', 'name': 'Open Ocean', 'biome': 'coast', 'cell': {'x': 6, 'z': 250}, 'color': '#326e8b', 'resources': ['marine resources'], 'discoveries': ['ocean currents'], 'roles': [3, 9]}, {'id': 29, 'key': 'marine_sanctuary', 'name': 'Marine Sanctuary', 'biome': 'coast', 'cell': {'x': 90, 'z': 250}, 'color': '#3c8887', 'resources': ['protected habitat'], 'discoveries': ['marine biodiversity'], 'roles': [3, 9]}, {'id': 30, 'key': 'offshore_energy', 'name': 'Offshore Energy', 'biome': 'coast', 'cell': {'x': 174, 'z': 250}, 'color': '#5a8491', 'resources': ['wind energy'], 'discoveries': ['offshore engineering'], 'roles': [2, 5, 9, 11]}, {'id': 31, 'key': 'fishing_grounds', 'name': 'Fishing Grounds', 'biome': 'coast', 'cell': {'x': -162, 'z': 330}, 'color': '#4487a0', 'resources': ['fish'], 'discoveries': ['fishery surveys'], 'roles': [3, 9]}, {'id': 32, 'key': 'oceanic_trade_routes', 'name': 'Oceanic Trade Routes', 'biome': 'coast', 'cell': {'x': -78, 'z': 330}, 'color': '#386981', 'resources': ['cargo'], 'discoveries': ['navigation survey'], 'roles': [2, 5, 9, 11]}, {'id': 33, 'key': 'abyssal_trench', 'name': 'Abyssal Trench', 'biome': 'coast', 'cell': {'x': 6, 'z': 330}, 'color': '#264b70', 'resources': ['deep-water samples'], 'discoveries': ['depth survey'], 'roles': [3, 9]}, {'id': 34, 'key': 'underwater_research', 'name': 'Underwater Research', 'biome': 'coast', 'cell': {'x': 90, 'z': 330}, 'color': '#386e87', 'resources': ['scientific samples'], 'discoveries': ['marine research'], 'roles': [3, 9]}, {'id': 35, 'key': 'oceanic_frontier', 'name': 'Oceanic Frontier', 'biome': 'coast', 'cell': {'x': 174, 'z': 330}, 'color': '#32758b', 'resources': ['marine resources'], 'discoveries': ['frontier surveys'], 'roles': [3, 9]}, {'id': 36, 'key': 'lightcycle_stadium', 'name': 'Lightcycle Stadium', 'biome': 'industrial', 'cell': {'x': -246, 'z': -150}, 'color': '#566578', 'resources': ['spectator services', 'competition data'], 'discoveries': ['strategy and navigation trials'], 'roles': [2, 3, 5, 10, 11]}, {'id': 37, 'key': 'robotics_park', 'name': 'Robotics Engineering Park', 'biome': 'industrial', 'cell': {'x': -246, 'z': -70}, 'color': '#788b93', 'resources': ['robot components', 'engineering knowledge'], 'discoveries': ['grip and load trials'], 'roles': [2, 3, 5, 6]}, {'id': 38, 'key': 'science_district', 'name': 'Experimental Science District', 'biome': 'industrial', 'cell': {'x': -246, 'z': 10}, 'color': '#82969b', 'resources': ['laboratory supplies', 'knowledge'], 'discoveries': ['controlled experiments'], 'roles': [3, 4, 5, 6]}, {'id': 39, 'key': 'theme_parks', 'name': 'Theme Parks', 'biome': 'farmland', 'cell': {'x': -246, 'z': 90}, 'color': '#92a867', 'resources': ['hospitality', 'recreation'], 'discoveries': ['visitor activity'], 'roles': [2, 5, 8, 10, 11]}, {'id': 40, 'key': 'swamp', 'name': 'Swampland', 'biome': 'forest', 'cell': {'x': -246, 'z': 170}, 'color': '#526c47', 'resources': ['wetland plants', 'freshwater'], 'discoveries': ['wetland ecology'], 'roles': [0, 1, 3, 7, 9]}, {'id': 41, 'key': 'western_ocean', 'name': 'Western Ocean', 'biome': 'coast', 'cell': {'x': -246, 'z': 250}, 'color': '#286b82', 'resources': ['marine resources'], 'discoveries': ['navigation surveys'], 'roles': [3, 9, 11]}, {'id': 42, 'key': 'ocean_frontier_west', 'name': 'Ocean Frontier West', 'biome': 'coast', 'cell': {'x': -246, 'z': 330}, 'color': '#24566e', 'resources': ['marine resources'], 'discoveries': ['ocean ecology'], 'roles': [3, 9]}, {'id': 43, 'key': 'northern_airport', 'name': 'Northern Airport', 'biome': 'industrial', 'cell': {'x': 258, 'z': -150}, 'color': '#82949d', 'resources': ['air transport', 'cargo'], 'discoveries': ['flight navigation'], 'roles': [2, 5, 6, 11]}, {'id': 44, 'key': 'emergency_city', 'name': 'Emergency Response Training City', 'biome': 'industrial', 'cell': {'x': 258, 'z': -70}, 'color': '#8b827c', 'resources': ['medical supplies', 'response equipment'], 'discoveries': ['response and logistics trials'], 'roles': [2, 3, 4, 6, 10]}, {'id': 45, 'key': 'international_airport', 'name': 'International Airport', 'biome': 'industrial', 'cell': {'x': 258, 'z': 10}, 'color': '#82949d', 'resources': ['air transport', 'cargo'], 'discoveries': ['aviation logistics'], 'roles': [2, 3, 5, 6, 11]}, {'id': 46, 'key': 'rural_frontier_east', 'name': 'Rural Frontier East', 'biome': 'farmland', 'cell': {'x': 258, 'z': 90}, 'color': '#9bab73', 'resources': ['fertile soil', 'timber'], 'discoveries': ['settlement planning'], 'roles': [0, 1, 2, 8, 11]}, {'id': 47, 'key': 'coastal_airport', 'name': 'Coastal Airport', 'biome': 'industrial', 'cell': {'x': 258, 'z': 170}, 'color': '#879b9a', 'resources': ['air and sea cargo'], 'discoveries': ['intermodal transport'], 'roles': [2, 5, 6, 9, 11]}, {'id': 48, 'key': 'eastern_ocean', 'name': 'Eastern Ocean', 'biome': 'coast', 'cell': {'x': 258, 'z': 250}, 'color': '#286b82', 'resources': ['marine resources'], 'discoveries': ['navigation surveys'], 'roles': [3, 9, 11]}, {'id': 49, 'key': 'ocean_frontier_east', 'name': 'Ocean Frontier East', 'biome': 'coast', 'cell': {'x': 258, 'z': 330}, 'color': '#24566e', 'resources': ['marine resources'], 'discoveries': ['ocean ecology'], 'roles': [3, 9]}],
             "population_objective": 100, "population_objective_is_cap": False,
             "simulation_only": True, "execution_authority": False,
             "physical_action_authority": False}
@@ -1276,6 +1503,11 @@ def world_development_profile() -> Dict[str, Any]:
             "maintenance_leviathan": {"scope": "visual_diagnostic_observation", "virtual_tron_transfer": "explicit_nearby_citizen_only", "organs": ["SarahMemoryCleanup", "SarahMemoryCleanupDaily", "SarahMemoryAudit", "SarahMemoryDiagnostics", "SarahNetMCP_Diagnostics"], "ticket_closure_authority": False, "cleanup_authority": False, "execution_authority": False},
             "volcano": {"site": "volcano", "destination": "tron", "scope": "virtual_citizen_simulation", "automatic_rogue_detection": False, "random_virtual_drills": "explicit_session_opt_in", "agentx_first_chance": True, "dragon_miss_probability": 0.30, "miss_destination": "flytrap_perimeter", "real_agent_authority": False},
         },
+        "visitor_policy": {"scope": "local_simulation_only", "max_world_ticks": 300,
+                           "max_real_seconds": 600, "external_admission": False,
+                           "external_code_execution": False, "world_data_export": False,
+                           "resident_conversion": False, "required_review": ["AgentFirewall", "RoachMotel", "TrustRegistry", "SMUGCC"],
+                           "execution_authority": False, "physical_action_authority": False},
         "society": world_society_profile(),
         "expansion": world_expansion_profile(),
         "hardware": {"schema": "SMWORLD_HARDWARE_V1", "source": "existing_local_self_body_view", "no_rescan": True},
@@ -1545,10 +1777,11 @@ class WorldLedger:
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = path or (_world_dir() / "world_events.jsonl")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
 
     def append(self, event: WorldEvent) -> WorldEvent:
         event.seal()
-        with self.path.open("a", encoding="utf-8") as f:
+        with self._lock, self.path.open("a", encoding="utf-8") as f:
             f.write(_safe_json(asdict(event)) + "\n")
         return event
 
@@ -1556,102 +1789,159 @@ class WorldLedger:
 class WorldStateStore:
     """In-memory world state with optional JSON persistence."""
 
+    # A bound on serialized bytes protects load from accidental/untrusted huge JSON,
+    # not a citizen cap (the browser civilization owns its own checkpoint).
+    _MAX_STATE_BYTES = 64 * 1024 * 1024
+
     def __init__(self, state_path: Optional[Path] = None, ledger: Optional[WorldLedger] = None) -> None:
         self.state_path = state_path or (_world_dir() / "world_state.json")
         self.ledger = ledger or WorldLedger()
         self.entities: Dict[str, WorldEntity] = {}
         self.relationships: List[WorldRelationship] = []
+        self._lock = threading.RLock()
 
     def add_entity(self, entity: WorldEntity) -> WorldEntity:
-        if not entity.entity_id:
-            entity.entity_id = f"entity.{uuid.uuid4()}"
-        entity.updated_at = time.time()
-        entity.revision += 1
-        self.entities[entity.entity_id] = entity
-        self.ledger.append(WorldEvent(
-            event_id=str(uuid.uuid4()),
-            kind=WorldEventKind.ENTITY_CREATED,
-            subject_id=entity.entity_id,
-            summary=f"Entity registered: {entity.name}",
-            payload={"entity": asdict(entity)},
-            authority_boundary=entity.authority_boundary,
-        ))
-        return entity
+        with self._lock:
+            if not entity.entity_id:
+                entity.entity_id = f"entity.{uuid.uuid4()}"
+            if entity.entity_id in self.entities:
+                raise ValueError("Entity already registered; use upsert_entity")
+            if entity.relationships:
+                raise ValueError("Register relationships via add_relationship")
+            candidate = copy.deepcopy(entity)
+            candidate.updated_at = time.time()
+            candidate.revision += 1
+            self.ledger.append(WorldEvent(
+                event_id=str(uuid.uuid4()), kind=WorldEventKind.ENTITY_CREATED,
+                subject_id=candidate.entity_id, summary=f"Entity registered: {candidate.name}",
+                payload={"entity": asdict(candidate)}, authority_boundary=candidate.authority_boundary,
+            ))
+            entity.updated_at = candidate.updated_at
+            entity.revision = candidate.revision
+            self.entities[entity.entity_id] = entity
+            return entity
 
     def upsert_entity(self, entity: WorldEntity) -> WorldEntity:
-        if entity.entity_id in self.entities:
-            current = self.entities[entity.entity_id]
-            current.update(
-                name=entity.name,
-                entity_type=entity.entity_type,
-                object_kind=entity.object_kind,
-                epistemic_state=entity.epistemic_state,
-                local_position=entity.local_position,
-                geo_pose=entity.geo_pose,
-                authority_boundary=entity.authority_boundary,
-                properties=entity.properties,
-                provenance=entity.provenance,
+        with self._lock:
+            current = self.entities.get(entity.entity_id)
+            if current is None:
+                return self.add_entity(entity)
+            candidate = copy.deepcopy(current)
+            candidate.update(
+                name=entity.name, entity_type=entity.entity_type, object_kind=entity.object_kind,
+                epistemic_state=entity.epistemic_state, local_position=copy.deepcopy(entity.local_position),
+                geo_pose=copy.deepcopy(entity.geo_pose), authority_boundary=entity.authority_boundary,
+                properties=copy.deepcopy(entity.properties), provenance=entity.provenance,
             )
             self.ledger.append(WorldEvent(
-                event_id=str(uuid.uuid4()),
-                kind=WorldEventKind.ENTITY_UPDATED,
-                subject_id=current.entity_id,
-                summary=f"Entity updated: {current.name}",
-                payload={"entity": asdict(current)},
-                authority_boundary=current.authority_boundary,
+                event_id=str(uuid.uuid4()), kind=WorldEventKind.ENTITY_UPDATED,
+                subject_id=candidate.entity_id, summary=f"Entity updated: {candidate.name}",
+                payload={"entity": asdict(candidate)}, authority_boundary=candidate.authority_boundary,
             ))
+            # Preserve existing object identity and relationship list for readers.
+            current.update(name=candidate.name, entity_type=candidate.entity_type,
+                           object_kind=candidate.object_kind, local_position=candidate.local_position,
+                           geo_pose=candidate.geo_pose, properties=candidate.properties)
+            current.updated_at = candidate.updated_at
             return current
-        return self.add_entity(entity)
 
     def get(self, entity_id: str) -> Optional[WorldEntity]:
-        return self.entities.get(entity_id)
+        with self._lock:
+            return self.entities.get(entity_id)
 
     def add_relationship(self, relationship: WorldRelationship) -> WorldRelationship:
-        self.relationships.append(relationship)
-        if relationship.subject_id in self.entities:
-            self.entities[relationship.subject_id].relationships.append(relationship)
-            self.entities[relationship.subject_id].updated_at = time.time()
-        self.ledger.append(WorldEvent(
-            event_id=str(uuid.uuid4()),
-            kind=WorldEventKind.RELATIONSHIP_UPDATED,
-            subject_id=relationship.subject_id,
-            summary=f"Relationship: {relationship.subject_id} {relationship.predicate} {relationship.object_id}",
-            payload={"relationship": asdict(relationship)},
-            authority_boundary=AuthorityBoundary.DISPLAY_ONLY,
-        ))
-        return relationship
+        with self._lock:
+            if relationship.subject_id not in self.entities or relationship.object_id not in self.entities:
+                raise ValueError("Both relationship endpoints must be registered")
+            if not relationship.predicate or not math.isfinite(relationship.confidence) or not 0 <= relationship.confidence <= 1:
+                raise ValueError("Invalid relationship")
+            key = (relationship.subject_id, relationship.predicate, relationship.object_id)
+            for existing in self.relationships:
+                if (existing.subject_id, existing.predicate, existing.object_id) == key:
+                    return existing
+            candidate = copy.deepcopy(relationship)
+            self.ledger.append(WorldEvent(
+                event_id=str(uuid.uuid4()), kind=WorldEventKind.RELATIONSHIP_UPDATED,
+                subject_id=candidate.subject_id,
+                summary=f"Relationship: {candidate.subject_id} {candidate.predicate} {candidate.object_id}",
+                payload={"relationship": asdict(candidate)}, authority_boundary=AuthorityBoundary.DISPLAY_ONLY,
+            ))
+            self.relationships.append(candidate)
+            subject = self.entities[candidate.subject_id]
+            subject.relationships.append(candidate)
+            subject.updated_at = time.time()
+            subject.revision += 1
+            return candidate
 
     def snapshot(self, limit: int = 250) -> WorldSnapshot:
-        entities = [asdict(e) for e in list(self.entities.values())[: max(1, limit)]]
-        return WorldSnapshot(
-            entity_count=len(self.entities),
-            relationship_count=len(self.relationships),
-            entities=entities,
-        )
+        from itertools import islice
+        with self._lock:
+            entities = [asdict(e) for e in islice(self.entities.values(), max(1, limit))]
+            return WorldSnapshot(entity_count=len(self.entities), relationship_count=len(self.relationships), entities=entities)
 
     def save(self) -> None:
-        material = asdict(self.snapshot(limit=1000000))
-        self.state_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
-        tmp.write_text(_safe_json(material), encoding="utf-8")
-        os.replace(str(tmp), str(self.state_path))
+        with self._lock:
+            # Serialize all entities; the presentation snapshot limit is not a persistence limit.
+            material = asdict(WorldSnapshot(entity_count=len(self.entities),
+                                            relationship_count=len(self.relationships),
+                                            entities=[asdict(e) for e in self.entities.values()]))
+            raw = json.dumps(material, sort_keys=True, default=str, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            if len(raw) > self._MAX_STATE_BYTES:
+                raise ValueError("World checkpoint byte budget exceeded; prior checkpoint preserved")
+            self.state_path.parent.mkdir(parents=True, exist_ok=True)
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="wb", dir=self.state_path.parent,
+                                                 prefix=self.state_path.name + ".", suffix=".tmp", delete=False) as out:
+                    temp_path = Path(out.name)
+                    out.write(raw)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(temp_path, self.state_path)
+            finally:
+                if temp_path is not None:
+                    temp_path.unlink(missing_ok=True)
 
     def load(self) -> None:
-        if not self.state_path.exists():
-            return
-        obj = json.loads(self.state_path.read_text(encoding="utf-8"))
-        entities = obj.get("entities") if isinstance(obj, dict) else []
-        if not isinstance(entities, list):
-            return
-        self.entities.clear()
-        self.relationships.clear()
-        for raw in entities:
-            try:
-                entity = self._entity_from_dict(raw)
-                self.entities[entity.entity_id] = entity
-                self.relationships.extend(entity.relationships)
-            except Exception:
-                continue
+        with self._lock:
+            if not self.state_path.exists():
+                return
+            # Parse and verify everything before replacing any live state.
+            with self.state_path.open("rb") as f:
+                raw = f.read(self._MAX_STATE_BYTES + 1)
+            if len(raw) > self._MAX_STATE_BYTES:
+                raise ValueError("World checkpoint byte budget exceeded")
+            def reject_nonfinite(value):
+                raise ValueError("Nonfinite world checkpoint value: " + value)
+            obj = json.loads(raw, parse_constant=reject_nonfinite)
+            if (not isinstance(obj, dict) or obj.get("schema") != WORLD_SCHEMA
+                    or obj.get("execution_authority") is not False or obj.get("physical_action_authority") is not False
+                    or not isinstance(obj.get("entities"), list)
+                    or type(obj.get("entity_count")) is not int or obj["entity_count"] != len(obj["entities"])
+                    or type(obj.get("relationship_count")) is not int):
+                raise ValueError("Invalid world checkpoint structure")
+            entities: Dict[str, WorldEntity] = {}
+            relationships: List[WorldRelationship] = []
+            keys = set()
+            for row in obj["entities"]:
+                if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str) or not row["entity_id"] or row["entity_id"] in entities:
+                    raise ValueError("Missing or duplicate world identity")
+                entity = self._entity_from_dict(row)
+                if not all(type(n) in (int, float) and math.isfinite(n) for n in
+                           (entity.local_position.x, entity.local_position.y, entity.local_position.z,
+                            entity.created_at, entity.updated_at)) or entity.revision < 0:
+                    raise ValueError("Invalid entity position or revision")
+                for rel in entity.relationships:
+                    key = (rel.subject_id, rel.predicate, rel.object_id)
+                    if rel.subject_id != entity.entity_id or not rel.predicate or not rel.object_id or key in keys or not 0 <= rel.confidence <= 1:
+                        raise ValueError("Invalid or duplicate world relationship")
+                    keys.add(key)
+                    relationships.append(rel)
+                entities[entity.entity_id] = entity
+            if len(relationships) != obj["relationship_count"] or any(r.object_id not in entities for r in relationships):
+                raise ValueError("World relationship count or endpoint mismatch")
+            self.entities = entities
+            self.relationships = relationships
 
     @staticmethod
     def _entity_from_dict(raw: Dict[str, Any]) -> WorldEntity:

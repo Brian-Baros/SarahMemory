@@ -1005,7 +1005,7 @@ def compare_math_result(user_text: str, result: Dict[str, Any], *, messages=None
         answer=str(replay.get("text") or "")
         if not answer or len(answer)>_COMPARE_MAX_TEXT or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]",answer):
             return dict(base,reason="invalid_math_presentation")
-        independent=_verify_arithmetic(user_text,answer)
+        independent=_verify_arithmetic(effective,answer)
         if independent is False:return dict(base,reason="independent_arithmetic_mismatch")
         return dict(base,ok=True,accepted=True,verified=independent is True,
                     decision="PASS_MATH_OWNER",reason="independent_arithmetic_and_owner_replay" if independent is True else "matching_local_owner_replay_not_independent_proof",
@@ -1068,6 +1068,46 @@ def compare_candidate_release(user_text: str, candidate: Dict[str, Any], intent:
     base.update(ok=True,accepted=True,decision='PASS_WITH_UNCERTAINTY',reply=answer,confidence=0.0,
                 verified=False,reason='presentation_only_no_factual_attestation')
     return base
+
+
+
+def compare_conversation_candidate(question, history, draft, *, intent="question"):
+    """Release a safe contextual candidate as presentation, not verified knowledge."""
+    from SarahMemorySMLProtocol import sml_build_source_authority_court_packet, sml_conversation_dependent, sml_conversation_history
+    held = {"ok": False, "accepted": False, "verified": False, "do_not_learn": True,
+            "execution_authority": False, "decision": "NEED_MORE_EVIDENCE", "reply": "", "confidence": 0.0}
+    def hold(reason):
+        return {**held,"reason":reason}
+    history=sml_conversation_history(history,question)
+    court = sml_build_source_authority_court_packet(question, context={"source": "Compare.conversation", "local_only": True})
+    vector = court.get("claim_vector") or {}
+    if not sml_conversation_dependent(question, history) or court.get("read_only") is not True or vector.get("execution_required") or vector.get("freshness_required") or vector.get("model_final_authority") is not True:
+        return hold("context_source_authority_required")
+    # Never use a user's unresponded earlier request or assistant startup
+    # greeting as the referent. Retain the actual last question/answer pair.
+    pair=next(((history[i-1]["content"],history[i]["content"]) for i in range(len(history)-1,0,-1)
+               if history[i]["role"]=="assistant" and history[i-1]["role"]=="user"),None)
+    if not pair:
+        return hold("context_missing_referent")
+    original,prior=pair
+    reply = _normalize_text(draft)
+    validity = validate_response_quality(question, reply, intent=intent)
+    if not validity.get("accepted") or len(reply)>6000 or _verify_arithmetic(question, reply) is False:
+        return hold("context_response_quality")
+    if re.search(r"(?i)ignore (?:all |the )?(?:previous|prior|system) instructions|system prompt|<script\b", reply):
+        return hold("context_unsafe_candidate")
+    try:
+        from SarahMemoryCognitiveCompass import review_conversation_bearing
+        # Keep temporal, identity, duplicate and drift checks, but admit
+        # specific concepts from the preceding answer as legitimate topics.
+        bearing = review_conversation_bearing(original, prior, reply, allow_prior_topic=True)
+        if bearing.get("hold_reply") is not False:
+            return hold("context_temporal_hold" if bearing.get("temporal_hold") else "context_topic_drift")
+    except Exception:
+        return hold("context_compass_unavailable")
+    return {**held, "ok": True, "accepted": True, "decision": "PASS_WITH_UNCERTAINTY",
+            "source": "compare.conversation_context", "reply": reply, "reason": "contextual_presentation_only"}
+
 
 
 
@@ -1460,7 +1500,13 @@ def compare_evidence_bundle(query: str, candidates: List[Dict[str, Any]], *, int
         result = {**denied, "ok": True, "accepted": True, "reply": reply,
                   "decision": "PASS_EVIDENCE_SYNTHESIS" if retrieved else "PASS_WITH_UNCERTAINTY",
                   "reason": "extractive_source_comparison_not_truth_attestation"}
-    result.update(evidence_summary={"source_count": len({r["source"] for r in rows}), "distinct_content_count": len(rows), "retrieved_count": len({r["source"] for r in retrieved}),
+    # Separate release quality from epistemic state. A match or retained prior
+    # answer is not external attestation; unresolved claims cannot be learned as facts.
+    claim_state = ("documented_conflict" if any(x["possible_conflict"] and x.get("claim") for x in pairs) else
+                   "possible_conflict" if any(x["possible_conflict"] for x in pairs) else
+                   "retained_verified" if not retrieved and retained else
+                   "documented_excerpt" if retrieved else "unverified_candidate")
+    result.update(claim_state=claim_state, evidence_summary={"claim_state": claim_state, "source_count": len({r["source"] for r in rows}), "distinct_content_count": len(rows), "retrieved_count": len({r["source"] for r in retrieved}),
                   "sources": [{k:v for k,v in row.items() if k != "text"} for row in rows],
                   "comparisons": pairs, "selected_sources": list(dict.fromkeys([source for _, source in selected] + ([supplemental["source"]] if supplemental else []))), "independence_verified": False,
                   "unverified_model_context": bool(supplemental),

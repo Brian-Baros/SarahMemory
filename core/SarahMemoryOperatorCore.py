@@ -1552,6 +1552,17 @@ class SarahMemoryOperatorCore:
             }
 
         try:
+            # Pass the domain owner's actual target to the logical governor.
+            # These two upload contracts already carry a server-owned destination.
+            # No client-supplied alternate paths or action metadata are forwarded.
+            upload_scope={}
+            action=contract.metadata.get("proposed_action") or {}
+            external=contract.metadata.get("external_domain") or {}
+            if (contract.action_type=="filesystem_write" and contract.executor_name=="external_domain_owned"
+                    and contract.capability_name=="filesystem" and external.get("origin")=="api.server.appsys"
+                    and action.get("mode") in ("upload","ingest_learning")
+                    and contract.target and action.get("paths")==[contract.target]):
+                upload_scope={"mode":action["mode"],"paths":[contract.target],"touches_filesystem":True,"touches_network":False}
             fn = getattr(_CogServices, "govern_request", None)
             if callable(fn):
                 return fn(
@@ -1583,6 +1594,7 @@ class SarahMemoryOperatorCore:
                         "required_permissions": contract.required_permissions,
                         "target": contract.target,
                         "execution_mode": contract.execution_mode,
+                        **upload_scope,
                         **({"paths": [os.path.join(str(config.DATASETS_DIR), "synapses.db")],
                             "mode": "delete" if contract.action_type in ("delete_media_knowledge","revoke_media_knowledge") else "ingest_learning", "touches_filesystem": True,
                             "touches_network": False}
@@ -1746,10 +1758,11 @@ class SarahMemoryOperatorCore:
                 "source": "SarahMemoryOperatorCore._energetics_preflight",
             }
 
-        if _Energetics is None:
-            return {"ok": True, "decision": "ALLOW", "reason": "Energetics unavailable; action is not classified as hazardous-energy-sensitive.", "allowed_power_mode": "ACTIVE"}
         try:
-            fn = getattr(_Energetics, "preflight_action", None)
+            # Load only after the existing constitutional check. Never silently
+            # approve a write after a failed import or unavailable preflight.
+            import SarahMemoryEnergetics as _Energetics
+            fn = _Energetics.preflight_action
             if callable(fn):
                 return fn(
                     contract.action_type,
@@ -1768,7 +1781,7 @@ class SarahMemoryOperatorCore:
                 )
         except Exception as exc:
             return {"ok": False, "decision": "DENY", "reason": f"Energetics preflight failed closed for governed OperatorCore path: {exc}", "allowed_power_mode": "LOW_POWER"}
-        return {"ok": True, "decision": "ALLOW", "reason": "Energetics bridge missing; action is not classified as hazardous-energy-sensitive.", "allowed_power_mode": "ACTIVE"}
+        return {"ok": False, "decision": "DENY", "reason": "Energetics preflight unavailable.", "allowed_power_mode": "LOW_POWER"}
 
     def process_contract(self, contract: ActionContract) -> ActionResult:
         audit_id = f"audit_{uuid.uuid4().hex}"
@@ -2235,6 +2248,58 @@ def authorize_external_domain_action(
     }
 
 
+def _verify_appsys_saved_parts(contract, result, origin):
+    """Independently read the files authorized by the existing upload contract.
+    No status from the writer can substitute for the on-disk length and digest.
+    This attests only to file transfer, never the truth of learned content.
+    """
+    import hashlib
+    try:
+        meta=contract["metadata"]
+        action=meta["proposed_action"]
+        mode=action["mode"]
+        external=meta["external_domain"]
+        if (origin!="api.server.appsys" or external["origin"]!=origin or external["user_consented"] is not True
+                or contract["action_type"]!="filesystem_write" or contract["capability_name"]!="filesystem"
+                or contract["executor_name"]!="external_domain_owned" or mode not in ("upload","ingest_learning")
+                or contract.get("requires_confirmation") is not False):
+            return False
+        base=Path(config.BASE_DIR).resolve()
+        folder=Path(config.DOWNLOADS_DIR)
+        if mode=="ingest_learning":
+            folder=folder/"ingest"
+        if (folder.is_symlink() or Path(config.DOWNLOADS_DIR).is_symlink() or folder.resolve().is_relative_to(base) is False
+                or str(folder.resolve())!=contract["target"] or action["paths"]!=[contract["target"]]):
+            return False
+        expected=contract["expected_witness"]["parts"]
+        rows=result.get("saved" if mode=="upload" else "files")
+        if (not isinstance(rows,list) or not rows or not isinstance(expected,list) or len(rows)!=len(expected)
+                or (mode=="ingest_learning" and (result.get("review_only") is not True or result.get("errors")))):
+            return False
+        seen=set()
+        for item,part in zip(rows,expected):
+            rel=Path(item["path"])
+            path=base/rel
+            if (rel.is_absolute() or ".." in rel.parts or path.is_symlink() or not path.is_file()
+                    or path.resolve().parent!=folder.resolve() or item["name"]!=path.name or path in seen
+                    or part!={"size":item["size"],"sha256":item["sha256"]}):
+                return False
+            seen.add(path)
+            with path.open("rb") as check:
+                before=os.fstat(check.fileno())
+                digest=hashlib.sha256()
+                for block in iter(lambda:check.read(1024*1024),b""):
+                    digest.update(block)
+                after=path.stat()
+                if (not os.path.samestat(before,after) or before.st_mtime_ns!=after.st_mtime_ns
+                        or before.st_size!=part["size"] or after.st_size!=part["size"]
+                        or digest.hexdigest()!=part["sha256"]):
+                    return False
+        return True
+    except (KeyError,ValueError,OSError,TypeError,AttributeError,RuntimeError):
+        return False
+
+
 def record_external_domain_action_result(
     authorization: Dict[str, Any],
     execution_result: Dict[str, Any],
@@ -2259,7 +2324,9 @@ def record_external_domain_action_result(
     authorized = (auth.get("ok") is True and auth.get("allow") is True and
                   auth.get("domain_execution_authorized") is True and
                   str(auth.get("authorization_owner") or "") == MODULE_NAME)
-    verified = False  # Legacy result API provides no independent witness or signed receipt.
+    # All other legacy actions still lack an independent witness.
+    verified = bool(verified is True and execution_ok and authorized and not deadline_expired
+                    and _verify_appsys_saved_parts(contract,execution_result,origin))
     state = STATE_VERIFIED if verified else STATE_FAILED
     summary = "External domain action verified." if verified else ("External domain action exceeded its deadline and failed verification." if deadline_expired else "External domain action failed verification.")
     if not verified and bool(contract.get("safe_stop_required")):
@@ -2382,6 +2449,10 @@ def _smugcc_contract_dict(envelope: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def build_action_contract_from_smugcc(envelope: Dict[str, Any]) -> Dict[str, Any]:
+    import SarahMemorySMUGCC as smugcc
+    validation = smugcc.validate_smugcc_envelope(envelope)
+    if not validation.get("ok"):
+        return {"ok": False, "decision": "INVALID_CONTRACT", "validation": validation, "execution_authority": False}
     contract_dict = _smugcc_contract_dict(envelope)
     core = get_operator_core()
     action = core.build_action_contract(
@@ -2399,6 +2470,8 @@ def build_action_contract_from_smugcc(envelope: Dict[str, Any]) -> Dict[str, Any
 
 def review_smugcc_operator_gate(envelope: Dict[str, Any]) -> Dict[str, Any]:
     built = build_action_contract_from_smugcc(envelope)
+    if not built.get("ok"):
+        return {**built, "requires_approval": True, "staged": False}
     contract = built.get("contract") if isinstance(built.get("contract"), dict) else {}
     mode = str(contract.get("execution_mode") or MODE_DRAFT).lower()
     mutating = mode == MODE_APPLY or bool(contract.get("requires_confirmation"))
@@ -2420,11 +2493,13 @@ def review_smugcc_operator_gate(envelope: Dict[str, Any]) -> Dict[str, Any]:
 
 def stage_smugcc_action(envelope: Dict[str, Any], mode: str = MODE_DRAFT) -> Dict[str, Any]:
     env = dict(envelope or {}) if isinstance(envelope, dict) else {}
+    if str(mode or MODE_DRAFT).lower() not in {MODE_DRAFT, MODE_SIMULATE, MODE_APPLY}:
+        return {"ok": False, "staged": False, "decision": "INVALID_MODE", "execution_authority": False}
     if isinstance(env.get("governance"), dict):
         env["governance"] = dict(env["governance"])
         env["governance"]["execution_mode"] = str(mode or MODE_DRAFT).lower()
     gate = review_smugcc_operator_gate(env)
-    gate["staged"] = True
+    gate["staged"] = bool(gate.get("ok"))
     gate["mode"] = str(mode or MODE_DRAFT).lower()
     gate["executed"] = False
     gate["execution_authority"] = False

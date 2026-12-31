@@ -3420,9 +3420,334 @@ def inner_main(args) -> None:
     print("Inner build done. Outer verifier will now check morphs, skins, UVs.")
 
 
+# Explicit offline candidate authoring route for the existing authored HiRes rig.
+# Does not replace the active avatar or invoke an external provider.
+def build_modular_hires(source, output, *, fit_view=False):
+    """Partition the authored surface and embed an independently skinned fit proxy.
+    Source must be the validated R32 high-resolution avatar. No source is overwritten.
+    The fit proxy is a neutral tailoring reference, NOT recovered hidden anatomy.
+    """
+    import copy, hashlib, io, json, os, struct, tempfile
+    from pathlib import Path
+    import numpy as np
+    from PIL import Image
+    from scipy.spatial import cKDTree
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    source, output = Path(source).resolve(), Path(output).resolve()
+    if source == output or output.exists():
+        raise ValueError("Use a new candidate output path; existing files are protected")
+    if not source.is_file() or source.stat().st_size > 128*1024*1024:
+        raise ValueError("Missing or oversized authored GLB")
+    raw=source.read_bytes()
+    if len(raw)<28 or struct.unpack_from('<4sII',raw)!=(b'glTF',2,len(raw)):
+        raise ValueError("Invalid GLB container")
+    jl,jt=struct.unpack_from('<II',raw,12)
+    if jt!=0x4e4f534a: raise ValueError("Invalid GLB JSON chunk")
+    doc=json.loads(raw[20:20+jl]); bl,bt=struct.unpack_from('<II',raw,20+jl)
+    if bt!=0x004e4942 or 28+jl+bl!=len(raw): raise ValueError("Invalid GLB BIN chunk")
+    binary=bytearray(raw[28+jl:])
+    source_hash=hashlib.sha256(raw).hexdigest()
+    expected='a3dde2d587961f60359001b64f5a0321eaa74a561dd7553dda34a57774b4f583'
+    if source_hash!=expected:
+        raise ValueError("This calibrated splitter requires the supplied R32 HiRes asset SHA-256")
+    old=doc['meshes'][0]; prim=old['primitives'][0]
+    sk=doc['skins'][0]; source_node=next(i for i,n in enumerate(doc['nodes']) if n.get('mesh')==0)
+    rig_root=next(i for i,n in enumerate(doc['nodes']) if source_node in n.get('children',[]))
+    def read(i):
+        a=doc['accessors'][i];v=doc['bufferViews'][a['bufferView']]
+        types={5126:'<f4',5125:'<u4',5123:'<u2',5121:'u1'}
+        n={'SCALAR':1,'VEC2':2,'VEC3':3,'VEC4':4,'MAT4':16}[a['type']]
+        dt=np.dtype(types[a['componentType']]); off=v.get('byteOffset',0)+a.get('byteOffset',0)
+        if 'sparse' in a or v.get('byteStride',n*dt.itemsize)!=n*dt.itemsize: raise ValueError("Unsupported accessor layout")
+        return np.frombuffer(raw,dtype=dt,count=a['count']*n,offset=28+jl+off).reshape(-1,n).copy()
+    def texture(i):
+        v=doc['bufferViews'][doc['images'][doc['textures'][i]['source']]['bufferView']]
+        off=v.get('byteOffset',0);return np.asarray(Image.open(io.BytesIO(raw[28+jl+off:28+jl+off+v['byteLength']])).convert('RGB'))
+    attrs={k:read(v) for k,v in prim['attributes'].items()}
+    P,N,UV,J,W=(attrs[k] for k in ('POSITION','NORMAL','TEXCOORD_0','JOINTS_0','WEIGHTS_0'))
+    F=read(prim['indices']).reshape(-1,3); target_arrays=[{k:read(v) for k,v in t.items()} for t in prim['targets']]
+    assert len(P)==148419 and len(F)==118870 and len(sk['joints'])==68 and len(target_arrays)==6
+    tex=texture(1)
+    u=UV[F].mean(1)
+    rgb=tex[np.clip((u[:,1]*tex.shape[0]).astype(int),0,tex.shape[0]-1),np.clip((u[:,0]*tex.shape[1]).astype(int),0,tex.shape[1]-1)].astype(float)
+    center=P[F].mean(1); x,y,z=center.T;r,g,b=rgb.T
+    hair=(y>1.155)&(abs(x)<.245)&(r>1.28*g)&(b>1.14*g)&(r>1.08*b)&(r-g>15)
+    # Protect central facial features (lips and brows can share hair palette).
+    hair &= ~((y>1.515)&(y<1.62)&(abs(x)<.046)&(z>.062))
+    # Classify actual skin at hands; boundary uses both authored color and geometry.
+    skin=(r>1.12*g)&(g>1.015*b)&(r>90)
+    hands=(abs(x)>.555)&((abs(x)>.575)|skin)
+    head=(y>1.475)&(abs(x)<.13)&~hair
+    boots=y<.252
+    labels=np.full(len(F),3,np.int8);labels[head]=0;labels[hands]=1;labels[hair]=2;labels[boots]=4
+    # Stabilize noisy color islands using adjacency, not geometric displacement.
+    # Keep tiny original triangles even if assigned to a neighboring slot.
+    _,wi=np.unique(P.round(5),axis=0,return_inverse=True); wi=wi.ravel()
+    welded=wi[F]; a=welded[:,[0,1,2]].ravel(); c=welded[:,[1,2,0]].ravel()
+    edges=np.sort(np.column_stack((a,c)),axis=1); faces=np.repeat(np.arange(len(F)),3)
+    order=np.lexsort((edges[:,1],edges[:,0])); e=edges[order];fs=faces[order]
+    m=np.all(e[1:]==e[:-1],axis=1)&(fs[1:]!=fs[:-1]); l=fs[:-1][m];rr=fs[1:][m]
+    adj=coo_matrix((np.ones(2*len(l),np.int8),(np.r_[l,rr],np.r_[rr,l])),shape=(len(F),len(F))).tocsr()
+    for _ in range(3):
+        votes=adj@np.eye(5,dtype=np.int8)[labels]
+        best=votes.argmax(1); val=votes.max(1)
+        labels=np.where((val>=2)&(votes[np.arange(len(F)),labels]==0),best,labels)
+    for k in range(5):
+        sel=np.flatnonzero(labels==k)
+        graph=adj[sel][:,sel]; n,components=connected_components(graph,directed=False); counts=np.bincount(components)
+        bad=sel[counts[components]<12]
+        if len(bad):
+            votes=adj[bad]@np.eye(5,dtype=np.int8)[labels];votes[:,k]=0
+            change=votes.max(1)>0;labels[bad[change]]=votes.argmax(1)[change]
+    names=['Sarah_Head','Sarah_Hands','Sarah_Hair_Default','Sarah_Nanosuit_Default','Sarah_Footwear_Default']
+    slots=['head','hands','hair','outfit','footwear']
+    def append(a,typ,component,target=None,bounds=False):
+        a=np.ascontiguousarray(a); pad=(-len(binary))%4;binary.extend(b'\x00'*pad);offset=len(binary);payload=a.tobytes();binary.extend(payload)
+        v={'buffer':0,'byteOffset':offset,'byteLength':len(payload)}
+        if target:v['target']=target
+        doc['bufferViews'].append(v)
+        ainfo={'bufferView':len(doc['bufferViews'])-1,'componentType':component,'count':len(a),'type':typ}
+        if bounds:ainfo.update(min=a.min(0).tolist(),max=a.max(0).tolist())
+        doc['accessors'].append(ainfo);return len(doc['accessors'])-1
+    component={'POSITION':5126,'NORMAL':5126,'TEXCOORD_0':5126,'JOINTS_0':5121,'WEIGHTS_0':5126}
+    typ={'POSITION':'VEC3','NORMAL':'VEC3','TEXCOORD_0':'VEC2','JOINTS_0':'VEC4','WEIGHTS_0':'VEC4'}
+    meshes=[]; parts=[]; source_nodes=[]
+    for k,name in enumerate(names):
+        ff=F[labels==k]; ids,inv=np.unique(ff,return_inverse=True);inv=inv.ravel()
+        if not len(ff):raise ValueError("Empty source slot "+name)
+        m=copy.deepcopy(doc['materials'][0]);m['name']=name+'_PBR';doc['materials'].append(m)
+        qp={'attributes':{key:append(arr[ids],typ[key],component[key],34962,key=='POSITION') for key,arr in attrs.items()},
+            'indices':append(inv.astype('<u4'),'SCALAR',5125,34963),'material':len(doc['materials'])-1,
+            'targets':[{key:append(arr[ids],'VEC3',5126,34962,key=='POSITION') for key,arr in tar.items()} for tar in target_arrays]}
+        meshes.append({'name':name,'primitives':[qp],'weights':old.get('weights',[0.]*6),'extras':{'targetNames':old['extras']['targetNames'],'wardrobeSlot':slots[k]}})
+        # Original index remains the face target; joint node IDs and animation channels remain unchanged.
+        node={'name':name,'mesh':k,'skin':0,'extras':{'sarahWardrobeSlot':slots[k],'sourceTriangleCount':len(ff)}}
+        ni=source_node if k==0 else len(doc['nodes'])
+        if k==0:doc['nodes'][ni]=node
+        else:doc['nodes'].append(node)
+        source_nodes.append(ni);parts.append({'slot':slots[k],'node':name,'vertices':int(len(ids)),'triangles':int(len(ff))})
+    doc['meshes']=meshes
+    children=doc['nodes'][rig_root]['children'];children.remove(source_node);children.extend(source_nodes)
+    # Tailoring proxy: closed smooth sections measured from original surface.
+    # It is a non-explicit, neutral bodysuit-shaped collision reference; not visible in default scene.
+    # Ring sections derived from source quantiles; the occluded back, scalp and feet are inferred.
+    from scipy.ndimage import gaussian_filter1d, gaussian_filter
+    sections=[]
+    def loft(rings,axis=1,segments=64):
+        # Store cross-sectional geometry for a smooth implicit union.
+        arr=np.asarray([[*c,r1,r2] for c,r1,r2 in rings],dtype=float)
+        arr=arr[np.argsort(arr[:,axis])]
+        if len(arr)>12:
+            for k in [i for i in range(5) if i!=axis]:
+                arr[:,k]=gaussian_filter1d(arr[:,k],2.0,mode='nearest')
+        sections.append((axis,arr))
+    body_ids=np.unique(F[labels==3]);B=P[body_ids]
+    def quantile_ring(axis,h,mask,band=.025,clearance=.003):
+        inds=[k for k in range(3) if k!=axis];q=B[mask&(abs(B[:,axis]-h)<=band)]
+        if len(q)<8:raise ValueError("Insufficient source fit measurements")
+        low,high=np.percentile(q[:,inds],[1.0,99.0],axis=0)
+        center=np.zeros(3);center[axis]=h;center[inds]=(low+high)/2
+        rr=np.maximum((high-low)/2-clearance,.008)
+        return (center,float(rr[0]),float(rr[1]))
+    # Fit against original non-hair torso and limb extents; use bounded interpolation in occluded areas.
+    body_ids=np.unique(F[labels==3]);B=P[body_ids]
+    def quantile_ring(axis,h,mask,band=.025,clearance=.003):
+        inds=[k for k in range(3) if k!=axis];q=B[mask&(abs(B[:,axis]-h)<=band)]
+        if len(q)<8:raise ValueError("Insufficient source fit measurements")
+        low,high=np.percentile(q[:,inds],[1.0,99.0],axis=0)
+        center=np.zeros(3);center[axis]=h;center[inds]=(low+high)/2
+        rr=np.maximum((high-low)/2-clearance,.008)
+        return (center,float(rr[0]),float(rr[1]))
+    # Torso lower spine to neck; measured front, robust manual back limits under long hair.
+    tor=[]
+    for h in np.linspace(.88,1.47,52):
+        maxx=float(np.interp(h,[.87,1.05,1.2,1.35,1.43,1.47],[.17,.14,.14,.18,.17,.075]))
+        q=quantile_ring(1,h,abs(B[:,0])<maxx,.035)
+        c,rx,rz=q
+        if h>1.18:
+            front=min(c[2]+rz,.182)
+            back=float(np.interp(h,[1.18,1.27,1.36,1.43,1.46],[-.035,-.055,-.05,-.012,.006]))
+            c[2]=(front+back)/2;rz=max((front-back)/2-.003,.018)
+        if h>1.33:
+            rx=float(np.interp(h,[1.33,1.37,1.41,1.44,1.47],[rx,.150,.151,.118,.047]))
+            c[0]=0
+        tor.append((c,rx,rz))
+    loft(tor)
+    # Legs: source is a high-heeled pose; maintain the ankle/leg centerline.
+    for sign in (-1,1):
+        rings=[]
+        for h in np.linspace(.245,.970,58):
+            q=quantile_ring(1,h,(B[:,0]*sign>.012)&(abs(B[:,0])<.19),.025)
+            rings.append(q)
+        loft(rings)
+        # Inferred neutral foot volume inside the existing boot envelope, not a recovered foot sculpt.
+        c=rings[0][0];x0=c[0]
+        loft([((x0,.035,.056),.022,.057),((x0,.061,.047),.026,.069),
+              ((x0,.094,.027),.029,.051),((x0,.145,.005),.025,.035),
+              ((x0,.199,.001),.025,.029),((x0,.257,c[2]),rings[0][1],rings[0][2])],segments=48)
+    for sign in (-1,1):
+        rings=[]
+        for h in np.linspace(.145,.565,42):
+            q=quantile_ring(0,sign*h,(B[:,1]>1.31)&(B[:,1]<1.50),.026)
+            rings.append(q)
+        rings=[((sign*.085,1.418,.045),.046,.051),((sign*.13,1.425,.041),.051,.050)]+rings
+        if sign<0:rings.reverse()
+        loft(rings,axis=0,segments=48)
+    # Smooth scalp and neck support under the authored hair. Face itself is not regenerated.
+    loft([((0,1.425,.034),.041,.043),((0,1.475,.035),.039,.043),
+          ((0,1.515,.008),.052,.045),((0,1.55,.003),.064,.055),
+          ((0,1.60,.001),.069,.064),((0,1.64,.004),.058,.064),
+          ((0,1.665,.006),.033,.045),((0,1.679,.004),.006,.01)],segments=64)
+    # Smooth closed implicit union, sampled at 9 mm (tailoring proxy, not detailed skin).
+    # Marching tetrahedra is implemented here to avoid a new compiled dependency.
+    step=.009
+    grid=[np.arange(lo,hi+step,step,dtype=np.float32) for lo,hi in [(-.61,.61),(.008,1.71),(-.16,.22)]]
+    shape=tuple(map(len,grid))
+    X=np.meshgrid(*grid,indexing='ij',sparse=True)
+    field=np.full(shape,1.,dtype=np.float32)
+    for axis,arr in sections:
+        q=X[axis];t=arr[:,axis];coords=[i for i in range(3) if i!=axis]
+        a,b=(np.interp(q,t,arr[:,k]).astype(np.float32) for k in coords)
+        r1=np.interp(q,t,arr[:,3]).astype(np.float32);r2=np.interp(q,t,arr[:,4]).astype(np.float32)
+        radial=(np.sqrt(((X[coords[0]]-a)/r1)**2+((X[coords[1]]-b)/r2)**2)-1)*np.minimum(r1,r2)
+        axial=np.maximum(t[0]-q,q-t[-1])
+        dist=np.maximum(radial,axial)+np.minimum(np.maximum(radial,0),np.maximum(axial,0))*.25
+        k=.019;h=np.maximum(k-np.abs(field-dist),0)/k
+        field=np.minimum(field,dist)-h*h*k*.25
+    field=gaussian_filter(field,.95)-np.float32(.000137)
+    # Ensure exterior is open air at grid boundaries.
+    field[[0,-1],:,:]=.05;field[:,[0,-1],:]=.05;field[:,:,[0,-1]]=.05
+    corners=np.asarray([[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]])
+    dims=tuple(np.asarray(shape)-1)
+    flags=np.zeros(dims,dtype=np.uint8)
+    for i,d in enumerate(corners):
+        flags|=((field[d[0]:d[0]+dims[0],d[1]:d[1]+dims[1],d[2]:d[2]+dims[2]]<0).astype(np.uint8)<<i)
+    cells=np.argwhere((flags!=0)&(flags!=255));ind=cells[:,None,:]+corners
+    vv=field[ind[:,:,0],ind[:,:,1],ind[:,:,2]]
+    vert=np.stack([grid[k][ind[:,:,k]] for k in range(3)],axis=2)
+    gids=np.ravel_multi_index((ind[:,:,0],ind[:,:,1],ind[:,:,2]),shape).astype(np.int64)
+    size=int(np.prod(shape));triangles=[]
+    for tetra in [(0,1,2,6),(0,2,3,6),(0,3,7,6),(0,7,4,6),(0,4,5,6),(0,5,1,6)]:
+        tp=vert[:,tetra];tv=vv[:,tetra];pat=np.sum((tv<0)*np.array([1,2,4,8]),axis=1)
+        for case in range(1,15):
+            sel=pat==case
+            if not np.any(sel):continue
+            A=tp[sel];D=tv[sel];G=gids[:,tetra][sel];ins=[k for k in range(4) if case&(1<<k)];outs=[k for k in range(4) if not case&(1<<k)]
+            def cut(i,j):
+                f=D[:,i]/(D[:,i]-D[:,j]);return (A[:,i]+f[:,None]*(A[:,j]-A[:,i]),np.minimum(G[:,i],G[:,j])*size+np.maximum(G[:,i],G[:,j]))
+            if len(ins)==1:ts=[(cut(ins[0],outs[0]),cut(ins[0],outs[1]),cut(ins[0],outs[2]))]
+            elif len(outs)==1:ts=[(cut(ins[0],outs[0]),cut(ins[1],outs[0]),cut(ins[2],outs[0]))]
+            else:
+                p0,p1,p2,p3=cut(ins[0],outs[0]),cut(ins[0],outs[1]),cut(ins[1],outs[0]),cut(ins[1],outs[1])
+                ts=[(p0,p1,p2),(p1,p3,p2)]
+            outside=A[:,outs].mean(1)-A[:,ins].mean(1)
+            for tri in ts:
+                t=np.stack([p[0] for p in tri],axis=1);keys=np.stack([p[1] for p in tri],axis=1)
+                reverse=(np.einsum('ij,ij->i',np.cross(t[:,1]-t[:,0],t[:,2]-t[:,0]),outside)<0)
+                keys[reverse]=keys[reverse][:,[0,2,1]];triangles.append(keys)
+    keys,inv=np.unique(np.concatenate(triangles).ravel(),return_inverse=True)
+    i0=keys//size;i1=keys%size
+    u0=np.unravel_index(i0,shape);u1=np.unravel_index(i1,shape)
+    v0=np.stack([grid[k][u0[k]] for k in range(3)],axis=1);v1=np.stack([grid[k][u1[k]] for k in range(3)],axis=1)
+    d0=field[u0];d1=field[u1];pv=(v0+(d0/(d0-d1))[:,None]*(v1-v0)).astype('<f4');pf=inv.reshape(-1,3).astype('<u4')
+    edges=np.sort(pf[:,[[0,1],[1,2],[2,0]]].reshape(-1,2),axis=1)
+    _,edge_counts=np.unique(edges,axis=0,return_counts=True)
+    if np.any(edge_counts!=2):raise ValueError("Tailoring proxy is not a closed two-manifold")
+    # Assign section surfaces from nearest authored non-hair bones; blend up to 4 joints.
+    ids=np.unique(F[labels!=2]);tree=cKDTree(P[ids]);dist,near=tree.query(pv,k=6)
+    near=ids[near];coeff=1/np.maximum(dist,.001)**2
+    allw=np.zeros((len(pv),len(sk['joints'])),dtype=np.float64)
+    for a in range(6):
+        for b in range(4):
+            np.add.at(allw,(np.arange(len(pv)),J[near[:,a],b]),W[near[:,a],b]*coeff[:,a])
+    top=np.argsort(allw,axis=1)[:,-4:][:,::-1].astype('u1')
+    weights=np.take_along_axis(allw,top.astype(int),axis=1);weights=(weights/weights.sum(1,keepdims=True)).astype('<f4')
+    normals=np.zeros_like(pv);tri=pv[pf];c=np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0])
+    for k in range(3):np.add.at(normals,pf[:,k],c)
+    normals/=np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1e-10)
+    # Triangle orientation follows the outward implicit field direction.
+    doc['materials'].append({'name':'Sarah_Tailoring_Proxy_Matte','doubleSided':True,
+        'pbrMetallicRoughness':{'baseColorFactor':[.36,.40,.46,1.0],'metallicFactor':0.,'roughnessFactor':.9}})
+    qp={'attributes':{'POSITION':append(pv,'VEC3',5126,34962,True),'NORMAL':append(normals,'VEC3',5126,34962),
+        'JOINTS_0':append(top,'VEC4',5121,34962),'WEIGHTS_0':append(weights,'VEC4',5126,34962)},
+        'indices':append(pf.ravel(),'SCALAR',5125,34963),'material':len(doc['materials'])-1}
+    fit_index=len(doc['meshes']);doc['meshes'].append({'name':'Sarah_BodyFit_Proxy','primitives':[qp],
+        'extras':{'usage':'tailoring_collision_reference','surface':'inferred smooth neutral fitting union, not anatomical sculpt','renderDefault':False}})
+    fit_node=None
+    if fit_view:
+        fit_node=len(doc['nodes']);doc['nodes'].append({'name':'Sarah_BodyFit_Proxy','skin':0,'mesh':fit_index,'extras':{'sarahWardrobeSlot':'bodyFit','renderDefault':False}})
+    # Keep all original appearance in the default scene without overlapping proxy geometry.
+    # A consumer can load the embedded fit primitive and bind it to the shared rig;
+    # --modular-fit-view exports a standalone authoring reference with that binding.
+    # No fit node is declared in the runtime file, because some authoring tools import orphan nodes.
+    if fit_view:
+        doc['nodes'][rig_root]['children']=[i for i in children if i not in source_nodes[2:]]+[fit_node]
+    if fit_view:
+        for ni in source_nodes[2:]:
+            doc['nodes'][ni].pop('mesh');doc['nodes'][ni].pop('skin')
+        doc['meshes']=[doc['meshes'][0],doc['meshes'][1],doc['meshes'][fit_index]]
+        fit_index=2;doc['nodes'][fit_node]['mesh']=fit_index
+    doc['scenes'][doc.get('scene',0)]['name']='SarahMemory_Fit_Reference' if fit_view else 'SarahMemory_Default'
+    doc['asset']['extras']={'sarahModularAvatar':{'schema':'SarahMemory.avatar.modular.v1','sourceSha256':source_hash,
+        'defaultSlots':parts,'fitMesh':fit_index,'fitNode':fit_node,'rigNode':rig_root,'skin':0,
+        'fitView':fit_view,'units':'metres','referenceHeight':1.7,'sourceVertices':len(P),'sourceTriangles':len(F),
+        'fitSurface':'measured approximate; hidden anatomy not present in source','defaultAppearance':'original triangles, UVs, skin weights and morph deltas preserved'}}
+    doc['buffers'][0]['byteLength']=len(binary)
+    # Compact unreachable accessors/views left after partitioning, preserving animation and texture data.
+    used=set()
+    for mesh in doc['meshes']:
+        for p in mesh['primitives']:
+            used.update(p['attributes'].values());used.add(p['indices'])
+            for t in p.get('targets',[]):used.update(t.values())
+    used.update(s['inverseBindMatrices'] for s in doc['skins'] if 'inverseBindMatrices'in s)
+    for animation in doc['animations']:
+        for sampler in animation['samplers']:used.update((sampler['input'],sampler['output']))
+    amap={v:i for i,v in enumerate(sorted(used))}
+    for mesh in doc['meshes']:
+        for p in mesh['primitives']:
+            p['attributes']={k:amap[v] for k,v in p['attributes'].items()};p['indices']=amap[p['indices']]
+            p['targets']=[{k:amap[v] for k,v in t.items()} for t in p.get('targets',[])]
+            if not p['targets']:p.pop('targets')
+    for s in doc['skins']:
+        if 'inverseBindMatrices'in s:s['inverseBindMatrices']=amap[s['inverseBindMatrices']]
+    for a in doc['animations']:
+        for s in a['samplers']:
+            s['input']=amap[s['input']];s['output']=amap[s['output']]
+    doc['accessors']=[doc['accessors'][i] for i in sorted(used)]
+    views=sorted({a['bufferView'] for a in doc['accessors']}|{i['bufferView'] for i in doc['images']})
+    vmap={v:i for i,v in enumerate(views)}
+    nb=bytearray();newviews=[]
+    for vi in views:
+        v=copy.deepcopy(doc['bufferViews'][vi]);start=v.get('byteOffset',0);data=binary[start:start+v['byteLength']]
+        nb.extend(b'\0'*((-len(nb))%4));v['byteOffset']=len(nb);nb.extend(data);newviews.append(v)
+    for a in doc['accessors']:a['bufferView']=vmap[a['bufferView']]
+    for i in doc['images']:i['bufferView']=vmap[i['bufferView']]
+    doc['bufferViews']=newviews;nb.extend(b'\0'*((-len(nb))%4));doc['buffers'][0]['byteLength']=len(nb)
+    jo=json.dumps(doc,separators=(',',':'),ensure_ascii=False).encode();jo+=b' '*((-len(jo))%4)
+    result=struct.pack('<4sII',b'glTF',2,28+len(jo)+len(nb))+struct.pack('<II',len(jo),0x4e4f534a)+jo+struct.pack('<II',len(nb),0x004e4942)+nb
+    if len(pv)+sum(p['vertices'] for p in parts)>300000 or len(pf)+len(F)>300000:raise ValueError('Candidate exceeds runtime geometry budget')
+    if len(result)>128*1024*1024:raise ValueError("Candidate exceeds 128 MiB")
+    if sum(p['triangles'] for p in parts)!=len(F):raise AssertionError("Original triangle coverage failed")
+    output.parent.mkdir(parents=True,exist_ok=True)
+    fd,tmp=tempfile.mkstemp(prefix=output.name+'.',suffix='.tmp',dir=output.parent)
+    try:
+        with os.fdopen(fd,'wb') as file:file.write(result);file.flush();os.fsync(file.fileno())
+        # The temporary file is complete and synced. Link atomically on the same volume;
+        # fails closed if output already exists, without touching the active asset.
+        os.link(tmp,output)
+    finally:
+        os.unlink(tmp)
+    return {'sourceSHA256':source_hash,'outputSHA256':hashlib.sha256(result).hexdigest(),
+            'parts':parts,'fitVertices':len(pv),'fitTriangles':len(pf),'fitView':fit_view}
+
+
 def parse_args(argv):
     p = argparse.ArgumentParser()
     p.add_argument("--inner", action="store_true")
+    p.add_argument("--modular-source", default="", help="Explicit opt-in conversion of the calibrated R32 HiRes GLB; local candidate only")
+    p.add_argument("--modular-output", default="", help="New GLB path; never overwrites an existing file")
+    p.add_argument("--modular-fit-view", action="store_true", help="Export neutral tailoring proxy view instead of default clothes")
     p.add_argument("--front", default="")
     p.add_argument("--side", default="")
     p.add_argument("--back", default="")
@@ -3493,6 +3818,14 @@ def main():
     else:
         argv = argv[1:]
     args = parse_args(argv)
+    if args.modular_source or args.modular_output or args.modular_fit_view:
+        if args.inner or not args.modular_source or not args.modular_output or not args.user_consented:
+            raise SystemExit("Modular candidate requires --modular-source, --modular-output and --user-consented; no active asset is modified")
+        try:
+            print(json.dumps(build_modular_hires(args.modular_source, args.modular_output, fit_view=args.modular_fit_view), indent=2))
+        except Exception as exc:
+            raise SystemExit(f"Modular candidate failed: {exc}") from exc
+        return
     if args.inner:
         inner_main(args)
     else:

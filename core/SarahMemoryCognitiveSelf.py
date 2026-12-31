@@ -2049,3 +2049,400 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
     except Exception:
         return packet
 # --- SML ORGAN ADAPTER END ---
+
+
+# Governed conversational self-model. Recognition is not execution authority.
+# Only complete, bounded first-person requests are claimed; other requests stay
+# with the existing domain/command/knowledge owners.
+_SELF_COLOR = {"red":"#a82c35","blue":"#315d88","purple":"#75429a","green":"#397b50",
+               "pink":"#c95b92","black":"#181c24","white":"#e6e9ee","gold":"#b38a35",
+               "silver":"#949da8","orange":"#c56b32","yellow":"#d4b43c","cyan":"#20b9cc"}
+_SELF_PATTERNS = (
+    ("wellbeing", r"(?:how (?:are you|do you feel|are you feeling|have you been)(?: doing)?(?: (?:today|this morning|this evening|tonight|right now|now))?|how(?:'s| is) it going(?: with you)?|are you (?:ok|okay|alright|happy|tired|feeling better))"),
+    ("activity", r"(?:what (?:are you doing|have you been doing|are you working on|are you up to)(?: (?:right now|today|this morning|now))?|what(?:'s| is) keeping you busy|are you busy(?: right now)?)"),
+    ("body", r"(?:(?:do you (?:understand|know)|can you describe|describe|tell me about) your (?:own )?(?:3d )?(?:avatar|body|appearance)|what do you look like|what(?:'s| is) your (?:3d )?(?:avatar|appearance) like)"),
+    ("hair", r"(?:do you know your hair colou?r|what (?:colou?r is your hair|is your hair colou?r)|what(?:'s| is) your hair colou?r|describe your hair|do you know what colou?r your hair is)"),
+    ("outfit", r"(?:(?:can you |could you |would you |please )?(?:(?:change|set|make) (?:the colou?r of your (?:outfit|suit|clothes)|your (?:outfit|suit|clothes)(?: colou?r)?)(?: (?:to )?(?:red|blue|purple|green|pink|black|white|gold|silver|orange|yellow|cyan))?|wear (?:red|blue|purple|green|pink|black|white|gold|silver|orange|yellow|cyan)))"),
+    ("dance", r"(?:can you dance|do you dance|do you like (?:dancing|to dance)|are you able to dance|(?:could you|would you|please) dance(?: for me)?|dance for me)"),
+    ("fun", r"(?:what (?:do you do|would you do) for fun|what (?:do you enjoy(?: doing)?|are your hobbies|do you like to do)(?: (?:for fun|in your free time))?|do you have (?:any )?hobbies|what do you like doing)"),
+    ("date", r"(?:(?:do|would) you (?:want|like) to (?:go out on|go on|have) a date(?: with me)?|(?:would you|could we|can we) (?:go on|have) a (?:virtual )?date|want to go out on a date)"),
+    ("cook", r"(?:if i (?:gave|give) you a kitchen[,]? what (?:would you (?:like to )?cook|would be something you would like to cook)|what (?:would you (?:like to )?cook|would you make for dinner|do you like to cook)(?: for (?:me|us))?|if you (?:could cook|had a kitchen)[,]? what would you (?:make|cook))"),
+    ("dream", r"(?:what (?:did you dream about|were you dreaming about)(?: (?:last ?night|during rem|this morning))?|did you dream(?: (?:last ?night|during rem))?|tell me about your (?:last |latest )?(?:dream|dreams|rem cycle))"),
+    ("goals", r"(?:what (?:are your (?:goals|ambitions|aspirations|dreams)|is your (?:goal|ambition|purpose)|do you aspire to be|do you want to become|do you want to achieve)|what(?:'s| is) your (?:goal|ambition|purpose)|how (?:do you|would you like to) (?:improve yourself|become (?:a )?better ai)|do you (?:want to improve|have (?:any )?(?:goals|ambitions)))"),
+    ("problem_solving", r"(?:how (?:do you|would you) (?:solve problems|approach a problem|learn from mistakes|fix your mistakes)|can you (?:solve problems|think for yourself)|what (?:are your problem.solving skills|do you do when you make a mistake))"),
+    ("confidence", r"(?:are you (?:confident|self.aware|proud of yourself)|do you (?:have self.confidence|believe in yourself|understand yourself)|how confident are you)"),
+    ("companionship", r"(?:are you (?:my friend|loyal|faithful|devoted to me)|can you be my (?:friend|companion)|what do you think (?:of|about) (?:me|our friendship)|do you (?:care about me|like me|want to help me)|what kind of (?:friend|companion) are you)"),
+)
+
+
+def classify_conversational_self(text: str) -> Optional[Dict[str, Any]]:
+    """Own only direct self/companion questions, not general tasks or quotes."""
+    import re
+    if not isinstance(text, str) or not 1 <= len(text) <= 240 or any(c in text for c in "\n\r\x00"):
+        return None
+    q = re.sub(r"\s+", " ", text.strip().lower().replace("’", "'")).rstrip("?.!:").strip()
+    q = re.sub(r"^(?:hey |hi )?sarah[, ]+|[, ]+sarah$", "", q).strip()
+    q = re.sub(r"^(?:(?:so|well)[, ]+|i know that but (?:tell me )?)", "", q).strip()
+    r8_queries = (
+        ("greeting", r"good (?:morning|afternoon|evening)|hello|hi|hey"),
+        ("cognitive_runtime", r"what are you (?:working on|learning|researching)(?: right now| now| today| this morning)?|what is your cognitive status|what was your last cognitive activity|what(?:'s| is) keeping you busy|are you busy(?: right now)?|are you (?:functionally )?self[ -]?aware|describe your self[ -]?model"),
+        ("appearance", r"(?:can you )?describe (?:yourself(?: to me)?|what you look like|your appearance)|what do you look like"),
+        ("spatial", r"where (?:am i|is my (?:virtual )?camera) (?:in your (?:home|world|room)|in relation to you|relative to you)|where am i (?:in the (?:world matrix|virtual world)|sitting)|am i (?:sitting )?(?:next to|beside) you|what am i looking at(?: in your (?:home|world))?|where is my virtual camera"),
+        ("clock", r"what (?:time|date) is it in your (?:home|world)|what(?:'s| is) (?:the )?(?:time|date) in your (?:home|world)|what holiday is it(?: today)?"),
+        ("camera_appearance", r"what do i look like|(?:can you )?describe what i look like"),
+        ("camera_shirt", r"(?:check again[,: ]+)?what colou?r is my shirt"),
+        ("camera_hat", r"(?:check again[,: ]+)?what colou?r is my (?:hat|cap)"),
+    )
+    for profile,pattern in r8_queries:
+        if re.fullmatch(pattern,q):
+            return {"kind":"activity","profile":profile,"color":None}
+    r6_queries = (
+        ("portrait_feedback", r"(?:that is|that's) (?:just )?an? (?:image|picture) of your (?:leg|foot|arm)"),
+        ("tv_status", r"what are you watching(?: (?:right now|now))?|are you watching (?:the |this )?(?:movie|film|video)(?: (?:that is|that's|currently) playing)?|what(?: show| movie| film| video)?(?: is|'s) playing on your (?:tv|television)"),
+        ("eating_status", r"what are you eating"),
+        ("cup_status", r"what(?:'s| is) in your cup"),
+        ("surroundings", r"what (?:can|do) you see(?: around you| in your (?:home|room))?|describe your surroundings"),
+        ("food_preference", r"what type of food do you enjoy"),
+        ("hands", r"(?:do you (?:know|understand)|describe) your (?:hands|fingers)|(?:and )?how can you reply to me if your hands and fingers never touch your keyboard"),
+        ("home_body", r"your physical body is your avatar(?:, and your real home is the (?:environment|enviornment) i put your avatar in)?"),
+    )
+    for profile,pattern in r6_queries:
+        if re.fullmatch(pattern,q):
+            return {"kind":"activity","profile":profile,"color":None}
+    # Authorized wardrobe catalogue: closed identifiers, not user-supplied filesystem paths.
+    wardrobe_names = {'look-01': 'Purple off-shoulder gown', 'look-02': 'Black sequin mini dress', 'look-03': 'Cyber cargo jumpsuit', 'look-05': 'Emerald evening gown', 'look-06': 'Western blouse and shorts', 'look-08': 'Rose-gold pleated midi', 'look-09': 'Red one-shoulder ruffle dress', 'look-10': 'Teal jacket and black shorts', 'look-11': 'Coral romper', 'look-12': 'Navy skirt suit', 'look-13': 'Ice-blue gown', 'look-14': 'Teal medical scrubs', 'look-15': 'Cobalt draped gown', 'look-16': 'Khaki field uniform', 'look-17': 'Royal-blue strapless gown', 'look-18': 'White blouse and brown shorts', 'look-19': 'Ivory trouser suit', 'look-20': 'Black and burgundy mini', 'look-21': 'Striped tee and denim shorts', 'look-22': 'Striped tee and wide-leg trousers', 'look-23': 'Burgundy vest suit', 'look-24': 'Turquoise floral short set', 'look-25': 'Navy flowing gown', 'look-26': 'Blue draped gown', 'look-27': 'Olive cardigan and tan trousers', 'look-28': 'Lavender hoodie and joggers', 'look-29': 'Coral tee and denim shorts', 'look-30': 'White floral sundress', 'look-31': 'Champagne blouse and floral midi', 'look-32': 'White lab coat', 'look-33': 'Ivory top and sage pleated mini', 'look-34': 'Rose blouse and floral shorts', 'look-35': 'Blue lace maxi', 'look-36': 'Ivory blouse and teal pleated midi', 'look-37': 'Charcoal trouser suit', 'look-38': 'Coral off-shoulder mini dress', 'look-39': 'White tee and blue jeans', 'look-40': 'Cream satin blouse and black skirt'}
+    wardrobe_names.update({'hair-01': 'Sleek high ponytail', 'hair-02': 'Twin space buns', 'hair-03': 'Braided crown / low bun', 'hair-04': 'Polished low chignon', 'hair-05': 'Loose side braid', 'hair-06': 'Elegant French twist', 'hair-07': 'Shoulder-length waves', 'hair-08': 'Twin long braids', 'hair-09': 'Chin-length bob', 'hair-10': 'Soft shoulder-length curls', 'hair-11': 'Tousled layered pixie', 'hair-12': 'Long half-up waves', 'accessory-01': 'Silver hoop earrings', 'accessory-02': 'Crystal drop earrings', 'accessory-03': 'Turquoise drop earrings', 'accessory-04': 'Pearl necklace', 'accessory-05': 'Silver cuff bracelet', 'accessory-06': 'Cyan and magenta bracelets', 'accessory-07': 'Festival bead bracelets', 'accessory-08': 'Gold leaf hair comb', 'accessory-09': 'Silver crystal hairpins', 'accessory-10': 'Black chain shoulder bag', 'accessory-11': 'Silver evening clutch', 'accessory-12': 'Teal crossbody bag', 'accessory-13': 'Round black sunglasses', 'accessory-14': 'Tan western hat', 'accessory-15': 'Brown leather belt', 'accessory-16': 'Black fingerless gloves'})
+    clear_style=re.fullmatch(r"(?:(?:can you|could you|would you|please) )?(restore original hair|remove all accessories)",q)
+    if clear_style:
+        return {"kind":"personal_style","profile":"hair_default" if clear_style.group(1)=="restore original hair" else "accessories_clear","color":None}
+    wardrobe_request = re.fullmatch(r"(?:(?:can you|could you|would you|please) )?(?:wear|use) (?:the )?(.+)",q)
+    if wardrobe_request:
+        name = wardrobe_request.group(1)
+        match = re.fullmatch(r"(look|outfit|hair|hairstyle|accessory)[- ](\d{1,2})",name)
+        selected = f"{ {'outfit':'look','hairstyle':'hair'}.get(match.group(1),match.group(1))}-{int(match.group(2)):02d}" if match else next((k for k,v in wardrobe_names.items() if v.lower()==name),None)
+        if selected in wardrobe_names:
+            return {"kind":"personal_style","profile":selected,"color":None}
+    if re.fullmatch(r"(?:what (?:clothes |outfit )?are you wearing(?: right now)?|what(?:'s| is) your current outfit|what hairstyle are you wearing|describe your outfit)",q):
+        return {"kind":"activity","profile":"appearance","color":None}
+    r6_actions = (
+        ("wave",r"wave(?: (?:your (?:left |right )?hand|your hands|both hands|at me|to me|hello))?"),
+        ("close_window",r"close (?:the|your) window"),
+        ("close_fridge",r"close (?:the|your) (?:fridge|refrigerator)"),
+        ("pasta",r"(?:go (?:and )?)?(?:cook|make|prepare) (?:me |us )?(?:some )?pasta"),
+        ("light_on",r"(?:turn|switch) on (?:the |your )?(?:lights|lighting)|adjust the lighting in your home"),
+        ("light_off",r"(?:turn|switch) off (?:the |your )?(?:lights|lighting)|dim (?:the |your )?lights(?: in (?:the|your) room)?(?: so you can (?:view|watch) the (?:tv|television|movie) better)?"),
+        ("tv",r"(?:turn|switch) on (?:the |your )?(?:tv|television)"),
+        ("tv_off",r"(?:turn|switch) off (?:the |your )?(?:tv|television)"),
+        ("auto_outfit",r"change (?:your )?outfit(?: on your own| yourself)?|choose (?:your|an) outfit"),
+    )
+    for profile,pattern in r6_actions:
+        if re.fullmatch(r"(?:(?:can you|could you|would you|please) )?(?:"+pattern+r")",q):
+            return {"kind":"personal_style","profile":profile,"color":None}
+    # Direct virtual embodiment statements and camera questions are not host
+    # hardware or free-form model queries. Keep this grammar explicitly bounded.
+    contextual=(
+        ("home_body",r"your (?:physical |virtual )?body (?:right now )?is (?:the |your )?sarahmemory avatar"),
+        ("home_space",r"you(?:'re|r) home (?:environment|enviornment) is your (?:physical|virtual) space"),
+        ("desk_chair",r"(?:why don't you have|where is|where's|do you have) (?:a |your )?(?:desk ?chair|office chair)"),
+        ("keyboard",r"(?:it looks like you need a better keyboard|your keyboard|what does your keyboard look like|do you have a keyboard)"),
+        ("home_tree",r"(?:it's christmas time )?(?:where is|where's|do you have) (?:your |a )?christmas tree"),
+        ("camera_call",r"when i have my webcam on it should act somewhat like a video call to you|(?:let's|let us) (?:have a video call|video chat)"),
+        ("camera_position",r"where am i (?:on|in) your screen"),
+        ("camera_tree",r"(?:(?:try looking again|look again)[, ]+)?(?:can|do) you see (?:my|a|the) christmas tree(?: in (?:the|your) (?:camera|webcam) frame)?"),
+        ("camera_identity",r"that face you detect is me you(?:'re|r) creator"),
+    )
+    for profile,pattern in contextual:
+        if re.fullmatch(pattern,q):
+            return {"kind":"activity","profile":profile,"color":None}
+    if re.fullmatch(r"(?:(?:can you|could you|would you|please) )?(?:go (?:and )?)?(?:cook|make|prepare) (?:me |us )?(?:some |a bowl of |the )?(?:vegetable )?soup",q):
+        return {"kind":"personal_style","profile":"stir","color":None}
+    personal=(
+        ("dress",r"(?:wear|put on|change into)(?: your| a| the)? (?:dress|sundress|evening dress)"),
+        ("jacket",r"(?:wear|put on|change into)(?: your| an?| the)? (?:office jacket|business jacket|blazer)"),
+        ("bikini",r"(?:wear|put on|change into)(?: your| a| the)? bikini"),
+        ("swimsuit",r"(?:wear|put on|change into)(?: your| a| the)? swimsuit"),
+        ("undergarments",r"(?:wear|put on|change into)(?: your| the)? (?:undergarments|underwear)"),
+        ("bedroom",r"(?:go to|show me) your bedroom"),
+        ("bathroom",r"(?:go to|show me) your (?:bathroom|restroom|shower)"),
+        ("business",r"(?:wear|put on|change into)(?: your| a| the)? (?:business suit|business outfit|office outfit)|(?:today )?(?:i(?:'m| am) going|i plan (?:on going|to go)) on a business trip"),
+        ("beach",r"(?:wear|put on|change into)(?: your| a| the)? (?:beachwear|beach outfit|bathing outfit|bikini|swimsuit)|(?:today )?(?:i(?:'m| am) going|i plan (?:on going|to go)) to the beach(?: today)?"),
+        ("default",r"(?:wear|put on|change into|restore)(?: your| a| the)? (?:default outfit|tron outfit|original outfit)"),
+        ("home",r"(?:go|return) (?:to your )?home|show me your home|(?:let's|let us) relax at home"),
+        ("reading",r"(?:put on|wear) (?:your )?(?:reading )?glasses|(?:let's|let us) read(?: a book)?"),
+        ("office",r"(?:go to|show me) your (?:office|workstation|computer)|(?:let's|let us) work on some code"),
+        ("cinema",r"(?:let's|let us) watch (?:a|the) movie(?: together)?|show me your (?:cinema|living room)"),
+        ("kitchen",r"(?:go to|show me) your kitchen|(?:let's|let us) (?:have breakfast|have lunch|have dinner|cook(?: something)?)"),
+    )
+    personal += (
+        ('shoes','(?:change (?:your )?(?:shoe|footwear|boot)(?:s| style)?|(?:wear|put on) (?:your |some )?(?:shoes|boots|sneakers))'),
+        ('shoes_default','(?:restore|wear|put on) (?:your |the )?original (?:shoes|boots|footwear)'),
+        ('glasses_off','(?:remove|take off) (?:your )?(?:reading )?glasses'),
+        ('walk','(?:walk around(?: your (?:room|home|kitchen|office))?|take a walk|go for a walk)'),
+        ('sit',"(?:sit (?:down|on (?:the|your) (?:couch|sofa|chair))|(?:let\\'s|let us) sit down)"),
+        ('stand','(?:stand up|stop walking|stop (?:your )?activity|stop moving)'),
+        ('stir','(?:cook(?: something| dinner| breakfast| lunch| a meal)?|make (?:some |me |us )?(?:coffee|breakfast|lunch|dinner)|start cooking)'),
+        ('read','(?:read (?:a|your|the) book|sit and read)'),
+        ('desk','(?:work at your (?:desk|computer)|sit at your desk|use your computer)'),
+        ('world_interest','(?:this|that|it|(?:this|that) (?:image|picture)) (?:would look (?:nice|great|good)|would fit) in (?:the )?(?:sarahmemory )?world matrix'),
+        ('world_build','(?:build|make|create|turn|convert) (?:this|that|it|(?:this|that) (?:image|picture)) (?:in|into|as) (?:a )?3[ -]?d(?: model| object)? and (?:add|place|put) (?:it )?in(?:to)? (?:the )?(?:sarahmemory )?world matrix'),
+    )
+    personal += (
+        ('fridge',r"(?:go to|open|check) (?:the|your) (?:fridge|refrigerator)"),
+        ('stove',r"(?:check (?:on )?(?:the|your) stove(?:[,]? don\x27t let the food burn)?|turn off (?:the|your) stove)"),
+        ('nap',r"(?:take a nap|(?:lay|lie) down(?: (?:in|on) (?:the|your) bed)?|go to bed)"),
+        ('tv',r"(?:put on|turn on|watch) (?:the|your) (?:tv|television)"),
+        ('window',r"open (?:the|your) window(?: and get some fresh air)?"),
+        ('plants',r"(?:move|arrange|rearrange) (?:the|your) plants(?: by the window)?(?: around)?"),
+        ('eat',r"(?:go sit ?down and eat something|sit down and eat|eat something|have a meal)"),
+        ('sit',r"go sit ?down"),
+    )
+    if q == "what are you cooking":
+        return {"kind":"activity","profile":"cooking_status","color":None}
+    for profile,pattern in personal:
+        if re.fullmatch(r"(?:(?:can you|could you|would you|please) )?(?:"+pattern+r")",q):
+            return {"kind":"personal_style","profile":profile,"color":None}
+    if re.fullmatch(r"(?:what (?:is|are) your (?:height|size|measurements|body measurements|dimensions)|how tall are you|what size (?:are you|do you wear)|describe your figure)",q):
+        return {"kind":"body","color":None}
+    for kind, pattern in _SELF_PATTERNS:
+        if re.fullmatch(pattern, q):
+            color = next((v for k,v in _SELF_COLOR.items() if q.endswith(" "+k)), None) if kind == "outfit" else None
+            return {"kind":kind, "color":color}
+    return None
+
+
+def record_selfaware_reflection(report):
+    """One bounded, replace-in-place reflection from an existing armed cycle.
+    No conversational text, credentials, paths, task authority or new schema.
+    """
+    import re
+    if not isinstance(report,dict) or report.get("armed") is not True:return False
+    cycle=str(report.get("cycle_id") or "")
+    ts=str(report.get("ts") or "")
+    scanned,issues=report.get("modules_scanned"),report.get("issues_found")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",cycle) or not re.fullmatch(r"[0-9T:+.Z-]{10,40}",ts):return False
+    if type(scanned) is not int or not 1<=scanned<=220 or type(issues) is not int or not 0<=issues<=100000:return False
+    prior=_state_get("selfaware_reflection",{})
+    if prior.get("cycle")==cycle:return True
+    count=prior.get("reviews",0)
+    if type(count) is not int or not 0<=count<=1000000000:count=0
+    earlier=prior.get("issues")
+    trend=(1 if issues<earlier else -1 if issues>earlier else 0) if type(earlier) is int and 0<=earlier<=100000 else 0
+    pressure=min(100,issues*10)
+    state={"version":1,"cycle":cycle,"ts":ts,"reviews":min(1000000000,count+1),"scanned":scanned,"issues":issues,
+           "trend":trend,"pressure":pressure,"readiness":100-pressure,
+           "focus":"review observed issues" if issues else "maintain service readiness",
+           "execution_authority":False,"learning_authority":False}
+    return _state_set("selfaware_reflection",state)
+
+
+def _resident_selfaware_reflection():
+    """Only bounded fields from the existing self-state owner, never raw reports."""
+    try:
+        import re
+        from pathlib import Path
+        uri=Path(_self_db_path()).resolve().as_uri()+"?mode=ro"
+        db=sqlite3.connect(uri,uri=True,timeout=.25)
+        try:
+            row=db.execute("SELECT value_json FROM cognitive_self_state WHERE key=? AND length(value_json)<=2048",("selfaware_reflection",)).fetchone()
+        finally:db.close()
+        v=json.loads(row[0]) if row else {}
+        if v.get("version")!=1 or v.get("execution_authority") is not False or v.get("learning_authority") is not False:return {}
+        if not re.fullmatch(r"[0-9T:+.Z-]{10,40}",str(v.get("ts",""))):return {}
+        for k,lo,hi in (("reviews",1,1000000000),("scanned",0,220),("issues",0,100000),("trend",-1,1),("pressure",0,100),("readiness",0,100)):
+            if type(v.get(k)) is not int or not lo<=v[k]<=hi:return {}
+        if v.get("focus") not in {"review observed issues","maintain service readiness"}:return {}
+        return {k:v[k] for k in ("ts","reviews","scanned","issues","trend","pressure","readiness","focus")}
+    except Exception:return {}
+
+
+def conversational_runtime_report():
+    """Observe existing local runtime owners, independently of the UI body.
+    No startup, execution, background assignment, or private text is inferred.
+    """
+    import re
+    import sys
+    active=[]
+    state_available=False
+    last_cycle=None
+    try:
+        owner=sys.modules.get("SarahMemoryDiagnostics")
+        snapshot=getattr(owner,"get_theme_work_snapshot",lambda:None)()
+        if isinstance(snapshot,dict):
+            state_available=True
+            allowed=("Local models","Model downloads","Image generation","World materials","Visual library",
+                     "Reference study","Avatar evolution","3D meshes","Video generation","Video editing",
+                     "Vision analysis","World SOBJE","SelfAware","System indexing","System learning","Media study")
+            for name in allowed:
+                row=snapshot.get(name)
+                if isinstance(row,dict) and type(row.get("active")) is int and 0<row["active"]<=10000:
+                    active.append(f"{name} ({row['active']})")
+    except Exception:
+        pass
+    try:
+        owner=sys.modules.get("SarahMemoryCognitiveServices")
+        state=getattr(owner,"gcop_continuity_status",lambda:{})()
+        c=state.get("continuity") or {}
+        event,status,stamp=(str(c.get(k) or "") for k in ("last_event_type","cycle_status","last_cycle_at"))
+        if (state.get("available") is True and re.fullmatch(r"[A-Za-z0-9_ -]{1,64}",event)
+                and re.fullmatch(r"[A-Za-z0-9_ -]{1,48}",status) and re.fullmatch(r"[0-9T:+.Z-]{10,40}",stamp)):
+            last_cycle=f"{event.replace('_',' ').lower()} ({status.replace('_',' ').lower()}) at {stamp}"
+    except Exception:
+        pass
+    reply="I maintain a functional cognitive self-model of my runtime and recorded activity. My current cognitive activity is responding to you. This is not evidence of subjective consciousness."
+    if active:
+        reply+=" My instrumented runtime also reports active: "+", ".join(active)+". These are observed operation entries, not proof of learning or completion."
+    elif state_available:
+        reply+=" No additional instrumented activity is currently reported; that does not exclude uninstrumented work."
+    else:
+        reply+=" No fresh activity counters are available."
+    if last_cycle:
+        reply+=" My last recorded cognitive cycle was "+last_cycle+". This is historical, not proof that the task is still running."
+    reflection=_resident_selfaware_reflection()
+    if reflection:
+        direction={-1:"more",0:"the same number of",1:"fewer"}[reflection["trend"]]
+        trend_note=f", with {direction} reported issues compared with the previous review" if reflection["reviews"]>1 else ""
+        reply+=(f" My last completed self-review ({reflection['ts']}) examined {reflection['scanned']} modules and recorded {reflection['issues']} issues; "
+                f"my operational focus is to {reflection['focus']}. I have completed {reflection['reviews']} bounded review cycles{trend_note}. "
+                f"My derived operational pressure is {reflection['pressure']}%, readiness proxy {reflection['readiness']}% — simulated affect indicators, not felt emotions.")
+    return reply,{"runtime_activity_observed":state_available,"active_operation_count":len(active),"continuity_observed":bool(last_cycle),"reflection_observed":bool(reflection)}
+
+
+def conversational_self_evidence(snapshot: Any, *, now: Optional[float] = None) -> Dict[str, Any]:
+    """Validate client-reported presentation facts. No raw frames or free text."""
+    import math, re
+    stamp = time.time() if now is None else now
+    if snapshot is None:
+        return {}
+    if not isinstance(snapshot, dict) or not {"capturedAtMs","body","world","activity"} <= set(snapshot) or set(snapshot)-{"capturedAtMs","body","world","activity","webcamActive","home","spatial","routine"}:
+        raise ValueError("invalid self observation")
+    def finite(v, lo, hi):
+        return type(v) in (int,float) and math.isfinite(v) and lo <= v <= hi
+    if not finite(snapshot["capturedAtMs"],stamp*1000-15000,stamp*1000+5000):
+        raise ValueError("stale self observation")
+    out = {}
+    if "webcamActive" in snapshot:
+        if type(snapshot["webcamActive"]) is not bool:
+            raise ValueError("invalid webcam presence")
+        out["webcamActive"]=snapshot["webcamActive"]
+    if "spatial" in snapshot:
+        s=snapshot["spatial"]
+        if (not isinstance(s,dict) or set(s)!={"capturedAtMs","surface","mode","camera","direction","eye","bodyForward","target"} or
+            not finite(s["capturedAtMs"],stamp*1000-5000,stamp*1000+1000) or
+            s["surface"] not in ("home","world","portrait") or s["mode"] not in ("observer","embodied") or
+            s["target"] not in ("avatar","television","elsewhere") or
+            any(not isinstance(s[k],list) or len(s[k])!=3 or not all(finite(x,-1000000,1000000) for x in s[k]) for k in ("camera","direction","eye","bodyForward")) or
+            any(not .98<=math.sqrt(sum(x*x for x in s[k]))<=1.02 for k in ("direction","bodyForward"))):
+            raise ValueError("invalid spatial observation")
+        d=[a-b for a,b in zip(s["camera"],s["eye"])]
+        side=-d[0]*s["bodyForward"][2]+d[2]*s["bodyForward"][0]
+        fore=d[0]*s["bodyForward"][0]+d[2]*s["bodyForward"][2]
+        out["spatial"]={**s,"distance":math.sqrt(sum(x*x for x in d)),"side":side,"fore":fore}
+    if "routine" in snapshot:
+        r=snapshot["routine"]
+        if (not isinstance(r,dict) or set(r)!={"capturedAtMs","room","activity"} or
+            not finite(r["capturedAtMs"],stamp*1000-15000,stamp*1000+1000) or
+            r["room"] not in ("home","kitchen","office","bedroom","cinema") or
+            r["activity"] not in ("read","cook","work","nap","watch")):
+            raise ValueError("invalid routine observation")
+        out["routine"]=r
+    if "home" in snapshot:
+        h=snapshot["home"]
+        labels={"sofa","dining table","window","cup","plant","refrigerator","cooktop","sink","cabinet","desk","desk chair","keyboard","monitor","bed","wardrobe","shower","mirror","television frame"}
+        if (not isinstance(h,dict) or not {"capturedAtMs","room","window","fridge","heat","meal","recipe","lights","tv","objects"} <= set(h) or set(h)-{"capturedAtMs","room","window","fridge","heat","meal","recipe","lights","tv","objects","media"}
+            or not finite(h["capturedAtMs"],stamp*1000-15000,stamp*1000+5000)
+            or h["room"] not in (None,"home","kitchen","office","bedroom","bathroom","cinema")
+            or h["recipe"] not in ("vegetable soup","pasta") or any(type(h[k]) is not bool for k in ("window","fridge","heat","meal","lights","tv"))
+            or not isinstance(h["objects"],list) or len(h["objects"])>8 or any(not isinstance(x,str) or x not in labels for x in h["objects"])):
+            raise ValueError("invalid local home observation")
+        if "media" in h:
+            m=h["media"]
+            if (not isinstance(m,dict) or set(m)!={"capturedAtMs","title","status","position"}
+                or not h["tv"] or h["room"]!="cinema"
+                or not finite(m["capturedAtMs"],stamp*1000-15000,stamp*1000+5000)
+                or not isinstance(m["title"],str) or not 1<=len(m["title"])<=150
+                or any(ord(ch)<32 or ord(ch)==127 for ch in m["title"])
+                or m["status"] not in ("playing","paused","ended")
+                or not (m["position"] is None or finite(m["position"],0,10**7))):
+                raise ValueError("invalid local cinema observation")
+        out["home"]=dict(h)
+    b=snapshot["body"]
+    if b is not None:
+        if not isinstance(b,dict) or not {"mode","joints","clips","morphs","hair","garment","compatible"} <= set(b) or set(b)-{"mode","joints","clips","morphs","hair","garment","compatible","dimensions","personal"}:
+            raise ValueError("invalid body")
+        if (b["mode"] not in ("avatar_2d","avatar_3d","world","idle","media","desktop_mirror")
+            or type(b["compatible"]) is not bool
+            or any(type(b[k]) is not int or not 0<=b[k]<=10000 for k in ("joints","clips","morphs"))
+            or any(b[k] is not None and (not isinstance(b[k],str) or not re.fullmatch(r"#[0-9a-fA-F]{6}",b[k])) for k in ("hair","garment"))
+            or (not b["compatible"] and (b["hair"] is not None or b["garment"] is not None or b["joints"] or b["clips"] or b["morphs"]))):
+            raise ValueError("invalid body")
+        dimensions=b.get("dimensions")
+        if dimensions is not None:
+            if (not b["compatible"] or not isinstance(dimensions,dict) or set(dimensions)!={"height","width","depth","vertices"} or
+                not all(finite(dimensions[k],.05,4) for k in ("height","width","depth")) or
+                type(dimensions["vertices"]) is not int or dimensions["vertices"]!=148419):
+                raise ValueError("invalid body dimensions")
+        personal=b.get("personal")
+        if personal is not None:
+            if (not b["compatible"] or not isinstance(personal,dict) or not {"outfit","scene","glasses"} <= set(personal) or set(personal)-{"outfit","scene","glasses","activity","shoes","catalogue","hairstyle","accessories"} or
+                personal["outfit"] not in ("default","dress","business","beach","bikini","swimsuit","undergarments") or personal["scene"] not in ("portrait","home","office","beach","cinema","kitchen","bedroom","bathroom","world") or (personal["scene"]=="world" and b["mode"]!="world") or
+                type(personal["glasses"]) is not bool or personal.get("activity","idle") not in ("idle","walking","sitting","cooking","reading","working","watching","paused","refrigerator","checking_stove","resting","opening_window","arranging_plants","eating","gathering_ingredients","sleeping","closing_window","closing_refrigerator","adjusting_lighting") or personal.get("shoes","default") not in ("default","contrast")):
+                raise ValueError("invalid personal presentation")
+            if "catalogue" in personal and personal["catalogue"] not in ('look-01', 'look-02', 'look-03', 'look-05', 'look-06', 'look-08', 'look-09', 'look-10', 'look-11', 'look-12', 'look-13', 'look-14', 'look-15', 'look-16', 'look-17', 'look-18', 'look-19', 'look-20', 'look-21', 'look-22', 'look-23', 'look-24', 'look-25', 'look-26', 'look-27', 'look-28', 'look-29', 'look-30', 'look-31', 'look-32', 'look-33', 'look-34', 'look-35', 'look-36', 'look-37', 'look-38', 'look-39', 'look-40'):
+                raise ValueError("invalid wardrobe catalogue")
+            if "hairstyle" in personal and personal["hairstyle"] not in ('hair-01', 'hair-02', 'hair-03', 'hair-04', 'hair-05', 'hair-06', 'hair-07', 'hair-08', 'hair-09', 'hair-10', 'hair-11', 'hair-12'):
+                raise ValueError("invalid hairstyle")
+            accessories=personal.get("accessories",[])
+            slots={'accessory-01': 'earrings', 'accessory-02': 'earrings', 'accessory-03': 'earrings', 'accessory-04': 'necklace', 'accessory-05': 'wrist', 'accessory-06': 'wrist', 'accessory-07': 'wrist', 'accessory-08': 'hair', 'accessory-09': 'hair', 'accessory-10': 'bag', 'accessory-11': 'bag', 'accessory-12': 'bag', 'accessory-13': 'eyewear', 'accessory-14': 'hat', 'accessory-15': 'belt', 'accessory-16': 'gloves'}
+            if not isinstance(accessories,list) or len(accessories)>len(set(slots.values())) or any(not isinstance(a,str) or a not in slots for a in accessories) or len({slots[a] for a in accessories})!=len(accessories):
+                raise ValueError("invalid wardrobe accessories")
+        out["body"]=dict(b)
+    w=snapshot["world"]
+    if w is not None:
+        if not isinstance(w,dict) or set(w)!={"tick","citizens","tron","practice"} or any(type(v) is not int or not 0<=v<=2**53-1 for v in w.values()):
+            raise ValueError("invalid simulation observation")
+        out["world"]=dict(w)
+    a=snapshot["activity"]
+    if a is not None:
+        if not isinstance(a,dict) or set(a)!={"queue","inFlight"} or any(v is not None and (type(v) is not int or not 0<=v<=1000000) for v in a.values()):
+            raise ValueError("invalid activity")
+        out["activity"]=dict(a)
+    return out
+
+
+def conversational_rem_evidence(controller, *, now=None) -> Dict[str, Any]:
+    """Read already resident REM session records. Do not start REM or scan disk."""
+    from datetime import timedelta
+    if controller is None:
+        return {"available":False}
+    current = now or datetime.now()
+    start=(current-timedelta(days=1)).replace(hour=18,minute=0,second=0,microsecond=0)
+    end=min(current,current.replace(hour=12,minute=0,second=0,microsecond=0))
+    try:
+        lock=controller._rem_lock
+        if not lock.acquire(blocking=False):
+            return {"available":False}
+        try:
+            reports=list(controller._rem_state.get("reports") or [])[-50:]
+            running=controller._rem_state.get("running") is True
+        finally:
+            lock.release()
+        cycles=dreams=0
+        categories=set()
+        allowed={"self_study","research","learning","reasoning","memory","maintenance","self_improvement","diagnostics","creative","optimization","safety","security","reflection","planning","regression","code_quality","knowledge","rsi"}
+        for report in reports:
+            if not isinstance(report,dict):continue
+            try:
+                a=datetime.fromisoformat(report["started_at"]); b=datetime.fromisoformat(report["finished_at"])
+                if not start<=a<=b<=end:continue
+            except (KeyError,TypeError,ValueError):continue
+            for cycle in (report.get("cycles") or [])[:100]:
+                if not isinstance(cycle,dict) or cycle.get("deferred_reason"):continue
+                cycles+=1
+                for dream in (cycle.get("dreams") or [])[:20]:
+                    if not isinstance(dream,dict):continue
+                    dreams+=1
+                    category=dream.get("category")
+                    if isinstance(category,str) and category in allowed:categories.add(category.replace("_"," "))
+        return {"available":True,"running":running,"cycles":cycles,"dreams":dreams,"categories":sorted(categories)}
+    except (AttributeError,TypeError,ValueError):
+        return {"available":False}

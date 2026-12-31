@@ -68,6 +68,7 @@ import random
 import re
 import shutil
 import threading
+import tempfile
 import zipfile
 import time
 import uuid
@@ -1662,10 +1663,16 @@ class SarahMemoryNAILDERuntime:
         if not os.path.isfile(path):
             return {"ok": False, "error": "file_not_found", "path": rel_path, "execution_authority": False}
         size = os.path.getsize(path)
-        if size > 1024 * 1024:
+        if size > _MAX_UNIVERSAL_TEXT_FILE_BYTES:
             return {"ok": False, "error": "file_too_large_for_text_read", "size": size, "execution_authority": False}
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            content = fh.read()
+        with open(path, "rb") as fh:
+            raw = fh.read(_MAX_UNIVERSAL_TEXT_FILE_BYTES + 1)
+        if len(raw) > _MAX_UNIVERSAL_TEXT_FILE_BYTES:
+            return {"ok": False, "error": "file_too_large_for_text_read", "execution_authority": False}
+        try:
+            content = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"ok": False, "error": "non_utf8_workspace_file", "execution_authority": False}
         return {"ok": True, "workspace_id": workspace_id, "path": rel_path, "content": content, "sha256": _sha256_text(content), "execution_authority": False}
 
     def save_workspace_file(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1689,16 +1696,35 @@ class SarahMemoryNAILDERuntime:
             path = self._workspace_file_path(workspace_id, rel_path)
         except Exception as exc:
             return {"ok": False, "error": str(exc), "execution_authority": False}
-        _ensure_dir(os.path.dirname(path))
         before = ""
-        if os.path.isfile(path):
-            try:
-                with open(path, "r", encoding="utf-8", errors="replace") as fh:
-                    before = fh.read()
-            except Exception:
-                before = ""
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(content)
+        temporary = None
+        try:
+            with self._lock:
+                if os.path.isfile(path):
+                    with open(path, "rb") as fh:
+                        raw = fh.read(_MAX_UNIVERSAL_TEXT_FILE_BYTES + 1)
+                    if len(raw) > _MAX_UNIVERSAL_TEXT_FILE_BYTES:
+                        return {"ok": False, "error": "existing_file_over_budget", "execution_authority": False}
+                    before = raw.decode("utf-8")
+                expected = payload.get("expected_sha256")
+                if expected is not None and expected != _sha256_text(before):
+                    return {"ok": False, "error": "workspace_revision_conflict", "sha256": _sha256_text(before), "execution_authority": False}
+                _ensure_dir(os.path.dirname(path))
+                with tempfile.NamedTemporaryFile(mode="wb", prefix=".nailde-", dir=os.path.dirname(path), delete=False) as fh:
+                    temporary = fh.name
+                    fh.write(content.encode("utf-8"))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(temporary, path)
+                temporary = None
+        except (OSError, UnicodeError) as exc:
+            return {"ok": False, "error": "workspace_save_failed", "detail": str(exc), "execution_authority": False}
+        finally:
+            if temporary:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
         record = {
             "schema": "SarahMemory.nailde.human_edit_artifact.v1",
             "workspace_id": workspace_id,
@@ -1724,12 +1750,12 @@ class SarahMemoryNAILDERuntime:
             return {"ok": False, "error": "workspace_id_required", "execution_authority": False}
         root = self._workspace_root(workspace_id)
         sandbox_root = os.path.join(root, "sandbox")
-        if not os.path.isdir(sandbox_root):
+        if not os.path.isdir(sandbox_root) or os.path.islink(sandbox_root):
             return {"ok": False, "error": "workspace_sandbox_not_found", "workspace_id": workspace_id, "execution_authority": False}
         _ensure_dir(self.exports_dir)
         safe_id = _safe_name(workspace_id, "nailde_app")
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        zip_path = os.path.join(self.exports_dir, f"{safe_id}_{stamp}.zip")
+        zip_path = os.path.join(self.exports_dir, f"{safe_id}_{stamp}_{uuid.uuid4().hex[:8]}.zip")
         candidates: List[Tuple[str, str, int]] = []
         total_bytes = 0
         for dirpath, dirnames, filenames in os.walk(sandbox_root):

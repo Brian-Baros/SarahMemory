@@ -16,29 +16,15 @@ https://store.sarahmemory.com
 ===============================================================================
 
 SarahMemoryUIupdater.py
-SarahMemory Web UI Auto Updater (PythonAnywhere, .env-driven)
+SarahMemory Web UI artifact verifier/stager (local, governed)
 
 Behavior:
-- Loads GITHUB_TOKEN (and optional UI_REPO_URL) from .env
-
-<PROJECT_ROOT>/
-data/
-ui/
-app.js
-index.html
-styles.css
-v9/          <-- built static UI (served to users)
-V9_ui_src/   <-- GitHub repo source (sarah-s-dashboard)
-
-- Clones or updates the sarah-s-dashboard repo into:
-data/ui/V9_ui_src
-
-- Runs `npm install` (first time) and `npm run build` in V9_ui_src
-- Copies the built `dist/` (or `build/`) contents into:
-data/ui/v9
-
-- Creates missing folders:
-data/ui, data/ui/v9, ui/V9_ui_src
+- Validate a checked dist/build under data/ui/V9_ui_src.
+- Verify entrypoint references, all built-in theme styles, bounded file inventory
+  and SHA-256 hashes.
+- Stage a distinct candidate under data/ui/staging, never mutate data/ui/v9.
+- Repository synchronization, installation, build execution and live promotion
+  require the existing governed execution or explicit operator workflow.
 """
 
 from __future__ import annotations
@@ -77,6 +63,11 @@ from datetime import datetime
 from pathlib import Path
 import argparse
 import re
+import hashlib
+import json
+import tempfile
+from html.parser import HTMLParser
+from urllib.parse import urlsplit, unquote
 
 # Try to load .env (if python-dotenv is available)
 try:
@@ -137,34 +128,23 @@ BACKUP_ROOT = DATA_UI_DIR / "backups"
 _NODE_CWD: Path | None = None
 
 def _detect_node_project_dir() -> Path | None:
-    """Best-effort: find the directory that contains package.json.
-
-    Supports repos that keep the React/Vite project in a nested folder.
-    """
+    """Locate a root or shallow nested Node project without descending dependencies."""
     global _NODE_CWD
-    if _NODE_CWD is not None:
+    if _NODE_CWD is not None and (_NODE_CWD / "package.json").is_file():
         return _NODE_CWD
-    try:
-        root_pkg = REPO_DIR / "package.json"
-        if root_pkg.exists():
-            _NODE_CWD = REPO_DIR
-            return _NODE_CWD
-
-        # Search shallowly (avoid crawling node_modules if present)
-        max_depth = 4
-        for pkg in REPO_DIR.rglob("package.json"):
-            try:
-                rel = pkg.relative_to(REPO_DIR)
-            except Exception:
-                continue
-            if "node_modules" in rel.parts:
-                continue
-            if len(rel.parts) <= max_depth:
-                _NODE_CWD = pkg.parent
-                return _NODE_CWD
-    except Exception:
-        pass
     _NODE_CWD = None
+    visited = 0
+    for current, dirs, files in os.walk(REPO_DIR, followlinks=False):
+        path = Path(current)
+        visited += 1
+        if visited > 256:
+            break
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in {"node_modules", "dist", "build", "assets", "public"} and not (path / d).is_symlink())
+        if len(path.relative_to(REPO_DIR).parts) >= 3:
+            dirs[:] = []
+        if "package.json" in files:
+            _NODE_CWD = path
+            return path
     return None
 
 def _mask_token(url: str) -> str:
@@ -275,49 +255,134 @@ def build_frontend(skip_build: bool = False, build_script: str = "build") -> Non
     print("[INFO] Frontend build complete.")
 
 
+# The build is a static artifact, never a repository checkout or live server tree.
 def locate_build_output(custom_build_dir: str | None = None) -> Path:
-    """
-    Locate the built static output directory (dist or build or custom) inside repo.
-
-    If the repo does not contain a Node project (no package.json), we will:
-      1) Prefer a prebuilt dist/ or build/ directory if present
-      2) Otherwise treat the repo root as static output if it contains index.html
-    """
-    candidates: list[Path] = []
-
-    node_cwd = _detect_node_project_dir()
-    base = node_cwd if node_cwd is not None else REPO_DIR
-
+    source = SRC_DIR.absolute()
+    if source.resolve() != source or not source.is_dir():
+        raise ValueError("Source directory must be an existing, non-redirected checkout")
+    project = _detect_node_project_dir() or source
     if custom_build_dir:
-        candidates.append(base / custom_build_dir)
+        rel = Path(custom_build_dir)
+        if rel.is_absolute() or ".." in rel.parts or rel == Path("."):
+            raise ValueError("Build directory must be a child of the source checkout")
+        candidates = [project / rel]
+    else:
+        candidates = [project / "dist", project / "build", source / "dist", source / "build"]
+    for candidate in candidates:
+        if candidate.resolve() != candidate.absolute():
+            raise ValueError("Redirected build directory refused")
+        if source in candidate.parents and candidate.is_dir() and (candidate / "index.html").is_file():
+            return candidate
+    raise FileNotFoundError("No built index.html in a source dist/build directory; run npm run build:checked first")
 
-    # Standard Vite/Lovable output
-    candidates.append(base / DEFAULT_BUILD_DIR_NAME)
-    # Standard CRA output
-    candidates.append(base / "build")
 
-    # Also consider dist/build at repo root (in case base is nested or node_cwd is None)
-    if base != REPO_DIR:
-        candidates.append(REPO_DIR / DEFAULT_BUILD_DIR_NAME)
-        candidates.append(REPO_DIR / "build")
+_THEME_FILES = {"Dark_Theme.css", "Light_Theme.css", "Matrix_Theme.css", "Tron.css",
+                "HAL2000_Theme.css", "Skynet_Theme.css", "Vibrant_Theme.css",
+                "WarGames_Theme.css", "HackThePlanet_Theme.css"}
+_MAX_ARTIFACT_BYTES = 256 * 1024 * 1024
+_MAX_ARTIFACT_FILES = 4096
+_SAFE_SUFFIXES = {".html", ".js", ".mjs", ".css", ".json", ".png", ".jpg", ".jpeg", ".webp",
+                  ".gif", ".ico", ".svg", ".avif", ".woff", ".woff2", ".ttf", ".otf", ".txt",
+                  ".wasm", ".glb", ".gltf", ".bin", ".mp3", ".wav", ".ogg", ".mp4", ".webm"}
 
-    for c in candidates:
-        if c.exists() and c.is_dir():
-            print(f"[INFO] Using build output from: {c}")
-            return c
+def _artifact_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
-    # Static-site fallback: deploy repo root if it looks like a static UI
-    static_index = REPO_DIR / "index.html"
-    if static_index.exists():
-        print(f"[INFO] No dist/build directory found; deploying static files from repo root: {REPO_DIR}")
-        return REPO_DIR
+class _IndexReferences(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.references = []
+        self.modules = 0
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "script" and values.get("src"):
+            self.references.append(values["src"])
+            if values.get("type") == "module":
+                self.modules += 1
+        if tag == "link" and values.get("href") and values.get("rel", "").lower() in {"stylesheet", "icon", "preload", "modulepreload"}:
+            self.references.append(values["href"])
 
-    raise FileNotFoundError(
-        "Could not find build output directory. "
-        "Expected one of: "
-        + ", ".join(str(c) for c in candidates)
-        + " (or index.html at repo root for static deployment)"
-    )
+def inspect_build(build_dir: Path) -> dict:
+    """Bounded, read-only verification of actual files and entrypoint references."""
+    root = build_dir.absolute()
+    source = SRC_DIR.absolute()
+    if root.resolve() != root or source not in root.parents or not root.is_dir():
+        raise ValueError("Artifact must be a non-redirected subdirectory of the source checkout")
+    files = {}
+    total = 0
+    directories = 0
+    for current, dirs, names in os.walk(root, followlinks=False):
+        folder = Path(current)
+        directories += 1
+        if directories + len(dirs) > 512 or len(folder.relative_to(root).parts) > 12:
+            raise ValueError("Artifact directory budget exceeded")
+        dirs.sort()
+        for name in dirs:
+            path = folder / name
+            if name.startswith(".") or name in {"node_modules", "src", "core"} or path.resolve() != path.absolute():
+                raise ValueError("Non-artifact or redirected directory: " + name)
+        for name in sorted(names):
+            path = folder / name
+            rel = path.relative_to(root).as_posix()
+            if (path.resolve() != path.absolute() or not path.is_file() or name.startswith(".")
+                    or path.suffix.lower() not in _SAFE_SUFFIXES or name.lower() in {"package.json", "package-lock.json", "runtime-config.js"}):
+                raise ValueError("Non-artifact or redirected file: " + rel)
+            size = path.stat().st_size
+            total += size
+            if len(files) >= _MAX_ARTIFACT_FILES or total > _MAX_ARTIFACT_BYTES:
+                raise ValueError("Artifact exceeds staging budget")
+            files[rel] = {"size": size, "sha256": _artifact_hash(path)}
+    if "index.html" not in files or files["index.html"]["size"] > 1024 * 1024:
+        raise ValueError("Missing or oversized entrypoint")
+    parser = _IndexReferences()
+    parser.feed((root / "index.html").read_text(encoding="utf-8"))
+    if not parser.modules:
+        raise ValueError("No production module entrypoint")
+    for reference in parser.references:
+        parts = urlsplit(reference)
+        if reference == "/api/ui/runtime-config.js" or parts.scheme == "data":
+            continue
+        if parts.scheme or parts.netloc:
+            raise ValueError("Entrypoint uses external executable or stylesheet dependency")
+        name = unquote(parts.path).lstrip("/")
+        if name.startswith("./"):
+            name = name[2:]
+        if name not in files:
+            raise ValueError("Entrypoint references missing artifact: " + name)
+    if not all("themes/" + name in files for name in _THEME_FILES):
+        raise ValueError("One or more built-in theme style files are missing")
+    return {"schema": "SarahMemory.ui_artifact.v1", "file_count": len(files),
+            "size_bytes": total, "files": files, "execution_authority": False,
+            "live_deployment": False}
+
+def stage_build(build_dir: Path) -> Path:
+    """Prepare an independently checked candidate without changing the active UI."""
+    manifest = inspect_build(build_dir)
+    stage_root = DATA_UI_DIR / "staging"
+    if stage_root.resolve() != stage_root.absolute():
+        raise ValueError("Redirected staging directory refused")
+    stage_root.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix="ui_", dir=stage_root))
+    try:
+        candidate = stage / "dist"
+        for name, info in manifest["files"].items():
+            target = candidate / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source = build_dir / name
+            if source.resolve() != source.absolute():
+                raise ValueError("Artifact changed during staging")
+            shutil.copyfile(source, target)
+            if target.stat().st_size != info["size"] or _artifact_hash(target) != info["sha256"]:
+                raise ValueError("Staged artifact hash mismatch: " + name)
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+        return stage
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        raise
 
 
 def backup_existing_target(skip_backup: bool = False) -> None:
@@ -363,75 +428,26 @@ def clear_src_dir() -> None:
 # ---------------------------------------------------------------------------
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="SarahMemory Web UI Updater (using .env, V8/V9_ui_src layout)"
-    )
-    parser.add_argument(
-        "--skip-install",
-        action="store_true",
-        help="Skip 'npm install' even if node_modules is missing."
-    )
-    parser.add_argument(
-        "--skip-build",
-        action="store_true",
-        help="Skip 'npm run build' (useful if build is done elsewhere)."
-    )
-    parser.add_argument(
-        "--skip-backup",
-        action="store_true",
-        help="Skip backup of existing UI (data/ui/v9)."
-    )
-    parser.add_argument(
-        "--build-script",
-        default="build",
-        help="Name of npm build script (default: build)."
-    )
-    parser.add_argument(
-        "--build-dir",
-        default=None,
-        help="Override build output directory name (e.g., 'dist', 'build')."
-    )
-
+    parser = argparse.ArgumentParser(description="SarahMemory governed UI artifact staging (no live writes)")
+    parser.add_argument("--skip-install", action="store_true", help="Compatibility option; staging never installs dependencies.")
+    parser.add_argument("--skip-build", action="store_true", help="Compatibility option; staging uses an existing checked build.")
+    parser.add_argument("--skip-backup", action="store_true", help="Compatibility option; staging never overwrites the live UI.")
+    parser.add_argument("--build-script", default="build", help="Compatibility option; execute reviewed build scripts separately.")
+    parser.add_argument("--build-dir", default=None, help="Built artifact directory relative to the source checkout.")
+    parser.add_argument("--verify-only", action="store_true", help="Validate artifact without staging or writing files.")
     args = parser.parse_args()
-
-    print("============================================================")
-    print("         SarahMemory AiOS v9.0.0 Web UI Updater             ")
-    print("============================================================")
-    print(f"[INFO] BASE_DIR    = {BASE_DIR}")
-    print(f"[INFO] DATA_UI_DIR = {DATA_UI_DIR}")
-    print(f"[INFO] SRC_DIR     = {SRC_DIR}")
-    print(f"[INFO] TARGET_DIR  = {TARGET_DIR}")
-    print(f"[INFO] REPO_DIR    = {REPO_DIR}")
-    print(f"[INFO] REPO_URL    = {_mask_token(REPO_URL)}")
-    print("------------------------------------------------------------")
-
     try:
-        ensure_base_dirs()
-        ensure_repo()
-        ensure_node_modules(skip_install=args.skip_install)
-        build_frontend(skip_build=args.skip_build, build_script=args.build_script)
-        build_dir = locate_build_output(custom_build_dir=args.build_dir)
-
-        backup_existing_target(skip_backup=args.skip_backup)
-        clear_target_dir()
-        deploy_build(build_dir)
-
-        # After a successful deployment, reclaim space by wiping the
-        # source checkout (V9_ui_src). On the next run the repo will
-        # simply should be cloned again if needed but doesn't.
-        # 'OPTIONAL' just remove the '#' on Line 475 but if you do you have to manually download the SRC each time
-        # you update as of 12/24/2025
-        
-        #clear_src_dir()
-
-        print("\n[OK] Web UI update finished successfully.")
+        build = locate_build_output(args.build_dir)
+        if args.verify_only:
+            manifest = inspect_build(build)
+            print(json.dumps({k:v for k,v in manifest.items() if k != "files"}, sort_keys=True))
+        else:
+            stage = stage_build(build)
+            print(f"[OK] Verified candidate staged: {stage}")
+        print("[INFO] Active UI unchanged; authenticated promotion remains required.")
         return 0
-
-    except subprocess.CalledProcessError as e:
-        print(f"\n[ERROR] Command failed: {e.cmd} (exit code {e.returncode})")
-        return e.returncode
-    except Exception as e:
-        print(f"\n[ERROR] Unexpected error: {e}")
+    except Exception as exc:
+        print(f"[ERROR] UI artifact not staged: {exc}")
         return 1
 
 

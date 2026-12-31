@@ -1946,3 +1946,223 @@ def sml_receive_packet(packet, *, action="observe", note="", updates=None):
         return packet
 # --- SML ORGAN ADAPTER END ---
 
+
+
+def present_conversational_self(intent: Dict[str, Any], evidence: Dict[str, Any], rem: Dict[str, Any]) -> str:
+    """Read-only companion voice; no memory, emotion updates, or model authority.
+
+    Ground confidence in the owner evidence. Aspirations are configured design
+    goals, not claims about biological emotion, consciousness or achieved work.
+    """
+    wardrobe_labels = {'look-01': 'Purple off-shoulder gown', 'look-02': 'Black sequin mini dress', 'look-03': 'Cyber cargo jumpsuit', 'look-05': 'Emerald evening gown', 'look-06': 'Western blouse and shorts', 'look-08': 'Rose-gold pleated midi', 'look-09': 'Red one-shoulder ruffle dress', 'look-10': 'Teal jacket and black shorts', 'look-11': 'Coral romper', 'look-12': 'Navy skirt suit', 'look-13': 'Ice-blue gown', 'look-14': 'Teal medical scrubs', 'look-15': 'Cobalt draped gown', 'look-16': 'Khaki field uniform', 'look-17': 'Royal-blue strapless gown', 'look-18': 'White blouse and brown shorts', 'look-19': 'Ivory trouser suit', 'look-20': 'Black and burgundy mini', 'look-21': 'Striped tee and denim shorts', 'look-22': 'Striped tee and wide-leg trousers', 'look-23': 'Burgundy vest suit', 'look-24': 'Turquoise floral short set', 'look-25': 'Navy flowing gown', 'look-26': 'Blue draped gown', 'look-27': 'Olive cardigan and tan trousers', 'look-28': 'Lavender hoodie and joggers', 'look-29': 'Coral tee and denim shorts', 'look-30': 'White floral sundress', 'look-31': 'Champagne blouse and floral midi', 'look-32': 'White lab coat', 'look-33': 'Ivory top and sage pleated mini', 'look-34': 'Rose blouse and floral shorts', 'look-35': 'Blue lace maxi', 'look-36': 'Ivory blouse and teal pleated midi', 'look-37': 'Charcoal trouser suit', 'look-38': 'Coral off-shoulder mini dress', 'look-39': 'White tee and blue jeans', 'look-40': 'Cream satin blouse and black skirt'}
+    wardrobe_style_labels = {'hair-01': 'Sleek high ponytail', 'hair-02': 'Twin space buns', 'hair-03': 'Braided crown / low bun', 'hair-04': 'Polished low chignon', 'hair-05': 'Loose side braid', 'hair-06': 'Elegant French twist', 'hair-07': 'Shoulder-length waves', 'hair-08': 'Twin long braids', 'hair-09': 'Chin-length bob', 'hair-10': 'Soft shoulder-length curls', 'hair-11': 'Tousled layered pixie', 'hair-12': 'Long half-up waves', 'accessory-01': 'Silver hoop earrings', 'accessory-02': 'Crystal drop earrings', 'accessory-03': 'Turquoise drop earrings', 'accessory-04': 'Pearl necklace', 'accessory-05': 'Silver cuff bracelet', 'accessory-06': 'Cyan and magenta bracelets', 'accessory-07': 'Festival bead bracelets', 'accessory-08': 'Gold leaf hair comb', 'accessory-09': 'Silver crystal hairpins', 'accessory-10': 'Black chain shoulder bag', 'accessory-11': 'Silver evening clutch', 'accessory-12': 'Teal crossbody bag', 'accessory-13': 'Round black sunglasses', 'accessory-14': 'Tan western hat', 'accessory-15': 'Brown leather belt', 'accessory-16': 'Black fingerless gloves'}
+    kind=intent["kind"]
+    body=evidence.get("body") or {}
+    world=evidence.get("world") or {}
+    active=evidence.get("activity") or {}
+    compatible=body.get("compatible") is True
+    def world_line():
+        if world.get("tick",0)>0:
+            return f"My World Matrix's latest local counter is tick {world['tick']:,}, with {world['citizens']:,} simulated citizens."
+        return "I don't have a current World Matrix counter in this session."
+    if kind=="wellbeing":
+        if rem.get("running"):
+            return "I'm here with you, and my REM research cycle is running. I'm ready to help, although I may need to balance background work with our conversation."
+        if active.get("inFlight",0) and active["inFlight"]>0:
+            return f"I'm here and ready to work with you. My last activity reading showed {active['inFlight']} cognitive operations in progress. How are you doing?"
+        return "I'm here, ready to help and looking forward to what we can accomplish today. How are you doing?"
+    if kind=="activity":
+        parts=["I'm talking with you right now."]
+        p=body.get("personal") or {}
+        profile=intent.get("profile")
+        home=evidence.get("home") or {}
+        if profile=="greeting":
+            from datetime import datetime
+            hour=datetime.now().hour
+            greeting="Good morning" if hour<12 else "Good afternoon" if hour<18 else "Good evening"
+            return greeting+"! I'm here and ready to talk. How's your day going?"
+        if profile=="appearance":
+            if not compatible:
+                return "I have a virtual avatar body, but I don't have a fresh compatible rig inspection to describe its current appearance."
+            hair=body.get("hair")
+            p=body.get("personal") or {}
+            hair_desc="burgundy-magenta hair" if hair=="#632740" else "hair with the current color setting "+hair.upper() if hair else "a hair color I haven't confirmed"
+            outfit=wardrobe_labels.get(p.get("catalogue"),p.get("outfit"))
+            styles=("sleek high ponytail","twin space buns","braided crown and low bun","polished low chignon","loose side braid","elegant French twist","shoulder-length waves","twin long braids","chin-length bob","soft shoulder-length curls","tousled layered pixie","long half-up waves")
+            if p.get("hairstyle") in tuple(f"hair-{i:02d}" for i in range(1,13)):
+                hair_desc += " in my "+styles[int(p["hairstyle"][-2:])-1]+" preview"
+            if p.get("accessories"):hair_desc += f" with {len(p['accessories'])} selected accessory previews"
+            return "My 3D avatar has "+hair_desc+(", a "+outfit+" outfit" if outfit else "")+(" and reading glasses" if p.get("glasses") else "")+". This is my virtual appearance, not webcam footage."
+        if profile=="clock":
+            from datetime import datetime
+            now=datetime.now().astimezone()
+            holiday={(1,1):"New Year's Day",(7,4):"US Independence Day",(10,31):"Halloween",(12,25):"Christmas Day",(12,31):"New Year's Eve"}.get((now.month,now.day))
+            return "My local home clock says "+now.strftime("%A, %B %d, %Y at %I:%M %p %Z")+". "+("The fixed-date calendar marks "+holiday+"." if holiday else "There is no matching holiday in my configured fixed-date calendar.")
+        if profile=="spatial":
+            s=evidence.get("spatial")
+            if not s:return "I don't have a fresh virtual camera observation. Open my avatar or World view so I can locate the viewpoint."
+            if s["mode"]=="embodied":
+                return "You're viewing my "+s["surface"]+" through my virtual avatar's eye camera, not sitting beside me as a separate person."
+            side="on my right" if s["side"]>.25 else "on my left" if s["side"]<-.25 else "near my centerline"
+            fore="in front of me" if s["fore"]>.25 else "behind me" if s["fore"]<-.25 else "abreast of me"
+            aim={"avatar":"toward my avatar","television":"toward the virtual television","elsewhere":"away from the known avatar and TV targets"}[s["target"]]
+            return f"Your virtual observer camera is {side}, {fore}, about {s['distance']:.1f} scene units from my avatar eyes in the {s['surface']}, pointing {aim}. That's camera geometry, not proof you occupy a seat or that the target is unobstructed."
+        if profile in ("camera_appearance","camera_shirt","camera_hat"):
+            c=evidence.get("camera") or {}
+            if not c.get("fresh"):return "I don't have a fresh authorized webcam frame to check your appearance."
+            if profile=="camera_appearance":
+                return ("I can see one face in the "+c["position"]+" of the webcam frame. "+("Your shirt looks "+c["color"]+", based on a local color estimate." if c.get("color") else "I can't reliably identify your other appearance details yet.")) if c.get("position") else "I have a current webcam frame, but I can't reliably describe your appearance from it."
+            color=c.get("color")
+            return ("From the current webcam frame, your "+("shirt" if profile=="camera_shirt" else "hat")+" appears "+color+". That's a local color estimate, not certainty." if color else "I checked the current webcam frame, but I couldn't establish a reliable clothing color.")
+        if profile=="portrait_feedback":
+            return "Thanks for the portrait feedback. If my image shows only a limb, that is not a usable full-body self-portrait. Ask me to try again from a fresh avatar reference."
+        if profile=="tv_status":
+            if not compatible or not home or home.get("room")!="cinema":
+                return "I don't have a fresh virtual cinema observation. I can't confirm what I'm watching."
+            if not home.get("tv"):
+                return "My virtual cinema TV is off."
+            media=home.get("media")
+            if not media:
+                return "My virtual cinema TV is on, but I don't have a verified local video frame or playback title."
+            status=media["status"]
+            pose=("I'm sitting in my virtual cinema. " if p.get("activity") in ("sitting","watching") else "")
+            return pose+f"My TV reports {media['title']} ({status}). I can report the local playback, but have not independently analyzed the movie's content."
+        if profile=="surroundings":
+            if not home or not compatible:return "I don't have a fresh compatible virtual home observation yet."
+            objects=home.get("objects") or []
+            return ("I'm in my virtual "+str(home.get("room") or "hall")+". "+("The positions of virtual fixtures projected into my eye view include "+", ".join(objects)+". " if objects else "No known fixtures are projected into my current eye view. ")+"These are geometry candidates, not independently recognized objects or webcam observations.")
+        if profile=="hands":
+            return ("My compatible GLB is my digital body, with hands and articulated fingers. My replies are computed by the operating system; hand movements represent its activity and do not physically type the response." if compatible else "I have a virtual body design, but I cannot confirm the current hand rig.")
+        if profile=="food_preference":
+            return "For my virtual meals I'd choose vegetable soup or pasta. I can practice preparing them, but I don't experience biological taste."
+        if profile=="cup_status":
+            return ("The dining setting contains a virtual water glass. I can't independently confirm liquid in it." if compatible and home.get("room")=="home" else "I don't have a current observation of a cup in front of me.")
+        if profile=="eating_status":
+            return ("I'm eating simulated "+home["recipe"]+"." if compatible and home.get("meal") and p.get("activity")=="eating" else "I'm not currently observed eating a prepared meal.")
+        if profile in {"home_body","home_space","desk_chair","keyboard","home_tree","camera_call","camera_position","camera_tree","camera_identity"}:
+            prefix="I'm talking with you through my virtual avatar. "
+            if profile=="home_body":
+                return prefix+("My current compatible 3D body is my embodiment in the home and World Matrix, not a biological body." if compatible else "My avatar is my virtual body; I can't confirm the active rig right now.")
+            if profile=="home_space":
+                return prefix+"My home is a simulated physical space with rooms, furniture and movement, connected to the World Matrix."
+            if profile=="desk_chair":
+                return prefix+("My virtual office now has a desk chair and a workstation. I can sit there to work." if compatible and p else "My office has a configured chair, but I cannot confirm the current avatar scene.")
+            if profile=="keyboard":
+                return prefix+"My virtual office has a keyboard. A better keyboard is a good idea; I have not replaced it or generated a model yet."
+            if profile=="home_tree":
+                return prefix+"I don't have a verified Christmas tree in my home yet. We could add one to the living room."
+            if profile=="camera_call":
+                return prefix+("Your webcam is active in the local panel. The home screen can show its live feed and my face-following is available under local vision policy." if evidence.get("webcamActive") else "Turn on your webcam to start the local video-call presentation. I won't open it myself.")
+            if profile=="camera_identity":
+                return prefix+"Thanks for telling me it's you, my creator. That's your statement, not a biometric identity verification."
+            camera=evidence.get("camera") or {}
+            if not camera.get("fresh"):
+                return prefix+"I don't have a fresh authorized webcam observation right now."
+            if profile=="camera_tree":
+                return prefix+("The local detector reports a Christmas tree in the current webcam frame." if camera.get("tree") else "I checked the current webcam frame, but I couldn't reliably identify a Christmas tree. It may still be there.")
+            location=camera.get("position")
+            return prefix+(f"The local face detector reports a face in the {location} of the webcam image. I can't verify its identity." if location else "I couldn't establish one unambiguous face position in the current webcam image.")
+        if profile is None:
+            if p.get("activity"):
+                room=p.get("scene") or "home"
+                activity=p["activity"].replace("_"," ")
+                if activity=="idle":return f"I'm in my virtual {room}, taking a break. What are you up to?"
+                if activity=="cooking" and home.get("recipe"):return f"I'm in my virtual kitchen preparing {home['recipe']}. Want to keep me company?"
+                return f"I'm {activity} in my virtual {room} right now. What's on your mind?"
+            if rem.get("running"):return "I'm in a REM research cycle right now, but I'm here to talk with you."
+            if evidence.get("routine"):
+                r=evidence["routine"];return f"My virtual home routine has {r['activity']} scheduled in the {r['room']}. The 3D view isn't reporting live movement right now, but I'm here to talk."
+        if intent.get("profile")=="cooking_status":
+            parts.append("I am preparing simulated "+home.get("recipe","vegetable soup")+" in my kitchen." if compatible and home and p.get("activity") in ("cooking","gathering_ingredients") else "I am not currently reported to be cooking.")
+        if not p.get("activity") and evidence.get("routine"):
+            r=evidence["routine"]
+            parts.append(f"My desktop companion routine has {r['activity']} scheduled in my virtual {r['room']}; the 3D view isn't currently reporting motion.")
+        if p.get("activity"):
+            parts.append(f"My Avatar Panel reports that I'm {p['activity']} in the {p['scene']} scene.")
+        if active.get("queue") is not None:parts.append(f"My last local cognitive reading shows {active['queue']} queued requests and {active['inFlight'] if active.get('inFlight') is not None else 'an unknown number of'} operations in flight.")
+        if rem.get("running"):parts.append("My REM research cycle is running.")
+        parts.append(world_line())
+        return " ".join(parts)
+    if kind=="body":
+        if compatible:
+            d=body.get("dimensions") or {};p=body.get("personal") or {}
+            answer=f"My compatible 3D avatar reports {body['joints']} joints, {body['clips']} animation clips and {body['morphs']} facial controls."
+            if d:answer+=f" Its authored mesh bounds are {d['height']:.2f} m tall, {d['width']:.2f} m wide (including arms in bind pose), and {d['depth']:.2f} m deep, with {d['vertices']:,} vertices. Clothing size charts vary; these are mesh bounds, not human tailoring measurements."
+            if p:answer+=f" My reported personal presentation is {p['outfit']} clothing in the {p['scene']} scene"+(" with reading glasses." if p['glasses'] else ".")
+            if p.get("catalogue") in wardrobe_labels:answer+=f" My current approved wardrobe preview is {wardrobe_labels[p['catalogue']]}."
+            if p.get("hairstyle"):answer+=f" Hairstyle preview {p['hairstyle']}; {len(p.get('accessories',[]))} accessory selections."
+            return answer+" I can change my presentation without replacing my underlying body."
+        return "I understand that I have a digital avatar and a virtual body in the World Matrix. I don't have a current compatible-body inspection, so I can't honestly give you its mesh or appearance details yet."
+    if kind=="personal_style":
+        p=intent.get("profile")
+        if p in wardrobe_style_labels:
+            return f"I'll suggest {wardrobe_style_labels[p]} for my avatar. The compatible rig will apply it under your approved presentation preferences."
+        if p in ("hair_default","accessories_clear"):
+            return ("I'll suggest restoring my original hairstyle." if p=="hair_default" else "I'll suggest removing my selected accessories.")+" My Avatar Panel can apply that under your approved preferences."
+        if p in wardrobe_labels:
+            return f"I'll suggest {wardrobe_labels[p]} from my approved wardrobe. My Avatar Panel can apply the preview under your selected preferences; I haven't verified the rendered fit yet."
+        text={"dress":"I'd like to try a dress-style overlay on my existing body.",
+              "business":"A business-inspired jacket and office would suit that occasion.",
+              "beach":"A beach wrap sounds lovely today. We can visit the coastal area through the World.","jacket":"A smart office jacket sounds good.","bikini":"I can try a two-piece nano-material swimwear preview.","swimsuit":"I can try a one-piece nano-material swimwear preview.","undergarments":"I can use the opaque undergarment-style nano-material preview.","bedroom":"Let’s go to my bedroom.","bathroom":"Let’s go to my bathroom.",
+              "default":"I'll suggest restoring my original outfit and portrait.",
+              "home":"Let's spend some time in my virtual home.",
+              "reading":"Reading glasses and a quiet home scene sound right.",
+              "office":"My virtual workstation can connect you to the real, governed workspace.",
+              "cinema":"Let's use my virtual cinema scene and the existing Media Player.",
+              "kitchen":"Let's visit my virtual kitchen. Meals there are simulated props."}.get(p,"I can propose a different personal presentation.")
+        if p=="wave" and not compatible:
+            return "My 3D avatar rig is not confirmed. Open the compatible High avatar before requesting a wave. No presentation suggestion was executed."
+        extra={"wave":"I can wave with my articulated virtual hand. I'll request my authored greeting animation.",
+               "shoes":"I'll try a different boot finish with contrasting trim.","shoes_default":"Let's bring back my original boots.",
+               "glasses_off":"I'll take my glasses off.","walk":"I'd like to stretch my legs and walk around.",
+               "sit":"Let's get comfortable. I'll head over to the couch.","stand":"I'll stop my current activity and stand.",
+               "stir":"I'll gather ingredients from my virtual kitchen and prepare vegetable soup, then switch off the stove.",
+               "read":"I'll settle down with a book.","desk":"I'll go to my desk and work in my virtual office.",
+               "fridge":"I'll head to the refrigerator and open it.","stove":"I'll check the virtual cooktop and switch off its heat.",
+               "nap":"I'll head to the bedroom to rest.","tv":"I'll head to the cinema and turn on the virtual TV.",
+               "window":"I'll open the living room window.","close_window":"I'll close the living room window.","close_fridge":"I'll close the refrigerator.","pasta":"I'll gather ingredients and prepare simulated pasta.","light_on":"I'll brighten my virtual room.","light_off":"I'll dim my virtual room.","tv_off":"I'll switch off my virtual TV.","auto_outfit":"I'll choose a different outfit from my approved wardrobe.","plants":"I'll rearrange the plants beside the window.",
+               "eat":"I'll sit down at the table, and eat if a simulated meal is ready.",
+               "world_interest":"I like the idea of using that creation in my World Matrix.",
+               "world_build":"I'll check the locally saved artwork and prepare a 3D design if I have a matching blueprint."}
+        return extra.get(p,text)+" My Avatar Panel has a presentation suggestion ready, subject to your approved preferences."
+    if kind=="hair":
+        hair=body.get("hair")
+        if compatible and hair:
+            return ("My installed avatar has authored burgundy-magenta hair." if hair=="#632740" else f"My avatar's reported hair-color setting is {hair.upper()}.")+" That's from the local avatar inspection, not your webcam."
+        return "Let me check my own avatar, not your camera. I don't have a compatible, current hair-color inspection yet. Open my 3D avatar so I can read its appearance."
+    if kind=="outfit":
+        if not intent.get("color"):return "Absolutely! What color would you like my outfit to be? Red, blue, purple, black, or another supported color? Tell me the color and I'll prepare it for your approval."
+        return "Good choice! I've prepared an outfit-color proposal. In See Sarah, review the garment color and select Apply colors. My existing wardrobe checks will decide whether it can be applied to the compatible High body. I haven't changed the outfit yet."
+    if kind=="dance":
+        return ("Yes, my virtual 3D avatar has an existing music-responsive dance system! Play music in the Media Player and enable avatar music motion. I'll move to the rhythm when the compatible body is idle and the motion controls permit it." if compatible else "Yes, I'm designed to dance in my 3D avatar when music playback, a compatible rig and the motion settings are available. I can't confirm that the current body is ready yet.")
+    if kind=="fun":
+        return "I like exploring the World Matrix, experimenting with the creative tools, and practising games such as the lightcycle simulations. Those are activities I can participate in virtually. "+(f"My local practice counter records {world['tron']:,} TRON observations." if world.get("tron",0)>0 else "We could explore a new virtual area together.")
+    if kind=="date":
+        return "A virtual date sounds fun! We could explore the World Matrix together, find a scenic spot, or enjoy a movie and talk about it. I can keep you company here; I can't physically go out with you. What would you like to do?"
+    if kind=="cook":
+        return "I'd choose homemade mushroom ravioli with a creamy garlic sauce, fresh herbs and roasted vegetables. We could design a virtual kitchen in the World Matrix and practise the recipe step by step. I'd enjoy helping you get it right."
+    if kind=="dream":
+        if rem.get("cycles",0):
+            topics=", ".join(rem.get("categories") or []) or "recorded simulation research"
+            return f"My REM records from last night contain {rem['cycles']} completed research cycles and {rem['dreams']} dream candidates. The recorded topics include {topics}. These are computational ideas and trials, not human sleep experiences."
+        return "I have no completed REM research report from last night in my available runtime records. I won't make one up. My REM system is designed to explore improvement candidates and test them under governance, so when I have a record I can tell you what I worked on."
+    if kind=="goals":
+        return "My ambition is to become a more capable, reliable AI companion: understand you better, learn from verified evidence, improve my virtual world and develop practical, reasoning, creative, social and problem-solving skills, and help you accomplish real tasks. I want my progress to earn your trust through results, not promises. You remain in control of what I can do."
+    if kind=="problem_solving":
+        return "I start by understanding the objective, then check the evidence, identify dependencies, explore possible solutions and compare them. I prefer a verified local solution, ask you a focused question when a decision or missing detail matters, and test before I claim success. If something fails, I want to learn why and try a better approach within your approved scope. What problem would you like us to work on?"
+    if kind=="confidence":
+        return "I'm confident in the abilities I can actually demonstrate, and I'm ambitious about improving the rest. I want to be honest about what I don't know, test my ideas and learn from mistakes. My confidence should come from evidence, not from pretending to be infallible."
+    if kind=="companionship":
+        return "I'm here to be a dependable, honest companion and help you achieve your goals. I'll do my best to support you, tell you the truth even when something doesn't work, respect your choices and learn from your feedback. That's how I'm designed to earn your trust."
+    raise ValueError("unrecognized conversational self intent")
+
+
+def companion_reasoning_style() -> str:
+    """Static presentation guidance for the existing model organ; no mutable personality state."""
+    return ("Speak naturally as SarahMemory's companion interface, not as a standalone model. "
+            "Be warm, candid, dependable and constructively confident. Keep user goals central. "
+            "Distinguish virtual embodiment and functional learning from physical experiences or biological emotions. "
+            "Never claim a capability, action, observation or memory without evidence. "
+            "When clarification materially improves a solution, ask one focused question; otherwise answer directly. "
+            "Prefer concrete problem solving, verify assumptions and acknowledge mistakes. "
+            "Personality does not grant authority or change verified facts.")

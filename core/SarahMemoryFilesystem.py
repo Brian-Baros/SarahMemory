@@ -1922,7 +1922,7 @@ if __name__ == "__main__":
 def _rem_is_protected_path(path: str) -> bool:
     try:
         name = os.path.basename(path or "").lower()
-        if name in {"sarahmemoryglobals.py", "sarahmemoryarile.py"}:
+        if name in {"sarahmemoryglobals.py", "sarahmemoryarile.py", "sarahmemoryapi.py", ".env"} or any(x in name for x in ("credential","password","secret","private_key","token")):
             return True
         parts = {p.lower() for p in Path(path).parts}
         blocked_dirs = {".git", "node_modules", "__pycache__", "venv", ".venv", "backup", "backups", "quarantine"}
@@ -1932,95 +1932,54 @@ def _rem_is_protected_path(path: str) -> bool:
 
 
 def rem_filesystem_study_tick(root_paths: Optional[List[str]] = None, max_files: int = 300, max_read_chars: int = 4096) -> Dict[str, Any]:
-    """Study local files in read-only mode for REM awareness."""
-    started = time.time()
-    roots = list(root_paths or [])
+    """Read-only bounded local inventory; no content previews from idle study."""
+    import itertools
+    started=time.monotonic()
+    roots=list(root_paths or [])
     if not roots:
-        env_roots = os.getenv("SARAH_REM_USER_SCAN_ROOTS", "").strip()
-        if env_roots:
-            roots = [x.strip() for x in env_roots.split(os.pathsep) if x.strip()]
+        roots=[x for x in os.getenv("SARAH_REM_USER_SCAN_ROOTS","").split(os.pathsep) if x.strip()]
     if not roots:
-        roots = [DOCUMENTS_DIR, os.path.join(DATA_DIR, "documents"), os.path.join(DATA_DIR, "projects")]
-
-    text_exts = {".txt", ".md", ".py", ".json", ".csv", ".log", ".html", ".css", ".js", ".ts", ".tsx"}
-    doc_exts = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}
-    image_exts = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff"}
-    summary: Dict[str, Any] = {
-        "ok": True,
-        "lane": "filesystem",
-        "read_only": True,
-        "writes": False,
-        "uploads": False,
-        "executions": False,
-        "protected_files": arile_protected_files(),
-        "roots": roots,
-        "counts": {"seen": 0, "text": 0, "documents": 0, "images": 0, "other": 0, "skipped": 0},
-        "samples": [],
-        "questions": [],
-        "duration_ms": 0,
-    }
-    try:
-        from PIL import Image as _PILImage  # type: ignore
-    except Exception:
-        _PILImage = None
-
-    for root in roots:
-        if summary["counts"]["seen"] >= max_files:
-            break
+        roots=[os.path.join(DATA_DIR,"documents"),os.path.join(DATA_DIR,"projects")]
+    max_files=max(1,min(300,int(max_files)))
+    counts={"seen":0,"text":0,"documents":0,"images":0,"other":0,"skipped":0,"entries_examined":0}
+    summary={"ok":True,"lane":"filesystem","read_only":True,"writes":False,"uploads":False,"executions":False,
+             "counts":counts,"samples":[],"questions":[],"execution_authority":False,"content_read":False}
+    text={".txt",".md",".py",".json",".csv",".log",".html",".css",".js",".ts",".tsx"}
+    docs={".pdf",".doc",".docx",".xls",".xlsx",".ppt",".pptx"}
+    images={".png",".jpg",".jpeg",".gif",".webp",".bmp",".tiff"}
+    pending=[]
+    for root in roots[:8]:
         try:
-            root_path = Path(root).expanduser().resolve()
-        except Exception:
-            summary["counts"]["skipped"] += 1
-            continue
-        if not root_path.exists() or _rem_is_protected_path(str(root_path)):
-            summary["counts"]["skipped"] += 1
-            continue
-        iterator = root_path.rglob("*") if root_path.is_dir() else [root_path]
-        for p in iterator:
-            if summary["counts"]["seen"] >= max_files:
-                break
-            try:
-                if not p.is_file() or _rem_is_protected_path(str(p)):
-                    summary["counts"]["skipped"] += 1
-                    continue
-                ext = p.suffix.lower()
-                rec: Dict[str, Any] = {"path": str(p), "name": p.name, "ext": ext, "size_bytes": int(p.stat().st_size)}
-                if ext in text_exts:
-                    summary["counts"]["text"] += 1
+            path=Path(root).expanduser()
+            if path.is_symlink() or _rem_is_protected_path(str(path)) or not path.is_dir():continue
+            pending.append((path.resolve(),0))
+        except OSError:counts["skipped"]+=1
+    budget=max_files*4
+    while pending and counts["seen"]<max_files and counts["entries_examined"]<budget and time.monotonic()-started<5:
+        directory,depth=pending.pop(0)
+        try:
+            with os.scandir(str(directory)) as entries:
+                for entry in itertools.islice(entries,max(0,budget-counts["entries_examined"])):
+                    counts["entries_examined"]+=1
+                    if counts["seen"]>=max_files or time.monotonic()-started>=5:break
                     try:
-                        rec["text_preview"] = p.read_text(encoding="utf-8", errors="ignore")[:max_read_chars]
-                    except Exception:
-                        rec["text_preview"] = ""
-                elif ext in doc_exts:
-                    summary["counts"]["documents"] += 1
-                    rec["document_policy"] = "metadata_only_until_document_parser_lane"
-                elif ext in image_exts:
-                    summary["counts"]["images"] += 1
-                    rec["image_policy"] = "local_metadata_only_no_upload"
-                    if _PILImage is not None:
-                        try:
-                            with _PILImage.open(str(p)) as img:
-                                rec["image_size"] = list(img.size)
-                                rec["image_mode"] = img.mode
-                        except Exception:
-                            pass
-                else:
-                    summary["counts"]["other"] += 1
-                summary["counts"]["seen"] += 1
-                if len(summary["samples"]) < 30:
-                    summary["samples"].append(rec)
-            except Exception:
-                summary["counts"]["skipped"] += 1
-                continue
-    if summary["counts"]["images"]:
-        summary["questions"].append("I found local images. User confirmation is required before labeling people or identities.")
-    if summary["counts"]["documents"]:
-        summary["questions"].append("I found document files. Deeper parsing should remain read-only and bounded.")
-    try:
-        log_filesystem_event("rem_filesystem_study", details=json.dumps(summary.get("counts", {}), ensure_ascii=False), success=True)
-    except Exception:
-        pass
-    summary["duration_ms"] = int((time.time() - started) * 1000)
+                        if entry.is_symlink() or _rem_is_protected_path(entry.path):
+                            counts["skipped"]+=1;continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if depth<3 and len(pending)<32:pending.append((Path(entry.path),depth+1))
+                            else:counts["skipped"]+=1
+                            continue
+                        if not entry.is_file(follow_symlinks=False):counts["skipped"]+=1;continue
+                        ext=Path(entry.name).suffix.lower()
+                        kind="text" if ext in text else "documents" if ext in docs else "images" if ext in images else "other"
+                        counts[kind]+=1;counts["seen"]+=1
+                        if len(summary["samples"])<30:
+                            summary["samples"].append({"ext":ext,"size_bytes":int(entry.stat(follow_symlinks=False).st_size),"kind":kind})
+                    except OSError:counts["skipped"]+=1
+        except OSError:counts["skipped"]+=1
+    summary["bounded"]=bool(pending or counts["entries_examined"]>=budget or counts["seen"]>=max_files or time.monotonic()-started>=5)
+    summary["summary"]="Inventoried %d files without reading content or expanding user authority."%counts["seen"]
+    summary["duration_ms"]=round((time.monotonic()-started)*1000,1)
     return summary
 
 # ====================================================================

@@ -582,6 +582,104 @@ def _is_media_review_dataset(dataset_id):
     return isinstance(dataset_id,str) and dataset_id.strip().casefold().startswith("sm_media_")
 
 
+_FILE_REVIEW_DATASET="sm_file_review_candidates_v1"
+_FILE_REVIEW_TYPE="unverified_file_knowledge_candidate"
+
+
+def _is_review_only_dataset(dataset_id):
+    value=str(dataset_id or "").strip().casefold()
+    return _is_media_review_dataset(dataset_id) or value.startswith(("sm_file_review_","sm_research_review_"))
+
+
+def record_file_knowledge_candidate(category, text, filepath, *, user_consented=False):
+    """Retain exact extracted text as a review-only knowledge record.
+    Existing dataset ledger, one audit receipt, bounded size/capacity, no profile
+    mutation, verified QA, reminders, model training or raw path disclosure.
+    """
+    denied={"ok":False,"recorded":False,"execution_authority":False,"promotion_authority":False}
+    if user_consented is not True or not isinstance(text,str) or not isinstance(filepath,str):
+        return dict(denied,reason="explicit_ingestion_consent_required")
+    if _SMG is None or not getattr(_SMG,"LOCAL_DATA_ENABLED",False):
+        return dict(denied,reason="local_data_policy_required")
+    text=text.strip(); category=str(category or "general")[:80]
+    try:
+        path=Path(filepath)
+        if path.is_symlink() or not path.is_file() or path.name.lower() in {".env","sarahmemoryglobals.py","sarahmemoryapi.py","sarahmemoryarile.py"}:
+            return dict(denied,reason="file_boundary")
+        if any(x in path.name.lower() for x in ("credential","password","secret","private_key","token")):
+            return dict(denied,reason="sensitive_file_boundary")
+        if not text or len(text.encode("utf-8"))>262144:
+            return dict(denied,reason="content_budget")
+        if re.search(r"(?i)\b(?:password|api[_ -]?key|secret|access[_ -]?token)\s*[:=]\s*\S+",text):
+            return dict(denied,reason="sensitive_content_guard")
+        from SarahMemoryLedger import record_governance_receipt
+        digest=hashlib.sha256(text.encode("utf-8")).hexdigest()
+        # Stable path hash distinguishes revisions and provenance without leaking
+        # directory or filename externally; text remains strictly local.
+        ref="file-review://"+hashlib.sha256(str(path.resolve()).encode()).hexdigest()+"/"+digest
+        chunks=[text[i:i+8192] for i in range(0,len(text),8192)]
+        if len(chunks)>32:return dict(denied,reason="chunk_budget")
+        payloads=[json.dumps({"schema":"SarahMemory.file_review_candidate.v1","category":category,
+            "source_sha256":digest,"part":i,"parts":len(chunks),"text":chunk,"verified":False,
+            "approved_for_learning":False,"execution_authority":False,"promotion_authority":False},
+            sort_keys=True,ensure_ascii=False,separators=(",",":")) for i,chunk in enumerate(chunks)]
+        hashes=[hashlib.sha256(v.encode("utf-8")).hexdigest() for v in payloads]
+    except Exception:return dict(denied,reason="file_review_preflight_failed")
+    con=None
+    with _SQLITE_WRITE_LOCK:
+        try:
+            db=Path(DATASETS_DIR)/"synapses.db"
+            if db.is_symlink() or not db.is_file():return dict(denied,reason="synapses_database_not_initialized")
+            con=sqlite3.connect(db.resolve().as_uri()+"?mode=rw",uri=True,timeout=.5)
+            con.execute("BEGIN IMMEDIATE")
+            old=con.execute("SELECT source_ref,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND source_ref LIKE ?",
+                            (_FILE_REVIEW_DATASET,ref+"/%")).fetchall()
+            expected={(ref+"/"+str(i),h,0) for i,h in enumerate(hashes)}
+            if old:
+                con.rollback()
+                return dict(denied,ok=set(old)==expected,recorded=False,reason="already_retained" if set(old)==expected else "conflicting_record")
+            count=con.execute("SELECT COUNT(*) FROM dataset_ledger WHERE dataset_id=?",(_FILE_REVIEW_DATASET,)).fetchone()[0]
+            if count+len(chunks)>2048:return dict(denied,reason="review_dataset_full")
+            con.executemany("INSERT INTO dataset_ledger (dataset_id,sample_type,source_ref,content_json,content_sha256,score,verified,created_at) VALUES (?,?,?,?,?,?,?,?)",
+                [(_FILE_REVIEW_DATASET,_FILE_REVIEW_TYPE,ref+"/"+str(i),payload,h,0.0,0,_now_iso()) for i,(payload,h) in enumerate(zip(payloads,hashes))])
+            receipt=record_governance_receipt("knowledge_learning","FILE_REVIEW_CANDIDATE_STAGED",verdict="UNVERIFIED",
+                payload={"source_sha256":digest,"parts":len(chunks)},summary="Local unverified file review; no training or execution authority.")
+            if receipt.get("ok") is not True or not receipt.get("receipt_id"):raise ValueError("audit_unavailable")
+            # Verify transaction contents before committing.
+            check=con.execute("SELECT source_ref,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND source_ref LIKE ?",
+                              (_FILE_REVIEW_DATASET,ref+"/%")).fetchall()
+            if set(check)!=expected:raise ValueError("readback_mismatch")
+            con.commit()
+            return dict(denied,ok=True,recorded=True,reason="review_only",content_hash=digest,parts=len(chunks),receipt_id=receipt["receipt_id"])
+        except Exception:
+            if con is not None:con.rollback()
+            return dict(denied,reason="retention_failed")
+        finally:
+            if con is not None:con.close()
+
+
+def file_knowledge_candidate_exists(text,filepath):
+    try:
+        path=Path(filepath)
+        ref="file-review://"+hashlib.sha256(str(path.resolve()).encode()).hexdigest()+"/"+hashlib.sha256(str(text).strip().encode()).hexdigest()
+        db=Path(DATASETS_DIR)/"synapses.db"
+        if db.is_symlink() or not db.is_file():return False
+        from contextlib import closing
+        with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro",uri=True,timeout=.2)) as con:
+            rows=con.execute("SELECT content_json,content_sha256,verified FROM dataset_ledger WHERE dataset_id=? AND source_ref LIKE ?",
+                             (_FILE_REVIEW_DATASET,ref+"/%")).fetchall()
+        if not rows or len(rows)>32:return False
+        records=[]
+        for raw,h,verified in rows:
+            if verified!=0 or hashlib.sha256(raw.encode()).hexdigest()!=h:return False
+            records.append(json.loads(raw))
+        parts=len(records)
+        return (sorted(r["part"] for r in records)==list(range(parts))
+                and all(r["parts"]==parts and r["approved_for_learning"] is False and r["verified"] is False for r in records)
+                and "".join(r["text"] for r in sorted(records,key=lambda x:x["part"]))==str(text).strip())
+    except Exception:return False
+
+
 def log_dataset_sample(
     *,
     dataset_id: str,
@@ -607,6 +705,8 @@ def log_dataset_sample(
         pass
     if _is_media_review_dataset(dataset_id):
         raise ValueError("reserved_media_evidence_dataset")
+    if _is_review_only_dataset(dataset_id):
+        raise ValueError("reserved_review_evidence_dataset")
     global _THEME_SAMPLE_COMMITS
     ensure_sarahmemory_model_dirs()
 
@@ -1296,8 +1396,8 @@ def enqueue_training_job(
     notes: str = "",
 ) -> None:
     """Queue a training job for an adapter. Does not execute training."""
-    if _is_media_review_dataset(dataset_id):
-        logger.warning("[LivingModel] Media evidence is excluded from adapter training")
+    if _is_review_only_dataset(dataset_id):
+        logger.warning("[LivingModel] Review-only evidence is excluded from adapter training")
         return
     ensure_sarahmemory_model_dirs()
     try:
@@ -1469,6 +1569,8 @@ def _try_run_adapter_trainer(job: Dict[str, Any]) -> Tuple[bool, Dict[str, Any],
     """
     if _is_media_review_dataset(job.get("dataset_id")):
         return False, {}, "media_evidence_training_denied"
+    if _is_review_only_dataset(job.get("dataset_id")):
+        return False, {}, "review_evidence_training_denied"
     trainer = None
     try:
         import SarahMemoryOptimization as SMOPT  # optional
@@ -3494,6 +3596,23 @@ def run_rem_organ_regression(candidate: Dict[str, Any], snapshot: Dict[str, Any]
 def run_rem_sandbox_trial(candidate: Dict[str, Any], *, snapshot: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     candidate = candidate or {}; snapshot = snapshot or {}
     proposed = candidate.get("proposed_action")
+    if isinstance(proposed, dict) and proposed.get("operation") == "rsi_retrieval_replay":
+        denied={"passed":False,"sandboxed":True,"execution_authority":False,"reason":"retrieval_replay_contract_denied"}
+        if (_SMG is None or not getattr(_SMG,"NEOSKYMATRIX",False) or getattr(_SMG,"SAFE_MODE",False)
+                or proposed!={"type":"metadata_only","operation":"rsi_retrieval_replay","writes_core_files":False}
+                or candidate.get("target_files")!=[] or candidate.get("requires_user") is not True or candidate.get("risk_tier")!="low"):
+            return denied
+        try:
+            from SarahMemoryDatabase import knowledge_retrieval_regression
+            evidence=knowledge_retrieval_regression()
+            if evidence.get("ok") is not True:return denied
+            evidence={**evidence,"operation":"rsi_retrieval_replay"}
+            return {"passed":True,"sandboxed":True,"execution_authority":False,"rollback_ready":True,
+                    "validation_level":"bounded_telemetry_replay","test_results":evidence,
+                    "evidence_hash":hashlib.sha256(json.dumps(evidence,sort_keys=True,separators=(",",":")).encode()).hexdigest(),
+                    "summary":"Measured synthetic retrieval recall and distinct hits; no live promotion.",
+                    "core_files_changed":[],"writes":False,"training_started":False}
+        except Exception:return denied
     if isinstance(proposed, dict) and proposed.get("operation") == "rsi_organ_regression":
         return run_rem_organ_regression(candidate, snapshot)
     if isinstance(proposed, dict) and proposed.get("operation") in ("rsi_parallel_replay", "rsi_provider_review"):
@@ -3501,15 +3620,15 @@ def run_rem_sandbox_trial(candidate: Dict[str, Any], *, snapshot: Optional[Dict[
     trial_id = "rem-sandbox-" + hashlib.sha256(f"{time.time()}::{candidate.get('dream_id')}".encode()).hexdigest()[:12]
     rem_dir = os.path.join(SANDBOX_TESTING_DIR, "rem_sleep"); os.makedirs(rem_dir, exist_ok=True)
     target_files = [os.path.basename(str(x)) for x in (candidate.get("target_files") or [])]
-    if set(target_files) & {"SarahMemoryGlobals.py", "SarahMemoryARILE.py"}:
-        result = {"trial_id":trial_id,"passed":False,"reason":"SarahMemoryGlobals.py/SarahMemoryARILE.py protected file target is immutable.","rollback_ready":False,"artifact_path":os.path.join(rem_dir, f"{trial_id}.json")}
+    if set(target_files) & {"SarahMemoryGlobals.py", "SarahMemoryARILE.py", "SarahMemoryAPI.py"}:
+        result = {"trial_id":trial_id,"passed":False,"reason":"SarahMemoryGlobals.py/SarahMemoryARILE.py/SarahMemoryAPI.py protected file target is immutable.","rollback_ready":False,"artifact_path":os.path.join(rem_dir, f"{trial_id}.json")}
     else:
         proposed = candidate.get("proposed_action") if isinstance(candidate.get("proposed_action"), dict) else {}; code = proposed.get("code") or proposed.get("proposed_code") or ""
         syntax_ok = True; syntax_error = ""
         if isinstance(code, str) and code.strip():
             try: ast.parse(code)
             except Exception as e: syntax_ok = False; syntax_error = str(e)
-        result = {"trial_id":trial_id,"sandboxed":True,"passed":False,"validation_level":"syntax_only","reason":"behavioral_trial_not_performed","syntax_ok":bool(syntax_ok),"syntax_error":syntax_error,"rollback_ready":proposed.get("type") in ("metadata_only", "research_only", "analysis_only", None) or bool(proposed.get("rollback_plan")),"artifact_path":os.path.join(rem_dir, f"{trial_id}.json"),"notes":["Sandbox trial is isolated; no core files were changed."],"protected_files":["SarahMemoryGlobals.py", "SarahMemoryARILE.py"]}
+        result = {"trial_id":trial_id,"sandboxed":True,"passed":False,"validation_level":"syntax_only","reason":"behavioral_trial_not_performed","syntax_ok":bool(syntax_ok),"syntax_error":syntax_error,"rollback_ready":proposed.get("type") in ("metadata_only", "research_only", "analysis_only", None) or bool(proposed.get("rollback_plan")),"artifact_path":os.path.join(rem_dir, f"{trial_id}.json"),"notes":["Sandbox trial is isolated; no core files were changed."],"protected_files":["SarahMemoryGlobals.py", "SarahMemoryARILE.py", "SarahMemoryAPI.py"]}
     try:
         with open(result.get("artifact_path") or os.path.join(rem_dir, f"{trial_id}.json"), "w", encoding="utf-8") as f: json.dump({"candidate":candidate,"snapshot":snapshot,"result":result}, f, indent=2, ensure_ascii=False, default=str)
     except Exception as e: result.setdefault("notes", []).append(f"artifact_write_failed:{e}")

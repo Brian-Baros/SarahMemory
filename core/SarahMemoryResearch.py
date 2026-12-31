@@ -122,6 +122,7 @@ import os
 import re
 import time
 import hashlib
+import copy
 import math
 import html
 import logging
@@ -479,9 +480,24 @@ active_queries_lock = threading.Lock()
 # CACHE MANAGEMENT
 # ============================================================================
 
+def _web_source_for_name(name: str) -> ResearchSource:
+    """Translate the existing acquisition adapters to their canonical source IDs."""
+    return {
+        "wikipedia": ResearchSource.WEB_WIKIPEDIA,
+        "duckduckgo": ResearchSource.WEB_DUCKDUCKGO,
+        "freedictionary": ResearchSource.WEB_DICTIONARY,
+        "openlibrary": ResearchSource.WEB_OPENLIBRARY,
+        "stackoverflow": ResearchSource.WEB_STACKOVERFLOW,
+        "reddit": ResearchSource.WEB_REDDIT,
+        "wikihow": ResearchSource.WEB_WIKIHOW,
+        "quora": ResearchSource.WEB_QUORA,
+        "internetarchive": ResearchSource.WEB_ARCHIVE,
+    }.get(str(name).strip().lower(), ResearchSource.NONE)
+
+
 def get_cache_key(query: str) -> str:
     """Generate cache key from query."""
-    return hashlib.md5(query.lower().strip().encode()).hexdigest()
+    return hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
 
 
 def get_cached_result(query: str) -> Optional[ResearchResult]:
@@ -496,11 +512,13 @@ def get_cached_result(query: str) -> Optional[ResearchResult]:
             # Fetch age is bounded even when an older cache entry was created
             # before this correction.
             freshness = bool(re.search(r"\b(current|currently|today|right now|latest|weather|forecast|temperature|news|headlines|stock price)\b", str(query or "").lower()))
-            fresh_enough = not freshness or (time.time() - float(getattr(result, "timestamp", 0.0) or 0.0)) <= 300
-            if time.time() < expiry_time and fresh_enough:
+            now = time.time()
+            age = now - float(getattr(result, "timestamp", 0.0) or 0.0)
+            fresh_enough = not freshness or 0 <= age <= 300
+            if now < expiry_time and fresh_enough:
                 metrics.record_cache_hit()
                 research_debug_logger.debug(f"[CACHE HIT] Query: {query}")
-                return result
+                return copy.deepcopy(result)
             else:
                 # Expired - remove from cache
                 del research_cache[cache_key]
@@ -523,7 +541,7 @@ def cache_result(query: str, result: ResearchResult, ttl: int = CACHE_TTL_SECOND
             for key, _ in to_remove:
                 del research_cache[key]
         
-        research_cache[cache_key] = (result, expiry_time)
+        research_cache[cache_key] = (copy.deepcopy(result), expiry_time)
         research_debug_logger.debug(f"[CACHE STORE] Query: {query}, TTL: {ttl}s")
 
 
@@ -1445,7 +1463,7 @@ class LocalResearch:
         return None
 
     @staticmethod
-    def _search_sqlite_dataset_pool(query: str, intent: str) -> Optional[ResearchResult]:
+    def _search_sqlite_dataset_pool(query: str, intent: str, *, include_file_reviews: bool = True) -> Optional[ResearchResult]:
         """Search the local SQLite dataset pool directly.
 
         This is the Phase-7-safe fallback. It does not require prebuilt vector
@@ -1464,6 +1482,7 @@ class LocalResearch:
                 max_tables_per_db=int(getattr(config, "LOCAL_DATASET_POOL_MAX_TABLES_PER_DB", 20) or 20),
                 max_rows_per_table=int(getattr(config, "LOCAL_DATASET_POOL_MAX_ROWS_PER_TABLE", 4) or 4),
                 max_db_files=int(getattr(config, "LOCAL_DATASET_POOL_MAX_DBS", 12) or 12),
+                include_file_reviews=include_file_reviews,
             )
             if not isinstance(pool, dict) or not pool.get("ok"):
                 return LocalResearch._search_installed_lexicon(query, intent)
@@ -2815,21 +2834,25 @@ class WebResearch:
                     logger.warning(f"[WEB] Task {i} failed: {result}")
                 elif result:
                     source_name, content = result
-                    raw[source_name] = content
+                    if _web_source_for_name(source_name) is not ResearchSource.NONE and isinstance(content, str) and content.strip():
+                        raw[source_name] = content
         
         if raw_only and raw:
             artifacts = []
+            primary_source = ResearchSource.NONE
             for name, content in raw.items():
                 if not isinstance(content, str) or len(content.strip()) < 30:
                     continue
-                source = "web_" + str(name).strip().lower()
+                source = _web_source_for_name(name).value
+                if not artifacts:
+                    primary_source = ResearchSource(source)
                 artifacts.append(_sml_evidence_artifact_from_research_dict({
                     "source": source, "data": content[:4096], "confidence": 0.70,
                     "metadata": {"source_family": "web_research", "raw_source_name": name, "method": "web_fetch"}}, query=query))
             if artifacts and _external_research_allowed("web"):
                 # Compare evaluates every raw artifact; first text is only a
                 # transport candidate and does not imply source selection.
-                return ResearchResult(source=ResearchSource.WEB_WIKIPEDIA,
+                return ResearchResult(source=primary_source,
                     content=str(artifacts[0].get("content") or ""), confidence=0.70,
                     query=query, intent="research", latency_ms=int((time.time()-start_time)*1000),
                     metadata={"sources": list(raw.keys()), "source_family": "web_research", "raw_source_artifacts": artifacts, "method": "raw_web_acquisition"})
@@ -2850,7 +2873,7 @@ class WebResearch:
                 try:
                     for _src_name, _src_content in raw.items():
                         raw_source_artifacts.append(_sml_evidence_artifact_from_research_dict({
-                            "source": f"web_{str(_src_name).strip().lower()}",
+                            "source": _web_source_for_name(_src_name).value,
                             "data": _src_content,
                             "confidence": 0.72,
                             "metadata": {"source_family": "web_research", "raw_source_name": _src_name, "method": "web_fetch"}
@@ -2859,7 +2882,7 @@ class WebResearch:
                     raw_source_artifacts = []
 
                 result = ResearchResult(
-                    source=ResearchSource.WEB_WIKIPEDIA,  # Primary source
+                    source=_web_source_for_name(next(iter(raw))),  # Actual first acquisition source
                     content=synthesized_response,
                     confidence=0.80,
                     query=query,
@@ -2883,7 +2906,7 @@ class WebResearch:
                     if not _external_research_allowed("web"):
                         return None
                     result = ResearchResult(
-                        source=ResearchSource.WEB_DUCKDUCKGO,
+                        source=_web_source_for_name(raw_name),
                         content=val,
                         confidence=0.70,
                         query=query,
@@ -2891,7 +2914,7 @@ class WebResearch:
                         latency_ms=latency_ms,
                         metadata={"sources": [raw_name], "source_family": "web_research",
                                   "raw_source_artifacts": [_sml_evidence_artifact_from_research_dict({
-                                      "source": f"web_{str(raw_name).strip().lower()}", "data": val,
+                                      "source": _web_source_for_name(raw_name).value, "data": val,
                                       "confidence": 0.70, "metadata": {"source_family": "web_research",
                                           "raw_source_name": raw_name, "method": "web_fetch"}}, query=query)]}
                     )
@@ -3755,7 +3778,7 @@ def _r16_local_model_budget():
         return 45.0
 
 
-def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_seconds=None):
+def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_seconds=None, concise=False, conversation_history=None):
     """Use configured local generation providers only; no recursive DB lane.
 
     The public API retains legacy provider eligibility and circuit breakers.
@@ -3765,6 +3788,9 @@ def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_sec
     started = time.monotonic()
     attempts = []
     managed = None
+    from SarahMemorySMLProtocol import sml_conversation_history, sml_conversation_prompt
+    context_rows = sml_conversation_history(conversation_history, query)
+    local_prompt = sml_conversation_prompt(query, context_rows)
     budget = _r16_local_model_budget()
     if budget_seconds is not None:
         try:
@@ -3780,19 +3806,26 @@ def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_sec
         from SarahMemoryLLM import managed_model_policy, managed_local_text_candidate
         if managed_model_policy().get("mode") != "legacy":
             managed = managed_local_text_candidate(query, intent=intent,
-                budget_seconds=max(1.0, deadline - time.monotonic() - 0.5), local_evidence=local_evidence)
-            attempts = [{"provider": "managed_local_ollama", "reason": "output" if managed.get("ok") else managed.get("error", "unavailable"),
+                budget_seconds=max(1.0, deadline - time.monotonic() - 0.5), local_evidence=local_evidence, conversation_history=context_rows,
+                **({'concise': True} if concise is True else {}))
+            attempts = [{"provider": managed.get("source","managed_local"), "reason": "output" if managed.get("ok") else managed.get("error", "unavailable"),
                          "duration_ms": round((time.monotonic() - started) * 1000, 1),
                          "stage": managed.get("failure_stage", ""), "fallback_safe": managed.get("fallback_safe") is True,
                          "model": managed.get("model_used") or managed.get("last_attempted_model"),
                          "selected_model": managed.get("selected_model")}]
+            if concise is True and isinstance(managed.get("response_attempts"), list):
+                # Explicit generation-limit telemetry only, never model content.
+                for item in managed["response_attempts"][:3]:
+                    if isinstance(item, dict):
+                        attempts.append({"provider": "managed_local", **{k:item[k] for k in
+                            ("model","reason","stage","duration_ms","output_tokens","output_limit","thinking_suppression_requested") if k in item}})
             if managed.get("ok") and _looks_like_local_no_answer(managed.get("answer", "")):
                 attempts[0]["reason"] = "empty_or_unusable_candidate"
             if managed.get("ok") and not _looks_like_local_no_answer(managed.get("answer", "")):
                 result = ResearchResult(source=ResearchSource.LOCAL_LLM_ENSEMBLE,
                     content=managed["answer"], confidence=0.66, query=query, intent=intent,
-                    metadata={"method": "managed_sequential_generation", "provider": "managed_local_ollama",
-                              "model_used": managed.get("model_used"), "model_attempts": attempts,
+                    metadata={"method": "managed_sequential_generation", "provider": managed.get("source","managed_local"),
+                              "comparison": managed.get("comparison"), "model_used": managed.get("model_used"), "model_attempts": attempts,
                               "model_passes": managed.get("passes", []), "verified": False,
                               "synthesis": managed.get("synthesis", False), "local_evidence_count": managed.get("evidence_count", 0),
                               "local_evidence_sha256": managed.get("evidence_sha256"), "execution_authority": False})
@@ -3808,7 +3841,7 @@ def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_sec
     except ImportError:
         providers = ("local_llm", "ollama")
     except Exception:
-        return None, [{"provider": "managed_local_ollama", "reason": "managed_runtime_error"}]
+        return None, [{"provider": "managed_local", "reason": "managed_runtime_error"}]
     for provider in providers:
         if time.monotonic() >= deadline:
             break
@@ -3823,8 +3856,8 @@ def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_sec
                 code = "provider_disabled"
             else:
                 def invoke():
-                    return send_to_api(query, provider=provider, intent=intent or "question",
-                        tone="neutral", complexity="adult", max_tokens=256, temperature=0.2,
+                    return send_to_api(local_prompt, provider=provider, intent=intent or "question",
+                        tone="neutral", complexity="adult", max_tokens=512 if context_rows else 384, temperature=0.3,
                         do_not_persist=True, no_cache=True,
                         meta={"lane": "local", "local_only": True, "do_not_persist": True, "no_cache": True})
                 if managed is not None:
@@ -3864,7 +3897,7 @@ def _r16_local_model_candidate(query, intent, *, local_evidence=None, budget_sec
     return None, attempts
 
 
-def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question", local_evidence=None, budget_seconds=None) -> Dict[str, Any]:
+def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question", local_evidence=None, budget_seconds=None, concise=False, conversation_history=None) -> Dict[str, Any]:
     """One bounded-source acquisition request; no cross-lane fallback or writes.
 
     Neuron owns the stage sequence and permission checks. Research rechecks
@@ -3889,7 +3922,8 @@ def get_r15_answer_candidate(query: str, *, stage: str, intent: str = "question"
         if not bool(getattr(config, "LOCAL_DATA_ENABLED", False)) and stage != "model":
             return {}
         if stage == "model":
-            result, attempts = _r16_local_model_candidate(q, intent, local_evidence=local_evidence, budget_seconds=budget_seconds)
+            result, attempts = _r16_local_model_candidate(q, intent, local_evidence=local_evidence, budget_seconds=budget_seconds, conversation_history=conversation_history,
+                                                       **({'concise': True} if concise is True else {}))
             return result.to_dict() if result is not None else {"confidence": 0.0, "metadata": {"model_attempts": attempts}}
         method = {"memory": LocalResearch._search_qa_cache,
                   "dataset": LocalResearch._search_sqlite_dataset_pool}[stage]
@@ -4284,94 +4318,46 @@ def research_patch_suggestions_from_payload(payload: Dict[str, Any], max_chars: 
 # =============================================================================
 
 def rem_research_dream_tick(snapshot: Optional[Dict[str, Any]] = None, max_queries: int = 2) -> Dict[str, Any]:
-    """Run a bounded REM research tick with hard timeout protection.
-
-    This lane is intentionally narrow. It can produce short summaries for REM
-    dashboards, but it must not bulk-download data or block the dream loop.
+    """Bounded fixed public-topic knowledge acquisition; never submit private REM data.
+    The REM controller runs this owner in a cancellable process. No direct API
+    bypass, auto-learning, promotion or bulk download.
     """
-    import concurrent.futures
-
-    started = time.time()
-    timeout_seconds = max(3.0, float(os.getenv("SARAH_REM_RESEARCH_TIMEOUT_SECONDS", "20") or 20))
-    max_q = max(0, min(3, int(max_queries or 0)))
-    bloat_guard = {
-        "summary_only": True,
-        "no_bulk_download": True,
-        "max_queries": max_q,
-        "timeout_seconds": timeout_seconds,
-    }
-    out: Dict[str, Any] = {
-        "ok": True,
-        "lane": "research",
-        "web_allowed": bool(getattr(config, "WEB_RESEARCH_ENABLED", False) or getattr(config, "API_RESEARCH_ENABLED", False)),
-        "queries_run": 0,
-        "results": [],
-        "bloat_guard": bloat_guard,
-    }
-
-    if max_q <= 0:
-        out.update({"status": "skipped", "reason": "max_queries=0"})
-        out["duration_ms"] = int((time.time() - started) * 1000)
-        return out
-
-    if not out["web_allowed"]:
-        out.update({"status": "disabled", "reason": "Research disabled by governance flags"})
-        out["duration_ms"] = int((time.time() - started) * 1000)
-        return out
-
-    queries = [
-        "SarahMemory self-study code map improvement strategy",
-        "safe bounded idle-time learning without database bloat",
-        "governed autonomous agent sandbox rollback policy",
-    ][:max_q]
-
-    def _one_query(query: str) -> Dict[str, Any]:
+    started = time.monotonic()
+    count = max(0,min(3,int(max_queries or 0)))
+    out={"ok":True,"lane":"research","queries_run":0,"results":[],"execution_authority":False,
+         "writes":False,"training_started":False,"bloat_guard":{"summary_only":True,"no_bulk_download":True,"max_queries":count}}
+    policy=(snapshot or {}).get("policy") or {}
+    allow_web=(_external_research_allowed("web") and policy.get("NEOSKYMATRIX") is True
+         and policy.get("SAFE_MODE") is False and policy.get("LOCAL_ONLY_MODE") is False
+         and getattr(config,"COGNITIVE_ONLINE_ENABLED",False) is True)
+    out["web_allowed"]=allow_web
+    from SarahMemoryCompare import compare_retrieved_answer
+    topics=("what is information retrieval precision and recall",
+            "what is incremental indexing in information retrieval",
+            "what is reproducibility in scientific research")
+    for topic in topics[:count]:
+        if time.monotonic()-started>15:break
+        out["queries_run"]+=1
+        local=LocalResearch._search_sqlite_dataset_pool(topic,"research",include_file_reviews=False) if getattr(config,"LOCAL_DATA_ENABLED",False) else None
+        if local and local.content:
+            out["results"].append({"query":topic,"source":local.source.value,
+                "summary":str(local.content)[:900],"claim_state":"unverified_local_excerpt","verified":False})
+            continue
+        if not allow_web or not _external_research_allowed("web"):
+            out["results"].append({"query":topic,"source":"none","summary":"No eligible local evidence; WEB policy unavailable or disabled.","verified":False})
+            continue
         try:
-            # Prefer the existing API research path because it respects provider flags.
-            api = send_to_api(
-                query,
-                provider="auto",
-                intent="research",
-                tone="technical",
-                complexity="adult",
-                max_tokens=300,
-                temperature=0.2,
-            )
-            data = str((api or {}).get("data") or "").strip()
-            if len(data) > 900:
-                data = data[:900].rstrip() + "..."
-            return {
-                "query": query,
-                "source": str((api or {}).get("source") or "api_auto"),
-                "summary": data or str((api or {}).get("error") or "No summary returned."),
-                "web_allowed": True,
-                "timed_out": False,
-            }
+            data=get_r15_answer_candidate(topic,stage="web",intent="research")
+            verdict=compare_retrieved_answer(topic,data,intent="research")
+            if verdict.get("accepted") is True and _external_research_allowed("web"):
+                out["results"].append({"query":topic,"source":verdict.get("source"),"summary":str(verdict.get("reply") or "")[:900],
+                    "claim_state":"documented_excerpt","verified":False})
+            else:out["results"].append({"query":topic,"source":"none","summary":"Compare did not admit retrieved evidence.","verified":False})
         except Exception as exc:
-            return {"query": query, "source": "research_error", "summary": str(exc), "web_allowed": True, "timed_out": False}
-
-    for query in queries:
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = executor.submit(_one_query, query)
-        try:
-            item = future.result(timeout=timeout_seconds)
-        except concurrent.futures.TimeoutError:
-            item = {
-                "query": query,
-                "source": "timeout_guard",
-                "summary": f"REM research query exceeded {timeout_seconds:.1f}s timeout and was skipped.",
-                "web_allowed": True,
-                "timed_out": True,
-            }
-        finally:
-            try:
-                executor.shutdown(wait=False, cancel_futures=True)
-            except Exception:
-                pass
-        out["results"].append(item)
-        out["queries_run"] = int(out.get("queries_run") or 0) + 1
-
-    out["duration_ms"] = int((time.time() - started) * 1000)
+            out["results"].append({"query":topic,"source":"research_error","summary":type(exc).__name__,"verified":False})
+    out["status"]="completed"
+    out["summary"]="Reviewed %d bounded public topics; no source promoted to verified knowledge."%out["queries_run"]
+    out["duration_ms"]=round((time.monotonic()-started)*1000,1)
     return out
 
 # ====================================================================

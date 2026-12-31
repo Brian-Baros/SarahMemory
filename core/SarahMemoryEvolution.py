@@ -2571,7 +2571,7 @@ def rem_promote_or_stage(candidate: Dict[str, Any], *, snapshot: Optional[Dict[s
     candidate = candidate or {}; snapshot = snapshot or {}; sandbox = sandbox or {}; governance = governance or {}; assurance = assurance or {}
     proposed = candidate.get("proposed_action") if isinstance(candidate.get("proposed_action"), dict) else {}; target_files = [Path(str(x)).name for x in (candidate.get("target_files") or [])]
     decision = "REJECT"; reasons: List[str] = []
-    protected_targets = {"SarahMemoryGlobals.py", "SarahMemoryARILE.py"}
+    protected_targets = {"SarahMemoryGlobals.py", "SarahMemoryARILE.py", "SarahMemoryAPI.py"}
     blocked_targets = sorted(set(target_files) & protected_targets)
     if blocked_targets:
         reasons.append(", ".join(blocked_targets) + " is protected; Evolution may only propose governed overlays, never direct source mutation."); decision = "REJECT_PROTECTED_FILE"
@@ -2580,9 +2580,9 @@ def rem_promote_or_stage(candidate: Dict[str, Any], *, snapshot: Optional[Dict[s
     elif not bool(assurance.get("allow", False)): reasons.append("AssuranceGate did not allow promotion.")
     elif proposed.get("type") in ("metadata_only", "research_only", "analysis_only", None) and str(candidate.get("risk_tier", "low")).lower() == "low": decision = "STAGE_FOR_REVIEW"; reasons.append("Caller-provided approval flags are evidence, not verified promotion authority; no core files changed.")
     else: decision = "STAGE_FOR_REVIEW"; reasons.append("Candidate passed but is not eligible for autonomous code promotion.")
-    report = {"decision":decision,"reasons":reasons,"candidate":candidate,"sandbox":sandbox,"governance":governance,"assurance":assurance,"ts":_now_iso(),"protected_files":["SarahMemoryGlobals.py","SarahMemoryARILE.py"],"core_files_changed":[]}
+    report = {"decision":decision,"reasons":reasons,"candidate":candidate,"sandbox":sandbox,"governance":governance,"assurance":assurance,"ts":_now_iso(),"protected_files":["SarahMemoryGlobals.py","SarahMemoryARILE.py","SarahMemoryAPI.py"],"core_files_changed":[]}
     operation = proposed.get("operation")
-    if operation in ("rsi_parallel_replay", "rsi_provider_review", "rsi_organ_regression"):
+    if operation in ("rsi_parallel_replay", "rsi_provider_review", "rsi_organ_regression", "rsi_retrieval_replay"):
         # A measured proposal can only become a review artifact, never a live
         # promotion. An existing receipt hash is correlation, not authority.
         report.update(execution_authority=False, artifact_persisted=False, live_improvement_verified=False)
@@ -2695,6 +2695,15 @@ def rem_promote_or_stage(candidate: Dict[str, Any], *, snapshot: Optional[Dict[s
                     or counts != {state: sum(r["outcome"] == state for r in rows) for state in states}
                     or evidence.get("all_checks_passed") is not (counts["pass"] == len(rows))):
                 report.update(decision="REJECT", reasons=reasons + ["Invalid organ regression evidence."])
+                return report
+        if operation == "rsi_retrieval_replay":
+            try:
+                from SarahMemoryDatabase import knowledge_retrieval_regression
+                expected_replay={**knowledge_retrieval_regression(),"operation":operation}
+                if evidence != expected_replay or sandbox.get("writes") is not False or sandbox.get("training_started") is not False:
+                    raise ValueError("retrieval_replay_mismatch")
+            except Exception:
+                report.update(decision="REJECT",reasons=reasons+["Retrieval replay could not be independently reproduced."])
                 return report
         encoded = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
         if len(encoded) > 16384 or hashlib.sha256(encoded).hexdigest() != evidence_hash:

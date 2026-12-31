@@ -1117,11 +1117,37 @@ def _roi_color_stats(roi: Optional[np.ndarray]) -> Dict[str, Any]:
     }
 
 
+def _fuse_structured_detections(detections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Combine overlapping reports of the same class, not distinct objects.
+    Keep the strongest observed confidence (not a fabricated probability of
+    correctness), and expose which detector models reported the observation.
+    """
+    def iou(a,b):
+        x=max(0,min(a[2],b[2])-max(a[0],b[0]))
+        y=max(0,min(a[3],b[3])-max(a[1],b[1]))
+        overlap=x*y
+        union=(a[2]-a[0])*(a[3]-a[1])+(b[2]-b[0])*(b[3]-b[1])-overlap
+        return overlap/union if union>0 else 0.0
+    out=[]
+    for det in sorted(detections,key=lambda d:float(d.get("confidence") or 0),reverse=True):
+        key=(det.get("domain"),det.get("label"))
+        best=next((d for d in out if (d.get("domain"),d.get("label"))==key and iou(d["bbox"],det["bbox"])>=.65),None)
+        model=str(det.get("model") or "")[:120]
+        if best is None:
+            out.append({**det,"corroborating_models":[model] if model else [],"detection_reports":1,
+                        "confidence_basis":"strongest_detector_report"})
+        else:
+            best["detection_reports"]+=1
+            if model and model not in best["corroborating_models"]:
+                best["corroborating_models"].append(model)
+    return out
+
+
 def _collect_structured_detections(frame: np.ndarray, requested_subject: Optional[str] = None) -> List[Dict[str, Any]]:
     detections: List[Dict[str, Any]] = []
     requested_subject = _norm_token(requested_subject or "") if requested_subject else None
     models = _get_yolo_models_for_inference()
-    if not models:
+    if not models or frame is None or getattr(frame,"ndim",0)<2:
         return detections
 
     for model_name, model in models.items():
@@ -1140,8 +1166,14 @@ def _collect_structured_detections(frame: np.ndarray, requested_subject: Optiona
                     raw_label = str(names.get(cls_id, "object")).lower().strip()
                 except Exception:
                     continue
+                if not 0.0 <= conf <= 1.0:
+                    continue
+                h,w=frame.shape[:2]
+                x1,x2=max(0,min(w,x1)),max(0,min(w,x2))
+                y1,y2=max(0,min(h,y1)),max(0,min(h,y2))
+                if x2<=x1 or y2<=y1:
+                    continue
                 domain, canon = _domain_of(raw_label)
-                roi = _clamp_crop(frame, x1, y1, x2, y2)
                 det = {
                     "raw_label": raw_label,
                     "label": canon,
@@ -1149,10 +1181,13 @@ def _collect_structured_detections(frame: np.ndarray, requested_subject: Optiona
                     "bbox": [x1, y1, x2, y2],
                     "confidence": conf,
                     "model": model_name,
-                    "color": _roi_color_stats(roi),
+                    "color": None,
                 }
                 detections.append(det)
 
+    detections=_fuse_structured_detections(detections)
+    for d in detections:
+        d["color"]=_roi_color_stats(_clamp_crop(frame,*d["bbox"]))
     if requested_subject:
         def _score(det: Dict[str, Any]) -> Tuple[int, float]:
             label = str(det.get("label") or "")
@@ -1188,6 +1223,23 @@ def observe_virtual_world_frame(frame: np.ndarray, *, allow_model: bool = False)
               "source": "SarahMemorySOBJE.virtual_world_frame", "simulation_only": True,
               "physical_action_authority": False, "execution_authority": False,
               "learning_allowed": False, "identity_verified": False, "width": w, "height": h}
+    return _observe_bounded_pixels(frame, allow_model=allow_model, output=output)
+
+
+def observe_media_player_frame(frame: np.ndarray, *, allow_model: bool = False) -> Dict[str, Any]:
+    """Bounded playback pixels only; no recording, identity inference, or learning."""
+    if (not isinstance(frame,np.ndarray) or frame.dtype!=np.uint8 or frame.ndim!=3
+            or frame.shape[2]!=3 or not 1<=frame.shape[0]<=360 or not 1<=frame.shape[1]<=640):
+        raise ValueError("invalid media player frame")
+    h,w=frame.shape[:2]
+    output={"ok":True,"schema":"SMMEDIA_SOBJE_V1","source":"SarahMemorySOBJE.media_player_frame",
+            "media_only":True,"physical_action_authority":False,"execution_authority":False,
+            "learning_allowed":False,"identity_verified":False,"width":w,"height":h}
+    return _observe_bounded_pixels(frame,allow_model=allow_model,output=output)
+
+
+def _observe_bounded_pixels(frame, *, allow_model, output):
+    h,w=frame.shape[:2]
     # Explicitly use the existing approved detector loader, not an external
     # provider, face recognition, physical-motion inference or training pipeline.
     if allow_model and OBJECT_DETECTION_ENABLED:
@@ -1982,6 +2034,37 @@ def avatar_landmark_gesture(points):
         return 'no_pose'
 
 
+def observe_garment_torso(frame):
+    """Return a unique observed shoulder/hip polygon; only installed local models."""
+    from pathlib import Path
+    if not _AVATAR_LANDMARK_LOCK.acquire(blocking=False):return None
+    try:
+        import mediapipe as mp
+        from mediapipe.tasks import python as mp_python
+        from mediapipe.tasks.python import vision
+        import SarahMemoryGlobals as settings
+        import cv2
+        root=Path(settings.MODELS_DIR).resolve(strict=True)
+        model=(root/'avatar_landmarks'/'pose_landmarker_lite.task').resolve(strict=True)
+        if root not in model.parents or not model.is_file() or not 0<model.stat().st_size<=64*1024*1024:return None
+        if 'garment_pose' not in _AVATAR_LANDMARK_MODELS:
+            options=vision.PoseLandmarkerOptions(base_options=mp_python.BaseOptions(model_asset_path=str(model)),running_mode=vision.RunningMode.IMAGE,num_poses=2,min_pose_detection_confidence=.65,min_pose_presence_confidence=.65)
+            _AVATAR_LANDMARK_MODELS['garment_pose']=vision.PoseLandmarker.create_from_options(options)
+        h,w=frame.shape[:2]
+        if min(h,w)<32 or max(h,w)>2048:return None
+        scale=min(1.,640/max(w,h))
+        small=cv2.resize(frame,(max(1,int(w*scale)),max(1,int(h*scale))),interpolation=cv2.INTER_AREA) if scale<1 else frame
+        image=mp.Image(image_format=mp.ImageFormat.SRGB,data=cv2.cvtColor(small,cv2.COLOR_BGR2RGB))
+        poses=_AVATAR_LANDMARK_MODELS['garment_pose'].detect(image).pose_landmarks
+        if len(poses)!=1:return None
+        points=[poses[0][i] for i in (11,12,24,23)]
+        if not all(v.visibility>=.70 and 0<=v.x<=1 and 0<=v.y<=1 for v in points):return None
+        if max(points[0].y,points[1].y)>=min(points[2].y,points[3].y):return None
+        return [(round(v.x*(w-1)),round(v.y*(h-1))) for v in points]
+    except Exception:return None
+    finally:_AVATAR_LANDMARK_LOCK.release()
+
+
 def observe_avatar_landmarks(frame):
     """Local opt-in sample. Returns only posture and count summaries.
 
@@ -2035,3 +2118,23 @@ def observe_avatar_landmarks(frame):
     except (FileNotFoundError,NotADirectoryError): return {**result,'status':'landmark_model_missing'}
     except Exception: return {**result,'status':'landmark_detector_error'}
     finally: _AVATAR_LANDMARK_LOCK.release()
+
+def visual_library_detector_status():
+    """Report prerequisites without loading weights or claiming inference readiness."""
+    import re
+    from pathlib import Path
+    from importlib.util import find_spec
+    enabled=set(_enabled_yolo_model_names())
+    checks=[]
+    approved=getattr(config,"OBJECT_MODEL_SHA256",{}) or {}
+    for name in sorted(enabled):
+        folder=MODEL_PATHS.get(name)
+        try:
+            present=bool(folder and any(x.is_file() for x in Path(folder).glob("*.pt")))
+        except OSError:present=False
+        digest=approved.get(name,"") if isinstance(approved,dict) else ""
+        state=("loaded" if name in _YOLO_CACHE and OBJECT_DETECTION_ENABLED else
+               "missing_weights" if not present else "checksum_approval_missing" if not re.fullmatch(r"[a-fA-F0-9]{64}",str(digest)) else
+               "installed_not_inference_verified")
+        checks.append({"model":name,"state":state})
+    return {"detection_enabled":bool(OBJECT_DETECTION_ENABLED),"ultralytics_available":find_spec("ultralytics") is not None,"models":checks}

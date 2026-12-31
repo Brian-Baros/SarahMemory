@@ -401,23 +401,9 @@ def _start_runtime_services_once() -> None:
     # API readiness observation must never fetch an arbitrary network host.
     if str(host) not in ("localhost", "127.0.0.1", "::1"):
         host = "127.0.0.1"
-    status_url = f"http://{host}:{port}/api/status"
-    api_ok = False
-    try:
-        import requests  # type: ignore
-        for _ in range(4):  # bounded optional readiness probe
-            if terminate_flag.is_set():
-                break
-            try:
-                r = requests.get(status_url, timeout=0.75)
-                if getattr(r, "status_code", 0) == 200:
-                    api_ok = True
-                    break
-            except Exception:
-                pass
-            time.sleep(0.25)
-    except Exception:
-        api_ok = False
+    url_host = "[::1]" if host == "::1" else host
+    status_url = f"http://{url_host}:{port}/api/status"
+    api_ok = _sm_wait_for_api_ready(status_url, retries=4, delay=0.25)
 
     if api_ok:
         logger.info("[v9.0][RUNTIME] Local API is ready. Starting post-API runtime services...")
@@ -984,45 +970,43 @@ async def run_self_check_async():
 # API WAIT HELPER
 # =============================================================================
 def _sm_wait_for_api_ready(url="http://127.0.0.1:8765/health", retries=30, delay=0.5):
-    """
-    v9.0: Wait for the API server to be ready.
-    
-    Args:
-        url: Health check endpoint
-        retries: Maximum number of retries
-        delay: Delay between retries in seconds
-    
-    Returns:
-        bool: True if API is ready, False otherwise
-    """
+    """Confirm local HTTP JSON identity without proxies, redirects or external network."""
+    import json
+    import urllib.request
+    from urllib.parse import urlsplit
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
     try:
-        import time
-        import requests
-        
-        for attempt in range(retries):
+        parsed = urlsplit(url)
+        if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "::1", "localhost"}
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in {"/api/status", "/api/health", "/health", "/api/"}
+                or parsed.query or parsed.fragment):
+            return False
+        # Avoid DNS resolution of localhost.
+        if parsed.hostname == "localhost":
+            url = parsed._replace(netloc=f"127.0.0.1:{parsed.port or 80}").geturl()
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        attempts = max(1, min(60, int(retries)))
+        pause = max(0.0, min(2.0, float(delay)))
+        for attempt in range(attempts):
+            if terminate_flag.is_set():
+                return False
             try:
-                r = requests.get(url, timeout=0.5)
-                if r.ok:
-                    try:
-                        logger_inst = globals().get("logger", None)
-                        if logger_inst:
-                            logger_inst.info("[v9.0][BOOT] Local API server is ready.")
-                    except Exception:
-                        pass
-                    return True
+                with opener.open(url, timeout=0.75) as response:
+                    data = json.loads(response.read(65537))
+                    if (response.status == 200 and isinstance(data, dict) and data.get("ok") is True
+                            and isinstance(data.get("version"), str) and data["version"]
+                            and not data.get("fallback")
+                            and (parsed.path != "/api/status" or isinstance(data.get("state"), dict))):
+                        return True
             except Exception:
-                time.sleep(delay)
-        
-        try:
-            logger_inst = globals().get("logger", None)
-            if logger_inst:
-                logger_inst.warning("[v9.0][TIMEOUT] Local API server did not respond in time.")
-        except Exception:
-            pass
-    
-    except Exception:
-        pass
-    
+                pass
+            if attempt + 1 < attempts and terminate_flag.wait(pause):
+                return False
+    except (ValueError, TypeError, OSError):
+        return False
     return False
 
 

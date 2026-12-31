@@ -1277,13 +1277,10 @@ def rem_email_intelligence_tick(limit: int = 5) -> Dict[str, Any]:
         client = None
         try:
             if IMAP_SSL:
-                client = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, timeout=10)
+                client = imaplib.IMAP4_SSL(IMAP_HOST, IMAP_PORT, ssl_context=ssl.create_default_context(), timeout=10)
             else:
                 client = imaplib.IMAP4(IMAP_HOST, IMAP_PORT, timeout=10)
-                try:
-                    client.starttls(ssl.create_default_context())
-                except Exception:
-                    pass
+                client.starttls(ssl.create_default_context())
             client.login(IMAP_USER, IMAP_PASSWORD)
             client.select(INBOX_FOLDER, readonly=True)
             status, data = client.search(None, "UNSEEN")

@@ -173,6 +173,45 @@ def get_core_entry_snapshot():
                 for name, (count, stamp) in _CORE_ENTRY_METRICS.items()}
 
 
+# SKYNET activity witnesses. A call means entry into an instrumented operation,
+# not success, GPU utilization, model learning, or verified factual output.
+from contextlib import contextmanager as _theme_contextmanager
+_THEME_WORK_LABELS = ("Local models", "Model downloads", "Image generation", "World materials",
+                      "Visual library", "Reference study", "Avatar evolution", "3D meshes",
+                      "Video generation", "Video editing", "Vision analysis", "World SOBJE",
+                      "SelfAware", "System indexing", "System learning", "Media study")
+_THEME_WORK_LOCK = threading.Lock()
+_THEME_WORK = {name: {"calls": 0, "active": 0, "finished": 0} for name in _THEME_WORK_LABELS}
+_THEME_COUNTER_MAX = 2**53-1
+
+@_theme_contextmanager
+def theme_work_scope(label):
+    """Observe an already-admitted operation; never grant or influence authority."""
+    if not isinstance(label, str) or label not in _THEME_WORK:
+        yield
+        return
+    with _THEME_WORK_LOCK:
+        row = _THEME_WORK[label]
+        row["calls"] = min(_THEME_COUNTER_MAX, row["calls"] + 1)
+        row["active"] += 1
+    try:
+        yield
+    finally:
+        with _THEME_WORK_LOCK:
+            row = _THEME_WORK[label]
+            row["active"] = max(0, row["active"] - 1)
+            row["finished"] = min(_THEME_COUNTER_MAX, row["finished"] + 1)
+
+def get_theme_work_snapshot():
+    """Fixed-size nonblocking observation; null if a concurrent update owns it."""
+    if not _THEME_WORK_LOCK.acquire(blocking=False):
+        return None
+    try:
+        return {name: dict(row) for name, row in _THEME_WORK.items()}
+    finally:
+        _THEME_WORK_LOCK.release()
+
+
 def record_r16_model_attempt(provider, reason, elapsed_ms):
     if not isinstance(provider, str) or not isinstance(reason, str) or provider not in {"local_llm", "ollama"} or reason not in {"output", "provider_disabled", "circuit_open", "runtime_missing", "model_missing", "model_path_denied", "out_of_memory", "timeout", "connection_failed", "empty_output", "provider_error", "invalid_result"}:
         return
@@ -2953,6 +2992,91 @@ def _print_sync_report(report: dict) -> None:
 # Phase 9 — Security Diagnostics
 # ---------------------------------------------------------------------------
 
+def collect_enterprise_security_evidence(*, static_scan=True,secret_scan=True,sbom=True,manifest=True):
+    """Bounded, local, evidence-first enterprise control mapping. Never certification.
+    Explicit diagnostic/report invocation only. No vulnerability feeds, packages,
+    file mutations, credential file reads, recursive disk scans or private data.
+    """
+    import ast, hashlib, importlib.metadata as md, re, stat, time
+    from pathlib import Path
+    started=time.monotonic(); deadline=started+8
+    root=Path(getattr(config,"BASE_DIR",Path(__file__).resolve().parent.parent)).resolve()
+    checks={}; files=[]; errors=[]; findings=[]; static_findings=[]; inventory=[]; total=0
+    for directory,prefix,pattern in ((root/"core","core","*.py"),(root/"api"/"server","api/server","*.py")):
+        if directory.is_symlink() or not directory.is_dir():
+            errors.append(prefix+":source_directory_unavailable");continue
+        entries=[]
+        with os.scandir(directory) as it:
+            for i,item in enumerate(it):
+                if i>=512:errors.append(prefix+":listing_budget");break
+                if item.name.endswith(".py") and not item.is_symlink() and item.is_file(follow_symlinks=False):
+                    entries.append(Path(item.path))
+        for f in sorted(entries):
+            if len(files)>=180 or time.monotonic()>=deadline:errors.append("scan_budget");break
+            try:
+                st=f.stat()
+                if st.st_size>4*1024*1024 or total+st.st_size>48*1024*1024:errors.append(prefix+"/"+f.name+":size_budget");continue
+                with f.open("rb") as handle:
+                    raw=handle.read(st.st_size+1)
+                if len(raw)!=st.st_size or f.stat().st_mtime_ns!=st.st_mtime_ns:errors.append(prefix+"/"+f.name+":source_changed");continue
+                total+=len(raw); rel=prefix+"/"+f.name
+                files.append({"path":rel,"sha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw)})
+                if static_scan:
+                    try:
+                        tree=ast.parse(raw,filename=rel)
+                        for node in ast.walk(tree):
+                            if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id in ("eval","exec"):
+                                if len(static_findings)<160:static_findings.append({"file":rel,"line":node.lineno,"rule":"dynamic_execution_review"})
+                    except (SyntaxError,ValueError):errors.append(rel+":syntax_invalid")
+                if secret_scan:
+                    # High-specificity literal indicators only; never include values or source snippets.
+                    text=raw.decode("utf-8",errors="replace")
+                    for match in re.finditer(r"(?m)(?:-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|(?<![A-Za-z0-9])(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{80,100}|AKIA[A-Z0-9]{16}|sk-proj-[A-Za-z0-9_-]{40,}))",text):
+                        if len(findings)<100:findings.append({"file":rel,"line":text.count("\n",0,match.start())+1,"rule":"potential_credential_literal"})
+            except (OSError,ValueError,MemoryError):errors.append(prefix+"/"+f.name+":read_failed")
+    complete=bool(files) and not errors
+    checks["static_source_scan"]={"status":"PASS" if static_scan and complete else "FAIL" if static_scan and any("syntax_invalid" in e for e in errors) else "NOT_VERIFIED","reason":"syntax and bounded source review; dynamic calls require review, not proof of exploit"}
+    checks["secret_literal_scan"]={"status":"FAIL" if secret_scan and findings else "PASS" if secret_scan and complete else "NOT_VERIFIED","reason":"limited high-specificity source indicators; not full secret scanning"}
+    checks["release_hash_inventory"]={"status":"PASS" if manifest and complete else "NOT_VERIFIED","reason":"observed SHA-256 inventory, not signed release provenance"}
+    sbom_errors=[]; declared=[]; observed=[]
+    if sbom:
+        try:
+            for i,dist in enumerate(md.distributions()):
+                if i>=1024 or time.monotonic()>=deadline:sbom_errors.append("distribution_budget");break
+                name=dist.metadata.get("Name");version=dist.version
+                if isinstance(name,str) and isinstance(version,str):
+                    observed.append({"name":name[:150],"version":version[:100],"ecosystem":"pypi"})
+            package=root/"data"/"ui"/"V9_ui_src"/"package.json"
+            if package.is_file() and not package.is_symlink() and package.stat().st_size<=256*1024:
+                data=json.loads(package.read_text(encoding="utf-8"))
+                for kind in ("dependencies","devDependencies"):
+                    if isinstance(data.get(kind),dict):
+                        declared.extend({"name":str(k)[:150],"requested":str(v)[:150],"ecosystem":"npm","kind":kind} for k,v in list(data[kind].items())[:512])
+            else:sbom_errors.append("ui_manifest_unavailable")
+        except Exception as exc:sbom_errors.append(type(exc).__name__)
+    checks["dependency_inventory"]={"status":"PASS" if sbom and observed and declared and not sbom_errors else "NOT_VERIFIED","reason":"installed Python and declared UI dependencies; not a complete transitive signed SBOM"}
+    # Ledger may create tables on initialization; only inspect an already initialized
+    # ledger via existing read-only connection. Verification performed separately.
+    checks["vulnerability_intelligence"]={"status":"NOT_VERIFIED","reason":"no verified advisory feed or full dependency vulnerability scan"}
+    checks["external_audit"]={"status":"NOT_VERIFIED","reason":"independent auditor and organizational control evidence required"}
+    mappings={
+      "SOC 2 Type II":{"owners":["SarahMemoryAudit","SarahMemoryLedger","SarahMemorySecurityGovernor","SarahMemoryAgentFirewall"],"evidence":["static_source_scan","secret_literal_scan","release_hash_inventory"],"status":"MAPPED_NOT_AUDITED"},
+      "ISO/IEC 27001":{"owners":["SarahMemorySecurityGovernor","SarahMemoryTrustRegistry","SarahMemoryAudit"],"evidence":["static_source_scan","secret_literal_scan"],"status":"MAPPED_NOT_CERTIFIED"},
+      "ISO/IEC 42001":{"owners":["SarahMemoryCognitiveCompass","SarahMemoryCognitiveServices","SarahMemoryAssuranceGate","SarahMemoryLedger"],"evidence":["release_hash_inventory"],"status":"MAPPED_NOT_CERTIFIED"},
+      "ISO/IEC 23894":{"owners":["SarahMemoryAssuranceGate","SarahMemorySecurityGovernor","SarahMemoryDiagnostics"],"evidence":["static_source_scan"],"status":"MAPPED_NOT_ASSESSED"},
+      "ISO/IEC 27017":{"owners":["SarahMemorySecurityGovernor","SarahMemoryAgentFirewall"],"evidence":["dependency_inventory"],"status":"APPLICABILITY_AND_ASSESSMENT_REQUIRED"},
+      "ISO/IEC 27018":{"owners":["SarahMemoryAudit","SarahMemorySecurityGovernor"],"evidence":["secret_literal_scan"],"status":"APPLICABILITY_AND_ASSESSMENT_REQUIRED"},
+      "NIST AI RMF":{"owners":["SarahMemoryCognitiveCompass","SarahMemoryAssuranceGate","SarahMemoryLedger","SarahMemoryDiagnostics"],"evidence":["static_source_scan","release_hash_inventory"],"status":"MAPPED_NOT_ASSESSED"},
+      "NIST SP 800-53":{"owners":["SarahMemoryTrustRegistry","SarahMemorySecurityGovernor","SarahMemoryAgentFirewall","SarahMemoryLedger"],"evidence":["static_source_scan","secret_literal_scan","dependency_inventory"],"status":"MAPPED_NOT_ASSESSED"},
+      "Software supply chain":{"owners":["SarahMemoryUpdater","SarahMemoryDiagnostics","SarahMemoryLedger"],"evidence":["release_hash_inventory","dependency_inventory","vulnerability_intelligence"],"status":"INVENTORY_ONLY"}}
+    return {"ok":complete,"schema":"SarahMemory.enterprise_security_evidence.v1","checks":checks,"framework_map":mappings,
+            "source_file_count":len(files),"source_bytes":total,"release_manifest":files if manifest else [],
+            "static_review_findings":static_findings,"secret_findings":findings,"scan_errors":errors[:100],
+            "sbom":{"installed_python":sorted(observed,key=lambda x:(x["name"].casefold(),x["version"])),
+                    "declared_ui":declared,"errors":sbom_errors,"transitive_ui_verified":False},
+            "execution_authority":False,"certification":False,"duration_ms":round((time.monotonic()-started)*1000,1)}
+
+
 def run_security_diagnostics() -> dict:
     """
     SuperTask Phase 9: Security Diagnostics
@@ -2992,10 +3116,10 @@ def run_security_diagnostics() -> dict:
 
         if raw_val:
             masked = _mask_secret(raw_val)
-            detail = f"Present (masked: {masked}, len={len(str(raw_val))})"
+            detail = "Configured; validity and remote service not tested."
             _add("apikey", name, True, detail)
         else:
-            _add("apikey", name, False, "MISSING.")
+            report["checks"].append({"component":"apikey","kind":name,"status":"NOT_VERIFIED","detail":"Not configured; optional cloud provider, not a local security failure."})
 
     # ------------------------------------------------------------------
     # .env permissions (POSIX only)
@@ -3040,7 +3164,7 @@ def run_security_diagnostics() -> dict:
         elif isinstance(val, str) and (len(val) < 16 or val.lower() in ("changeme", "password", "secret")):
             _add("crypto", name, False, "Too short or using an insecure default value.")
         else:
-            _add("crypto", name, True, "Present and looks non-trivial.")
+            report["checks"].append({"component":"crypto","kind":name,"status":"NOT_VERIFIED","detail":"Configured; key strength, storage, rotation and cryptographic operation not verified."})
 
     checks = [c for c in report["checks"] if c.get("kind") != "import"]
     report["ok"] = bool(checks) and all(c["status"] == "PASS" for c in checks)

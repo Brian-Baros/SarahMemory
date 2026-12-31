@@ -1745,7 +1745,7 @@ def review_math_result_bearing(question: str, result: Dict[str, Any], comparison
         return base
 
 
-def review_conversation_bearing(question: str, previous_answer: str, reply: str) -> Dict[str, Any]:
+def review_conversation_bearing(question: str, previous_answer: str, reply: str, *, allow_prior_topic: bool = False) -> Dict[str, Any]:
     """Bounded topic-bearing check for a conversation transformation.
 
     Lexical overlap is a guard against gross drift, not semantic verification.
@@ -1771,9 +1771,17 @@ def review_conversation_bearing(question: str, previous_answer: str, reply: str)
     if "ECB reference rate dated " in prior and "Source: Frankfurter / ECB (https://api.frankfurter.dev/v2/providers/ecb/rate/" in prior:
         stamp = re.search(r"ECB reference rate dated (\d{4}-\d{2}-\d{2})", prior)
         temporal_hold = not (stamp and stamp.group(1) in current and re.search(r"\b(?:historical|previous|earlier|not refreshed)\b", current, re.I))
-    hold = not topic or not (topic & actual) or repeated or identity_drift or temporal_hold
+    # A follow-up may address a specific explanation, not words in the initial
+    # question (e.g. an inverter or photons within a solar-panel explanation).
+    # Avoid generic connective/boilerplate overlap; this remains a drift check,
+    # not a certification that the candidate's claims are true.
+    generic = set("great question simple terms basically detailed breakdown information answer result example system thing things need use using works work way like more about also directly different specific energy process makes because therefore let know want explain".split())
+    prior_topics = terms(previous_answer) - generic
+    prior_overlap = len(prior_topics & (actual - generic))
+    anchored = (bool((topic - generic) & (actual - generic)) or prior_overlap >= 2) if allow_prior_topic else bool(topic & actual)
+    hold = not anchored or repeated or identity_drift or temporal_hold
     return {"ok": True, "status": "REANCHOR" if hold else "ON_COURSE", "hold_reply": bool(hold),
-            "topic_overlap": len(topic & actual), "temporal_hold": temporal_hold, "read_only": True, "execution_authority": False}
+            "topic_overlap": len(topic & actual), "prior_topic_overlap": prior_overlap, "temporal_hold": temporal_hold, "read_only": True, "execution_authority": False}
 
 
 def assess_language_identity_drift(
@@ -2211,6 +2219,7 @@ def review_media_knowledge_application(evidence, proof):
 
 _COGNITIVE_WORKLOAD_LOCK = threading.RLock()
 _COGNITIVE_WORKLOAD = {"lane": None, "thread": None, "tokens": set(), "foreground": 0, "last_user": 0.0}
+_COGNITIVE_WORKLOAD_COUNTS = {lane: 0 for lane in ("study", "dl", "rem", "application")}
 
 
 def cognitive_workload_foreground(active):
@@ -2238,6 +2247,7 @@ def cognitive_workload_claim(lane):
         token = uuid.uuid4().hex
         state.update(lane=lane, thread=tid)
         state["tokens"].add(token)
+        _COGNITIVE_WORKLOAD_COUNTS[lane] = min(2**53-1, _COGNITIVE_WORKLOAD_COUNTS[lane]+1)
         return token
 
 
@@ -2266,6 +2276,8 @@ def cognitive_workload_status():
         state = _COGNITIVE_WORKLOAD
         return {"lane": state["lane"], "foreground": bool(state["foreground"]),
                 "foreground_grace": bool(state["last_user"] and time.monotonic()-state["last_user"] < 10),
+                "leases": {lane: {"calls": calls, "active": len(state["tokens"]) if state["lane"] == lane else 0}
+                           for lane, calls in _COGNITIVE_WORKLOAD_COUNTS.items()},
                 "in_process_only": True, "execution_authority": False}
 
 

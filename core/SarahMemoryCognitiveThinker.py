@@ -1723,7 +1723,15 @@ def generate_rem_dreams(*, snapshot: Optional[Dict[str, Any]] = None, max_dreams
             "risk_tier": "low", "target_files": [], "requires_user": True,
             "proposed_action": {"type": "metadata_only", "operation": "rsi_organ_regression", "writes_core_files": False},
             "evidence": {"source": "fixed_organ_regression_suite_v2", "hypothesis_only": False}})
-    observations = organ_checks + derive_rem_rsi_candidates(snapshot) + derive_rem_observation_candidates(snapshot)
+    retrieval=[]
+    measurement=(snapshot.get("cognitive_measurements") or {}).get("retrieval")
+    if isinstance(measurement,dict) and measurement.get("ok") is True:
+        retrieval.append({"category":"learning_hygiene","title":"Evaluate duplicate-aware retrieval improvement",
+            "rationale":"Repeat a deterministic labelled retrieval benchmark and stage the observed recall change for human review.",
+            "risk_tier":"low","target_files":[],"requires_user":True,
+            "proposed_action":{"type":"metadata_only","operation":"rsi_retrieval_replay","writes_core_files":False},
+            "evidence":{"source":"bounded_retrieval_measurement","hypothesis_only":False}})
+    observations = organ_checks + retrieval + derive_rem_rsi_candidates(snapshot) + derive_rem_observation_candidates(snapshot)
     dreams: List[Dict[str, Any]] = []
     for i, base in enumerate((observations + templates)[:max_dreams], start=1):
         ticket_id = "remdream-" + uuid.uuid4().hex[:12]
