@@ -9,7 +9,7 @@ const ts=createRequire(import.meta.url)('typescript');
 const dir=mkdtempSync(join(tmpdir(),'sm-ui-test-'));
 process.on('exit',()=>rmSync(dir,{recursive:true,force:true}));
 const modules=new Map();
-const allowed=new Set(['worldClimate','worldSociety','avatarEmbodiment','themeScenes','worldVirtualCPU']);
+const allowed=new Set(['worldClimate','worldSociety','avatarEmbodiment','themeScenes','worldVirtualCPU','worldFixedStep']);
 function prepare(name){
   if(!allowed.has(name))throw Error('Unexpected test dependency: '+name);
   if(modules.has(name))return modules.get(name);
