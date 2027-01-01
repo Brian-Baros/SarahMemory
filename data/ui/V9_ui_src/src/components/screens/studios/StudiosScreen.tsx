@@ -4,6 +4,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 
 import { useSarahStore } from '@/stores/useSarahStore';
+import { useCreativeCacheStore } from '@/stores/useCreativeCacheStore';
 
 // Creative production modules only. Communication belongs in SarahNet.
 import { ImageGenerationModule } from '@/components/modules/ImageGenerationModule';
@@ -21,6 +22,10 @@ import { VideoStudioModule } from '@/components/modules/VideoStudioModule';
 export function StudiosScreen() {
   const { addMessage } = useSarahStore();
   const [activeTab, setActiveTab] = useState<'image' | 'music' | 'voice' | 'video' | 'canvas'>('image');
+  const chatImage = useCreativeCacheStore(s=>s.chatImageRequest);
+  useEffect(()=>{
+    if(chatImage?.status==="running" || chatImage?.status==="cancel_requested") setActiveTab("image");
+  },[chatImage?.id,chatImage?.status]);
 
   useEffect(() => {
     const handler = (ev: any) => {
@@ -43,12 +48,14 @@ export function StudiosScreen() {
   }, []);
 
   useEffect(() => {
-    addMessage({ role: 'user', content: '[Studios] Opened Creative Studios' });
+    if (!useCreativeCacheStore.getState().chatImageRequest || !["running","cancel_requested"].includes(useCreativeCacheStore.getState().chatImageRequest!.status))
+      addMessage({ role: 'user', content: '[Studios] Opened Creative Studios' });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    addMessage({ role: 'user', content: `[Studios] Tab: ${activeTab}` });
+    if (!useCreativeCacheStore.getState().chatImageRequest || !["running","cancel_requested"].includes(useCreativeCacheStore.getState().chatImageRequest!.status))
+      addMessage({ role: 'user', content: `[Studios] Tab: ${activeTab}` });
   }, [activeTab, addMessage]);
 
   return (

@@ -75,6 +75,11 @@ export function ContactsPanel() {
     }
   }, [hasLoaded]);
 
+  useEffect(() => {
+    const refresh = () => { void fetchContacts(); };
+    window.addEventListener("sarah:contacts-updated", refresh);
+    return () => window.removeEventListener("sarah:contacts-updated", refresh);
+  }, []);
   // Use backend contacts if available, otherwise local
   const contacts = backendContacts.length > 0 ? backendContacts : localContacts;
 

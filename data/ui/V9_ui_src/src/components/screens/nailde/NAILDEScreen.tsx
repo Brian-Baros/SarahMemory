@@ -751,7 +751,10 @@ export default function NAILDEScreen() {
   const [goal, setGoal] = useState(DEFAULT_TOP_PROMPT);
   const [prompt, setPrompt] = useState(DEFAULT_DETAILS_PROMPT);
   const [filePath, setFilePath] = useState("sandbox/README.md");
+  const editorRevision = useRef<{ workspace: string; path: string; sha256: string } | null>(null);
+  const editorLoadSequence = useRef(0);
   const [editorText, setEditorText] = useState("# NAILDE Sandbox\n\nCreate or load a sandbox file to edit here.\n");
+  useEffect(() => { editorLoadSequence.current++; editorRevision.current = null; }, [workspaceId]);
   const [battlePlan, setBattlePlan] = useState("Requirements:\n- Natural language coding\n- AI-agent code proposals\n- Floating adjustable panels\n- Sandbox-only writes\n- Validation before staging\n- No production tensor/global weight edits\n");
   const [terminalText, setTerminalText] = useState("NAILDE governed terminal-output panel. Shell authority is false.\n");
   const [outputText, setOutputText] = useState("NAILDE output stream ready.\n");
@@ -1254,10 +1257,15 @@ export default function NAILDEScreen() {
       return;
     }
     try {
-      const packet = await api.nailde.files({ action: "save", workspace_id: workspaceId, path: filePath, content: editorText });
+      const revision = editorRevision.current;
+      const expected = revision?.workspace === workspaceId && revision.path === filePath ? revision.sha256 : undefined;
+      const packet = await api.nailde.files({ action: "save", workspace_id: workspaceId, path: filePath, content: editorText, expected_sha256: expected });
+
       if ((packet as any)?.ok === false || (packet as any)?.success === false) {
         throw new Error(String((packet as any)?.error || "file_save_rejected"));
       }
+      const afterHash = (packet as any)?.artifact?.after_hash;
+      if (typeof afterHash === "string") editorRevision.current = { workspace: workspaceId, path: filePath, sha256: afterHash };
       setOutputText(pretty(packet));
       addLog("info", `Saved sandbox file: ${filePath}`);
       await refreshFiles(workspaceId);
@@ -1268,9 +1276,13 @@ export default function NAILDEScreen() {
 
   const openFile = useCallback(async (path: string) => {
     if (!workspaceId) return;
+    const sequence = ++editorLoadSequence.current;
     try {
       const packet = await api.nailde.files({ action: "read", workspace_id: workspaceId, path });
+      if (sequence !== editorLoadSequence.current) return;
       if ((packet as any)?.ok) {
+        const hash = String((packet as any).sha256 || "");
+        editorRevision.current = { workspace: workspaceId, path, sha256: hash };
         setFilePath(path);
         setEditorText(String((packet as any).content || ""));
         setPropertiesText(pretty({ path, size: String((packet as any).content || "").length, sha256: (packet as any).sha256 }));

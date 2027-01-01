@@ -13,7 +13,8 @@ export function DialerPanel() {
   const [dialInput, setDialInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isVoipAvailable, setIsVoipAvailable] = useState<boolean | null>(null);
-  const [isInCall, setIsInCall] = useState(false);
+  const [callId, setCallId] = useState<string | null>(null);
+  const isInCall = callId !== null;
 
   const dialPad = [
     ['1', '2', '3'],
@@ -61,9 +62,9 @@ export function DialerPanel() {
         room_id: isRoomId ? dialInput.slice(1) : undefined,
       });
 
-      if (response.success) {
-        setIsInCall(true);
-        toast.success('Call initiated');
+      if (response.success && response.call_id) {
+        setCallId(response.call_id);
+        toast.success(response.status === "queued" ? "Call request queued; no media connection established" : "Call record created");
       } else {
         toast.info(response.message || 'Feature coming soon');
       }
@@ -79,24 +80,34 @@ export function DialerPanel() {
     setIsLoading(true);
     
     try {
-      await api.dialer.endCall();
-      setIsInCall(false);
-      toast.info('Call ended');
+      if (!callId) return;
+      const response = await api.dialer.endCall(callId);
+      if (!response.success) throw new Error(response.message || "Call end not acknowledged");
+      setCallId(null);
+      toast.info('Call record ended');
     } catch (error) {
       console.error('End call error:', error);
+      toast.error('Failed to end the call record');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleSaveAsContact = () => {
+  const handleSaveAsContact = async () => {
     if (!dialInput.trim()) {
       toast.error('Please enter a number first');
       return;
     }
     
-    // This will be handled by the contacts panel
-    toast.info('Contact saving feature coming soon');
+    try {
+      const value = dialInput.trim();
+      const result = await api.contacts.create({ name: value, phone: value });
+      if (!result.contact.id) throw new Error("Contact not acknowledged");
+      toast.success("Contact saved");
+      window.dispatchEvent(new Event("sarah:contacts-updated"));
+    } catch {
+      toast.error("Contact save failed");
+    }
   };
 
   // ---------------------------------------------------------------------------
@@ -251,8 +262,8 @@ export function DialerPanel() {
           {/* VoIP Status */}
           <p className="text-xs text-center text-muted-foreground">
             {isVoipAvailable === false 
-              ? 'VoIP/Video calling coming soon!'
-              : 'Enter a phone number or IP address'}
+              ? 'Local call service unavailable'
+              : isInCall ? 'Call record queued; media connection not established' : 'Enter a phone number or IP address'}
           </p>
         </div>
       )}

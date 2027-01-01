@@ -1,4 +1,5 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { useState, useEffect, useMemo, useRef, useCallback, useLayoutEffect } from "react";
 import {
   Play,
   Pause,
@@ -21,6 +22,8 @@ import { useNavigationStore } from "@/stores/useNavigationStore";
 import { useSarahStore, setMediaMusicRhythm } from "@/stores/useSarahStore";
 import { useWindowStore } from "@/stores/useWindowStore";
 import { apiFetch, getApiBase } from "@/lib/config";
+import { registerMediaPlaybackReader, readHomePublisherAnchor, type MediaPlaybackSnapshot } from "@/lib/api";
+import { publishHomeMediaCatalog } from "@/lib/avatarEmbodiment";
 import { WebcamOverlay } from "@/components/avatar/WebcamOverlay";
 import hlsEngineUrl from "hls.js/dist/hls.min.js?url";
 
@@ -52,7 +55,7 @@ function vlcAudioTracks(value: unknown): VlcAudioTrack[] {
   }
   return result;
 }
-type AuxiliaryMedia = { kind: DirectMediaKind | "embed"; src: string; title: string; remote: boolean; format?: "hls"; discovered?: boolean; vlc?: boolean; music?: boolean };
+type AuxiliaryMedia = { kind: DirectMediaKind | "embed"; src: string; title: string; remote: boolean; format?: "hls"; discovered?: boolean; vlc?: boolean; music?: boolean; corsFallback?: boolean };
 type MediaCandidate = { url: string; kind: DirectMediaKind | "embed" | "hls"; title: string; discovery: string };
 type IPTVChannel = { index: number; name: string; group: string; tvg_id: string; url: string; kind: "hls" | "video" | "audio" };
 const HLS_FRAME_PATH = "/api/media/hls/player";
@@ -71,8 +74,23 @@ function publicDiscoveredUrl(raw: string): string | null {
   return url;
 }
 
+function normalizeMediaInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  const candidate = /^(?:www\.youtube\.com|youtube\.com|m\.youtube\.com|youtu\.be|www\.youtube-nocookie\.com|player\.vimeo\.com)\//i.test(trimmed) ? `https://${trimmed}` : trimmed;
+  return publicDiscoveredUrl(candidate);
+}
+
+function youtubeStart(value: string | null): number | null {
+  if (!value) return null;
+  if (/^\d{1,6}s?$/.test(value)) return Number.parseInt(value, 10);
+  const parts = /^(?:(\d{1,3})h)?(?:(\d{1,3})m)?(?:(\d{1,3})s)?$/i.exec(value);
+  if (!parts || !parts.slice(1).some(Boolean)) return null;
+  const seconds = Number(parts[1] || 0) * 3600 + Number(parts[2] || 0) * 60 + Number(parts[3] || 0);
+  return seconds <= 999999 ? seconds : null;
+}
+
 function publisherEmbedUrl(raw: string): string | null {
-  const url = publicDiscoveredUrl(raw);
+  const url = normalizeMediaInput(raw);
   if (!url) return null;
   const u = new URL(url);
   const youtube = ["www.youtube.com", "youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtu.be"].includes(u.hostname);
@@ -82,21 +100,50 @@ function publisherEmbedUrl(raw: string): string | null {
     else if (u.hostname !== "www.youtube-nocookie.com" && u.pathname === "/watch" && u.searchParams.getAll("v").length === 1) id = u.searchParams.get("v");
     else if (u.hostname === "www.youtube-nocookie.com") id = /^\/embed\/([A-Za-z0-9_-]{11})\/?$/.exec(u.pathname)?.[1] ?? null;
     else id = /^\/(?:embed|shorts|live)\/([A-Za-z0-9_-]{11})\/?$/.exec(u.pathname)?.[1] ?? null;
-    if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
-    // Build a fresh official player URL. Never forward arbitrary query parameters,
-    // tracking tokens, playlist directives, credentials, or third-party redirects.
-    const player = new URL(`https://www.youtube-nocookie.com/embed/${id}`);
+    const list = u.searchParams.getAll("list").length === 1 ? u.searchParams.get("list") : null;
+    const validList = list && /^[A-Za-z0-9_-]{10,100}$/.test(list) ? list : null;
+    const playlistPage = ["/playlist", "/embed", "/embed/videoseries"].includes(u.pathname.replace(/\/$/, ""));
+    if (id && !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+    if (!id && (!playlistPage || !validList || u.hostname === "youtu.be")) return null;
+    // Only official player paths, video and playlist identifiers; never forward
+    // tracking, credentials, arbitrary embed parameters or third-party redirects.
+    const player = new URL(id ? `https://www.youtube-nocookie.com/embed/${id}` : "https://www.youtube-nocookie.com/embed");
     player.searchParams.set("autoplay", "1");
     player.searchParams.set("mute", "1");
     player.searchParams.set("playsinline", "1");
-    const start = u.searchParams.get("start") ?? u.searchParams.get("t");
-    if (start && /^\d{1,6}s?$/.test(start)) player.searchParams.set("start", String(Number.parseInt(start, 10)));
+    if (validList) { player.searchParams.set("listType", "playlist"); player.searchParams.set("list", validList); }
+    const start = youtubeStart(u.searchParams.get("start") ?? u.searchParams.get("t"));
+    if (start !== null) player.searchParams.set("start", String(start));
     return player.href;
   }
   if (u.hostname !== "player.vimeo.com" || !/^\/video\/[0-9]{1,20}$/.test(u.pathname)) return null;
   u.searchParams.set("autoplay", "1");
   u.searchParams.set("muted", "1");
   return u.href;
+}
+
+function publisherPageUrl(raw: string): string | null {
+  const canonical = publisherEmbedUrl(raw);
+  if (!canonical) return null;
+  const u = new URL(canonical);
+  if (u.hostname !== "www.youtube-nocookie.com") return canonical;
+  const id = /^\/embed\/([A-Za-z0-9_-]{11})$/.exec(u.pathname)?.[1];
+  const list = u.searchParams.get("list");
+  const page = new URL(id ? "https://www.youtube.com/watch" : "https://www.youtube.com/playlist");
+  if (id) page.searchParams.set("v", id);
+  if (list) page.searchParams.set("list", list);
+  if (u.searchParams.has("start")) page.searchParams.set("t", u.searchParams.get("start")!);
+  return page.href;
+}
+
+function sameOriginMediaBackend(): boolean {
+  try { return new URL(getApiBase(), window.location.href).origin === window.location.origin; }
+  catch { return false; }
+}
+
+function localVlcBackend(): boolean {
+  try { return sameOriginMediaBackend() && ["localhost", "127.0.0.1", "[::1]"].includes(new URL(getApiBase(), window.location.href).hostname); }
+  catch { return false; }
 }
 
 function safeMediaCandidates(value: unknown): MediaCandidate[] {
@@ -349,11 +396,40 @@ function businessMediaCandidates(rows: IPTVChannel[]): IPTVChannel[] {
   return rows.filter(row => row.kind !== "audio" && /\b(?:business|finance|financial|markets?|bloomberg|cnbc|yahoo finance|fox business|et now)\b/i.test(row.name + " " + row.group)).slice(0, 12);
 }
 
+function PublisherViewport({url,title,revision,onLoad,onError}:{url:string;title:string;revision:number;onLoad:()=>void;onError:()=>void}){
+  const placeholder=useRef<HTMLDivElement|null>(null);
+  const [placement,setPlacement]=useState({left:0,top:0,width:0,height:0,zIndex:0,visible:false,clipPath:"none"});
+  useLayoutEffect(()=>{
+    const sync=()=>{
+      const state=useWindowStore.getState(), media=state.windows.find(w=>w.id==="media"), avatar=state.windows.find(w=>w.id==="avatar");
+      const home=!!media?.isMinimized&&state.focusedWindowId==="avatar"&&!avatar?.isMinimized;
+      const host=home?readHomePublisherAnchor():(!media?.isMinimized&&state.focusedWindowId==="media"?placeholder.current:null);
+      const r=host?.getBoundingClientRect();
+      // Clip the fixed iframe to visible scroll/window bounds. Same iframe,
+      // same audio, same session when changing surfaces; never clone it.
+      let top=r?.top??0,left=r?.left??0,right=r?.right??0,bottom=r?.bottom??0;
+      for(let el=host?.parentElement;el;el=el.parentElement){
+        const st=getComputedStyle(el);
+        if(/auto|scroll|hidden|clip/.test(st.overflow+st.overflowX+st.overflowY)){const b=el.getBoundingClientRect();top=Math.max(top,b.top);left=Math.max(left,b.left);right=Math.min(right,b.right);bottom=Math.min(bottom,b.bottom);}
+      }
+      top=Math.max(0,top); left=Math.max(0,left);right=Math.min(innerWidth,right);bottom=Math.min(innerHeight,bottom);
+      const next={left:r?.left??0,top:r?.top??0,width:r?.width??0,height:r?.height??0,zIndex:(home?avatar?.zIndex:media?.zIndex)??0,
+        visible:!!r&&right-left>5&&bottom-top>5&&!document.hidden,
+        clipPath:r?`inset(${Math.max(0,top-r.top)}px ${Math.max(0,r.right-right)}px ${Math.max(0,r.bottom-bottom)}px ${Math.max(0,left-r.left)}px)`:"none"};
+      setPlacement(old=>Object.keys(next).every(k=>old[k as keyof typeof old]===next[k as keyof typeof next])?old:next);
+    };
+    sync();const id=window.setInterval(sync,200);return()=>window.clearInterval(id);
+  },[]);
+  const sandbox=new URL(url).hostname==="www.youtube-nocookie.com"?"allow-same-origin allow-scripts allow-presentation":"allow-scripts allow-presentation";
+  return <><div ref={placeholder} className="w-full aspect-video min-h-[160px] max-h-[60vh] bg-black rounded-md" aria-label="Publisher playback surface"/>{createPortal(<iframe key={revision} src={url} title={title} sandbox={sandbox} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" onLoad={onLoad} onError={onError} style={{position:"fixed",left:placement.left,top:placement.top,width:placement.width||320,height:placement.height||180,zIndex:placement.zIndex+1,clipPath:placement.clipPath,visibility:placement.visible?"visible":"hidden",pointerEvents:placement.visible?"auto":"none",border:0,background:"#000"}}/>,document.body)}</>;
+}
+
 export function MediaScreen() {
   const { setCurrentScreen } = useNavigationStore();
   const { items } = useCreativeCacheStore();
 
   const [currentItem, setCurrentItem] = useState<CachedItem | null>(null);
+  const pendingAutoplay = useRef<string | null>(null);
   const [currentSrc, setCurrentSrc] = useState<string | null>(null);
   const [resolvedKind, setResolvedKind] = useState<ResolvedMediaKind>("unknown");
 
@@ -378,9 +454,12 @@ export function MediaScreen() {
   const localOnly = useSarahStore(state => Boolean(state.settings.localOnlyMode));
   const openWindow = useWindowStore(state => state.openWindow);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const minimized=useWindowStore(state=>state.windows.find(w=>w.id==="media")?.isMinimized===true);
+  useEffect(()=>{if(minimized)setCameraOpen(false);},[minimized]);
   const [aux, setAux] = useState<AuxiliaryMedia | null>(null);
   const [auxError, setAuxError] = useState("");
   const relatedTopic = useSarahStore(state => state.mediaRelatedTopic);
+  const mediaCommand = useSarahStore(state => state.mediaCommand);
   const [videoTopic,setVideoTopic] = useState("");
   const [relatedOpen,setRelatedOpen] = useState(false);
   const [relatedVideos,setRelatedVideos] = useState<{url:string;title:string}[]>([]);
@@ -433,6 +512,12 @@ export function MediaScreen() {
   const [candidateIndex, setCandidateIndex] = useState(0);
   const [discovering, setDiscovering] = useState(false);
   const [auxPlaying, setAuxPlaying] = useState(false);
+  const [auxVolume, setAuxVolume] = useState(75);
+  const [auxMuted, setAuxMuted] = useState(false);
+  const [auxBusy, setAuxBusy] = useState(false);
+  const [publisherLoaded, setPublisherLoaded] = useState(false);
+  const auxViewportRef = useRef<HTMLDivElement | null>(null);
+  const initialLibrarySelection = useRef(false);
   const [sourceMode, setSourceMode] = useState<"directory" | "iptv" | "music">("directory");
   const [radioOnly, setRadioOnly] = useState(false);
   const [musicQueue, setMusicQueue] = useState<File[]>([]);
@@ -446,6 +531,8 @@ export function MediaScreen() {
   const [iptvUrl, setIptvUrl] = useState("");
   const [iptvInfo, setIptvInfo] = useState("");
   const hlsFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const hlsMirror=useRef<{canvas:HTMLCanvasElement;at:number;revision:number}|null>(null);
+  const hlsMirrorRequest=useRef({id:0,at:0});
   const iptvRadioCount = useMemo(() => iptvChannels.filter(isRadioCandidate).length, [iptvChannels]);
   const iptvGroups = useMemo(() => ["All", ...Array.from(new Set(iptvChannels.filter(row => !radioOnly || isRadioCandidate(row)).map(row => row.group).filter(g => g !== "All"))).sort()], [iptvChannels, radioOnly]);
   const iptvFiltered = useMemo(() => filterIptvChannels(iptvChannels, iptvGroup, iptvSearch).filter(row => !radioOnly || isRadioCandidate(row)), [iptvChannels, iptvGroup, iptvSearch, radioOnly]);
@@ -460,17 +547,93 @@ export function MediaScreen() {
   const auxVideoRef = useRef<HTMLVideoElement | null>(null);
   const auxAudioRef = useRef<HTMLAudioElement | null>(null);
   const auxRequest = useRef(0);
+  const corsRetryRevision=useRef(-1);
   const auxAbort = useRef<AbortController | null>(null);
   const localOnlyRef = useRef(localOnly);
   localOnlyRef.current = localOnly;
 
+
+  // The registered reader is invoked only by an explicit live playback Chat
+  // question. DOM state is sampled synchronously, without a polling loop, and
+  // only an actual video element can provide an optional, bounded scene frame.
+  useLayoutEffect(()=>{
+    const revision=auxRequest.current;
+    const safeTitle=(value:string,local:boolean)=>{
+      const input=value.trim();
+      if(!input||input.includes("://"))return local?"Local media":"Selected media";
+      return (local?input.split(/[\\/]/).pop()||"Local media":input.replace(/[\\/]/g," ")).replace(/[\x00-\x1f\x7f]/g," ").slice(0,180)||"Selected media";
+    };
+    return registerMediaPlaybackReader((scene,display)=>{
+      const stamp=Date.now();
+      const empty:MediaPlaybackSnapshot={capturedAtMs:stamp,kind:"none",status:"idle",title:"",origin:"none",position:null,duration:null};
+      if(revision!==auxRequest.current)return {snapshot:empty};
+      if(cameraOpen)return {snapshot:{...empty,kind:"camera"}};
+      let snapshot:MediaPlaybackSnapshot=empty;
+      let element:HTMLMediaElement|null=null;
+      let src="";
+      if(aux){
+        const kind=aux.kind;
+        src=aux.src;
+        const origin=aux.remote?"remote_source":aux.vlc?"local_decoder":"local_file";
+        snapshot={...empty,kind,title:safeTitle(aux.title,!aux.remote),origin,status:kind==="image"?"displayed":kind==="embed"?"unverified":"loading"};
+        if(aux.format==="hls") {
+          snapshot.status=hlsFrameRef.current?.isConnected&&hlsFrameRef.current.getAttribute("src")===HLS_FRAME_PATH&&auxPlaying?"playing":"unverified";
+        }else if(kind==="video"||kind==="audio")element=kind==="video"?auxVideoRef.current:auxAudioRef.current;
+      }else if(currentItem&&currentSrc&&resolvedKind!=="unknown"){
+        src=currentSrc;
+        snapshot={...empty,kind:resolvedKind,title:safeTitle(currentItem.prompt||"Creative Studios item",false),origin:"creative_library",status:resolvedKind==="image"?"displayed":"loading"};
+        if(resolvedKind==="audio"||resolvedKind==="video")element=resolvedKind==="video"?videoRef.current:audioRef.current;
+      }
+      if(element&&element.isConnected&&element.getAttribute("src")===src){
+        snapshot.status=element.error?"error":element.ended?"ended":element.seeking||element.readyState<2?"loading":element.paused?"paused":element.readyState>=3?"playing":"loading";
+        snapshot.position=Number.isFinite(element.currentTime)&&element.currentTime>=0?element.currentTime:null;
+        snapshot.duration=Number.isFinite(element.duration)&&element.duration>=0?element.duration:null;
+        if(scene&&snapshot.kind==="video"&&snapshot.origin!=="remote_source"&&element instanceof HTMLVideoElement&&
+            !document.hidden&&!element.srcObject&&element.readyState>=2&&!element.seeking&&element.videoWidth>0&&element.videoHeight>0){
+          try{
+            const scale=Math.min(1,640/element.videoWidth,360/element.videoHeight);
+            const canvas=document.createElement("canvas");
+            canvas.width=Math.max(1,Math.floor(element.videoWidth*scale));canvas.height=Math.max(1,Math.floor(element.videoHeight*scale));
+            const ctx=canvas.getContext("2d");
+            if(ctx){
+              ctx.drawImage(element,0,0,canvas.width,canvas.height);
+              const imageBase64=canvas.toDataURL("image/jpeg",.70);
+              if(imageBase64.startsWith("data:image/jpeg;base64,")&&imageBase64.length<=200000){
+                const frame={source:"media_player_frame" as const,imageBase64,width:canvas.width,height:canvas.height,mime:"image/jpeg" as const,ts:stamp};
+                canvas.width=0;canvas.height=0;
+                return {snapshot,frame};
+              }
+            }
+            canvas.width=0;canvas.height=0;
+          }catch{/* inaccessible or tainted frame; metadata remains available */}
+        }
+      }
+      const localVideo=!scene&&["local_file","local_decoder","creative_library"].includes(snapshot.origin)&&element instanceof HTMLVideoElement&&element.isConnected&&element.getAttribute("src")===src?element:undefined;
+      let displaySurface:HTMLVideoElement|HTMLCanvasElement|undefined=localVideo;
+      if(display&&!localOnlyRef.current&&aux?.remote&&!document.hidden){
+        if(aux.format==="hls"){
+          const now=performance.now(),req=hlsMirrorRequest.current;
+          if(now-req.at>=250&&hlsFrameRef.current?.isConnected){
+            req.at=now;req.id++;hlsFrameRef.current.contentWindow?.postMessage({type:"sarah-hls-display-frame",revision:auxRevision,requestId:req.id},"*");
+          }
+          if(hlsMirror.current?.revision===auxRevision&&now-hlsMirror.current.at<1750)displaySurface=hlsMirror.current.canvas;
+        }else if(element instanceof HTMLVideoElement&&element.readyState>=2&&element.isConnected&&element.videoWidth>0){
+          // CORS-readable native video or verified same-origin local decoding.
+          try{const c=document.createElement("canvas");c.width=c.height=1;const ctx=c.getContext("2d");if(ctx){ctx.drawImage(element,0,0,1,1);ctx.getImageData(0,0,1,1);displaySurface=element;}c.width=c.height=0;}catch{/* browser denied pixel access */}
+        }
+      }
+      return {snapshot,localVideo,displaySurface};
+    });
+  },[aux,auxPlaying,auxRevision,cameraOpen,currentItem,currentSrc,resolvedKind]);
+
   const releaseAux = useCallback(() => {
     auxRequest.current += 1;
+    hlsMirror.current=null;hlsMirrorRequest.current.id++;
     musicPlaybackRef.current = null;
     vlcFallbackRef.current = null;
     const session = vlcSessionRef.current;
     vlcSessionRef.current = null;
-    if (session) vlcStopRef.current = apiFetch("/api/media/vlc/stop", {method:"POST", body:JSON.stringify({session_id:session}), keepalive:true, timeoutMs:8000}).catch(() => undefined);
+    if (session) vlcStopRef.current = apiFetch("/api/media/vlc/stop", {method:"POST",referrerPolicy:"same-origin", body:JSON.stringify({session_id:session}), keepalive:true, timeoutMs:8000}).catch(() => undefined);
     auxAbort.current?.abort();
     auxAbort.current = null;
     if (hlsFrameRef.current) hlsFrameRef.current.src = "about:blank";
@@ -480,7 +643,7 @@ export function MediaScreen() {
     if (auxBlobRef.current) { URL.revokeObjectURL(auxBlobRef.current); auxBlobRef.current = null; }
   }, []);
   const stopAux = useCallback(() => {
-    releaseAux(); setVlcDetails(null); setAux(null); setCameraOpen(false); setCandidates([]); setDiscovering(false); setAuxPlaying(false); setAuxError("");
+    releaseAux(); setVlcDetails(null); setAux(null); setCameraOpen(false); setCandidates([]); setDiscovering(false); setAuxPlaying(false); setAuxBusy(false); setPublisherLoaded(false); setAuxError("");
   }, [releaseAux]);
   useEffect(() => () => releaseAux(), [releaseAux]);
   useEffect(() => {
@@ -533,6 +696,7 @@ export function MediaScreen() {
   }, []);
 
   const stopActiveMedia = useCallback(() => {
+    pendingAutoplay.current=null;
     try {
       if (audioRef.current) {
         audioRef.current.pause();
@@ -580,27 +744,27 @@ export function MediaScreen() {
 
   const startVlc = useCallback(async (selection: {mode:"local"} | {mode:"iptv"; playlist_id:string; index:number}, fallback?:MediaCandidate, music=false) => {
     if (vlcPendingRef.current) { setAuxError("A VLC selection is already pending."); return; }
-    const base = new URL(getApiBase(), window.location.href);
-    if (base.origin !== window.location.origin || !["localhost","127.0.0.1","[::1]"].includes(base.hostname)) { setAuxError("Internal VLC decoding requires the local desktop backend."); return; }
+    if (!localVlcBackend()) { setAuxError("Internal VLC decoding requires the local desktop backend."); return; }
     stopActiveMedia(); stopAux(); setDiscovering(true); vlcPendingRef.current=true;
     const revision=auxRequest.current;
     setAuxError(selection.mode === "local" ? "Choose your file in the native Windows dialog. VLC will decode it inside SarahMemory." : "Starting local VLC decoder for the selected channel…");
     try {
       await vlcStopRef.current;
       if (revision!==auxRequest.current) return;
-      const result=await apiFetch<{ok?:boolean;status?:string;session_id?:string;stream?:string;title?:string}>("/api/media/vlc/start", {method:"POST",body:JSON.stringify({...selection,confirmed:true}),cache:"no-store",redirect:"error",timeoutMs:selection.mode==="local"?180000:25000});
+      const result=await apiFetch<{ok?:boolean;status?:string;session_id?:string;stream?:string;title?:string}>("/api/media/vlc/start", {method:"POST",referrerPolicy:"same-origin",body:JSON.stringify({...selection,confirmed:true}),cache:"no-store",redirect:"error",timeoutMs:selection.mode==="local"?180000:25000});
       const id=result.session_id;
       if (result.ok===true && result.status==="cancelled") { if (revision===auxRequest.current) setAuxError(""); return; }
       if (result.ok!==true || result.status!=="starting" || !id || !/^[a-f0-9]{32}$/.test(id) || result.stream!==`/api/media/vlc/stream/${id}`) throw new Error("Invalid VLC session response");
       if (revision!==auxRequest.current || (selection.mode==="iptv" && !browserNetworkAllowed(localOnlyRef.current))) {
-        await apiFetch("/api/media/vlc/stop", {method:"POST",body:JSON.stringify({session_id:id}),timeoutMs:8000}).catch(()=>undefined); return;
+        await apiFetch("/api/media/vlc/stop", {method:"POST",referrerPolicy:"same-origin",body:JSON.stringify({session_id:id}),timeoutMs:8000}).catch(()=>undefined); return;
       }
       vlcSessionRef.current=id; vlcFallbackRef.current=fallback||null;
+      if (fallback) setRemoteUrl(fallback.url);
       setAux({kind:"video",src:result.stream,title:result.title||"VLC media",remote:selection.mode==="iptv",vlc:true,music:music||/\.(mp3|flac|wav|ogg|opus|m4a|aac)$/i.test(result.title||"")});
       setAuxRevision(v=>v+1); setAuxError("VLC decoder started; waiting for the first playable WebM frames…");
     } catch(e) {
       if (revision!==auxRequest.current) return;
-      if (fallback && await mediaNetworkPolicy(localOnlyRef.current) && revision===auxRequest.current) {
+      if (fallback && sameOriginMediaBackend() && await mediaNetworkPolicy(localOnlyRef.current) && revision===auxRequest.current) {
         setAux({kind:"video",src:fallback.url,title:fallback.title||"IPTV",remote:true,discovered:true,format:"hls",music});
         setAuxRevision(v=>v+1); setAuxError("VLC could not start; trying browser HLS instead.");
       } else setAuxError(`VLC decoder unavailable: ${e instanceof Error?e.message.slice(0,150):"unknown error"}. Check local permissions and installation.`);
@@ -640,11 +804,11 @@ export function MediaScreen() {
     setAuxError("Changing audio track; restarting the decoder…");
     // Keep the previous video attached until the backend confirms the new session.
     try {
-      const result=await apiFetch<VlcDetails & {ok?:boolean;status?:string;stream?:string;title?:string}>("/api/media/vlc/audio",{method:"POST",body:JSON.stringify({session_id:id,audio_choice:choice}),cache:"no-store",redirect:"error",timeoutMs:20000});
+      const result=await apiFetch<VlcDetails & {ok?:boolean;status?:string;stream?:string;title?:string}>("/api/media/vlc/audio",{method:"POST",referrerPolicy:"same-origin",body:JSON.stringify({session_id:id,audio_choice:choice}),cache:"no-store",redirect:"error",timeoutMs:20000});
       const next=result.session_id;
       if(result.ok!==true || result.status!=="starting" || !next || !/^[a-f0-9]{32}$/.test(next) || next===id || result.stream!==`/api/media/vlc/stream/${next}`) throw new Error("Invalid VLC audio session response");
       if(revision!==auxRequest.current || (remote && !browserNetworkAllowed(localOnlyRef.current))) {
-        await apiFetch("/api/media/vlc/stop",{method:"POST",body:JSON.stringify({session_id:next}),timeoutMs:8000}).catch(()=>undefined); return;
+        await apiFetch("/api/media/vlc/stop",{method:"POST",referrerPolicy:"same-origin",body:JSON.stringify({session_id:next}),timeoutMs:8000}).catch(()=>undefined); return;
       }
       vlcSessionRef.current=next; setVlcDetails(result); setAuxPlaying(false);
       setAux({kind:"video",src:result.stream,title:result.title||aux.title,remote,vlc:true,music:aux.music});
@@ -654,14 +818,32 @@ export function MediaScreen() {
     } finally { vlcPendingRef.current=false; if(revision===auxRequest.current)setDiscovering(false); }
   },[aux,vlcDetails]);
 
+  const retryNativeCors = useCallback(async (): Promise<boolean> => {
+    if (!aux?.remote || !aux.discovered || aux.corsFallback || aux.vlc || aux.format === "hls" || (aux.kind !== "video" && aux.kind !== "audio")) return false;
+    const revision=auxRequest.current;
+    if(corsRetryRevision.current===revision)return false;
+    corsRetryRevision.current=revision;
+    if (!await mediaNetworkPolicy(localOnlyRef.current) || revision!==auxRequest.current || !browserNetworkAllowed(localOnlyRef.current)) return false;
+    setAux({...aux,corsFallback:true});
+    setAuxRevision(v=>v+1);
+    setAuxError("Trying browser-only playback. Cross-origin audio analysis is unavailable.");
+    return true;
+  },[aux]);
+
   const handleAuxVideoError = useCallback(async () => {
     setAuxPlaying(false);
-    if (!aux?.vlc) { setAuxError("Browser could not decode or access this media. For local files, use Open with VLC."); return; }
+    if (!aux?.vlc) {
+      setAuxBusy(false);
+      const revision=auxRequest.current;
+      if (await retryNativeCors()||revision!==auxRequest.current) return;
+      setAuxError("Browser could not decode or access this media. For local files, use Open with VLC.");
+      return;
+    }
     const fallback=vlcFallbackRef.current;
     const failedId=vlcSessionRef.current;
     stopAux();
     const revision=auxRequest.current;
-    if(fallback && await mediaNetworkPolicy(localOnlyRef.current) && revision===auxRequest.current) {
+    if(fallback && sameOriginMediaBackend() && await mediaNetworkPolicy(localOnlyRef.current) && revision===auxRequest.current) {
       setAux({kind:"video",src:fallback.url,title:fallback.title||"IPTV",remote:true,discovered:true,format:"hls",music:aux.music}); setAuxRevision(v=>v+1); setAuxError("VLC output failed; trying browser HLS.");
     } else if(revision===auxRequest.current) {
       setAuxError("VLC did not produce playable WebM. Checking decoder diagnostics…");
@@ -690,15 +872,15 @@ export function MediaScreen() {
       }
       if (revision===auxRequest.current) setAuxError(detail);
     }
-  },[aux,stopAux]);
+  },[aux,stopAux,retryNativeCors]);
 
   const openRemote = useCallback(async (raw: string, kind: DirectMediaKind, title: string) => {
-    const src = publicHttpsUrl(raw.trim());
+    const src = normalizeMediaInput(raw);
     if (!src) { setAuxError("Enter a valid HTTPS media or YouTube video URL without embedded credentials."); return; }
-    const player = publisherEmbedUrl(raw.trim());
+    const player = publisherEmbedUrl(src);
     const host = new URL(src).hostname;
     if (!player && ["youtube.com", "www.youtube.com", "m.youtube.com", "www.youtube-nocookie.com", "youtu.be"].includes(host)) {
-      setAuxError("Enter a single YouTube watch, share, Shorts or live video URL; channel and playlist pages are not individual videos."); return;
+      setAuxError("Enter a valid YouTube video, Shorts, live or playlist URL. Channel pages are not playable URLs."); return;
     }
     stopActiveMedia(); stopAux(); setDiscovering(true); setAuxError("Checking external-source permissions…");
     const request = auxRequest.current;
@@ -711,12 +893,15 @@ export function MediaScreen() {
       setAux({kind:"embed", src:player, title:new URL(player).hostname === "www.youtube-nocookie.com" ? "YouTube video" : "Publisher video", remote:true});
       setAuxError("Official publisher player requested. Press Play or unmute in the video if autoplay is blocked; playback and embedding availability are controlled by the publisher.");
     } else {
-      setAuxError(""); setAux({ kind, src, title, remote: true, format: kind === "video" && /\.m3u8$/i.test(new URL(src).pathname) ? "hls" : undefined });
+      const hls = kind !== "image" && /\.m3u8$/i.test(new URL(src).pathname);
+      if (hls && !sameOriginMediaBackend()) { setAuxError("HLS requires the same-origin SarahMemory playback bridge."); return; }
+      setAuxError(""); setAux({ kind:hls?"video":kind, src, title, remote:true, format:hls?"hls":undefined,music:kind==="audio" });
     }
     setAuxRevision(v => v + 1);
   }, [stopActiveMedia, stopAux]);
 
-  const searchRelated = useCallback(async (topic:string) => {
+  const searchRelated = useCallback(async (topic:string, choose=false) => {
+    const playbackRevision = auxRequest.current;
     const q = topic.trim();
     const revision = ++searchRevision.current;
     searchAbort.current?.abort();
@@ -729,9 +914,15 @@ export function MediaScreen() {
       const response = await apiFetch<{ok?:boolean;candidates?:unknown;audit?:{recorded?:boolean}}>("/api/media/related-videos",{method:"POST",body:JSON.stringify({topic:q}),signal:controller.signal,timeoutMs:15000});
       if (revision!==searchRevision.current || controller.signal.aborted || localOnlyRef.current) return;
       const rows = Array.isArray(response.candidates) && response.audit?.recorded === true ? response.candidates.slice(0,5).filter((v):v is {url:string;title:string}=>!!v && typeof v.url==="string" && typeof v.title==="string" && !!publisherEmbedUrl(v.url)) : [];
-      setRelatedVideos(rows);setRelatedStatus(rows.length?"Related candidates — select Play. Relevance and playback are not independently verified.":"No eligible video result; try a different topic or paste an authorized URL.");
+      setRelatedVideos(rows);
+      if (choose && rows.length && playbackRevision === auxRequest.current && browserNetworkAllowed(localOnlyRef.current)) {
+        setRelatedStatus("Sarah selected one eligible publisher video. Playback is not verified.");
+        await openRemote(rows[0].url,"video",rows[0].title);
+        return;
+      }
+      setRelatedStatus(rows.length?"Related candidates — select Play. Relevance and playback are not independently verified.":"No eligible video result; try a different topic or paste an authorized URL.");
     } catch {if(revision===searchRevision.current&&!controller.signal.aborted)setRelatedStatus("Video discovery unavailable or not authorized.");}
-  },[]);
+  },[openRemote]);
   useEffect(()=>{if(relatedTopic){useSarahStore.setState({mediaRelatedTopic:null});void searchRelated(relatedTopic);}},[relatedTopic,searchRelated]);
   useEffect(()=>()=>{searchRevision.current++;searchAbort.current?.abort();},[]);
   useEffect(()=>{if(localOnly){searchRevision.current++;searchAbort.current?.abort();setRelatedVideos([]);setRelatedStatus("");}},[localOnly]);
@@ -876,7 +1067,7 @@ export function MediaScreen() {
     // Direct playback only: local blob, verified CORS audio, or local VLC relay.
     if(!rhythmActive||document.hidden||aux?.format==="hls"||aux?.kind==="embed")return;
     const element=aux?.kind==="audio"?auxAudioRef.current:aux?.music&&aux.vlc?auxVideoRef.current:null;
-    if(!element||!(element.src.startsWith("blob:")||aux?.discovered||aux?.vlc))return;
+    if(!element||aux?.corsFallback||!(element.src.startsWith("blob:")||aux?.discovered||aux?.vlc))return;
     const capture=(element as HTMLAudioElement & {captureStream?:()=>MediaStream}).captureStream;
     if(typeof capture!=="function"||typeof AudioContext==="undefined")return;
     let ctx:AudioContext|undefined,stream:MediaStream|undefined,source:MediaStreamAudioSourceNode|undefined,analyser:AnalyserNode|undefined,sink:GainNode|undefined;
@@ -906,6 +1097,7 @@ export function MediaScreen() {
   // Catalog discovery is passive and request-scoped. The bridge accepts an
   // immutable record index, never a client-supplied publisher URL.
   const attachCandidate = useCallback((candidate: MediaCandidate, title: string, music=false) => {
+    if (candidate.kind === "hls" && !sameOriginMediaBackend()) { setAuxError("This deployment does not have a same-origin HLS playback bridge."); return; }
     const kind = candidate.kind === "hls" ? "video" : candidate.kind;
     const src = candidate.kind === "embed" ? publisherEmbedUrl(candidate.url) : publicDiscoveredUrl(candidate.url);
     if (!src) { setAuxError("Publisher media URL was rejected."); return; }
@@ -918,41 +1110,37 @@ export function MediaScreen() {
       : candidate.kind === "embed" ? "Publisher player loaded; actual playback depends on its access and embedding policy." : "");
   }, []);
 
+  const fetchIptvDirectory = useCallback(async (signal:AbortSignal) => {
+    if (!await mediaNetworkPolicy(localOnlyRef.current,signal)) throw new Error("External-source access is not authorized.");
+    const result=await apiFetch<{ok?:boolean;source_url?:string;playlist_id?:string;status?:string;channels?:unknown;skipped?:number;truncated?:boolean;audit?:{recorded?:boolean}}>("/api/media/iptv/playlist",{
+      method:"POST",body:"{}",cache:"no-store",redirect:"error",timeoutMs:32000,signal,
+    });
+    if(result.ok!==true||result.source_url!==IPTV_MASTER||result.audit?.recorded!==true)throw new Error("Playlist identity or audit could not be verified.");
+    const rows=safeIptvChannels(result.channels);
+    if(result.status!=="loaded"||!rows.length||typeof result.playlist_id!=="string"||!/^([a-f0-9]{32})$/.test(result.playlist_id))throw new Error(`Channel directory unavailable (${result.status||"no channels"}).`);
+    if(!await mediaNetworkPolicy(localOnlyRef.current,signal)||signal.aborted||!browserNetworkAllowed(localOnlyRef.current))throw new Error("External-source permission was revoked.");
+    return {rows,id:result.playlist_id,info:`${rows.length.toLocaleString()} listed HTTPS streams; ${Number(result.skipped||0).toLocaleString()} entries skipped.${result.truncated?" Import limit reached.":""} Availability and viewing rights are not verified.`};
+  },[]);
+
   const loadIptv = useCallback(async () => {
     setSourceMode("iptv"); stopActiveMedia(); stopAux(); setDiscovering(true);
-    setIptvChannels([]); setIptvPlaylistId(""); setIptvUrl(""); setIptvGroup("All"); setIptvInfo("Loading channel directory…");
+    publishHomeMediaCatalog([]); setIptvChannels([]); setIptvPlaylistId(""); setIptvUrl(""); setIptvGroup("All"); setIptvInfo("Loading channel directory…");
     const revision = auxRequest.current;
     const controller = new AbortController(); auxAbort.current = controller;
     try {
-      if (!await mediaNetworkPolicy(localOnlyRef.current, controller.signal)) {
-        if (revision === auxRequest.current) setIptvInfo("External-source access is not authorized.");
-        return;
-      }
-      if (revision !== auxRequest.current) return;
-      const result = await apiFetch<{ok?: boolean; source_url?: string; playlist_id?: string; status?: string; channels?: unknown; skipped?: number; truncated?: boolean; loaded_at?: string; audit?: {recorded?: boolean}}>("/api/media/iptv/playlist", {
-        method: "POST", body: "{}", cache: "no-store", redirect: "error", timeoutMs: 32000, signal: controller.signal,
-      });
-      if (revision !== auxRequest.current) return;
-      if (result.ok !== true || result.source_url !== IPTV_MASTER || result.audit?.recorded !== true) {
-        setIptvInfo("Playlist identity or audit could not be verified."); return;
-      }
-      const rows = safeIptvChannels(result.channels);
-      if (result.status !== "loaded" || !rows.length || typeof result.playlist_id !== "string" || !/^[a-f0-9]{32}$/.test(result.playlist_id)) { setIptvInfo(`Channel directory unavailable (${result.status || "no channels"}).`); return; }
-      if (!await mediaNetworkPolicy(localOnlyRef.current, controller.signal) || revision !== auxRequest.current || !browserNetworkAllowed(localOnlyRef.current)) {
-        if (revision === auxRequest.current) setIptvInfo("External-source permission was revoked."); return;
-      }
-      setIptvChannels(rows); setIptvPlaylistId(result.playlist_id);
-      setIptvInfo(`${rows.length.toLocaleString()} listed HTTPS streams; ${Number(result.skipped || 0).toLocaleString()} entries skipped.${result.truncated ? " Import limit reached." : ""} Availability and viewing rights are not verified.`);
+      const directory=await fetchIptvDirectory(controller.signal);
+      if(revision!==auxRequest.current)return;
+      setIptvChannels(directory.rows);setIptvPlaylistId(directory.id);publishHomeMediaCatalog(directory.rows);setIptvInfo(directory.info);
     } catch (error) {
       if (revision === auxRequest.current) setIptvInfo(`Playlist load failed: ${error instanceof Error ? error.message.slice(0, 120) : "bridge unavailable"}`);
     } finally {
       if (revision === auxRequest.current) { auxAbort.current = null; setDiscovering(false); }
     }
-  }, [stopActiveMedia, stopAux]);
+  }, [stopActiveMedia, stopAux, fetchIptvDirectory]);
 
   const playIptv = useCallback(async (row: IPTVChannel) => {
     if (!iptvPlaylistId || !iptvChannels.some(c => c === row)) return;
-    stopActiveMedia(); stopAux(); setDiscovering(true); setRemoteUrl("");
+    stopActiveMedia(); stopAux(); setDiscovering(true); setRemoteUrl(""); setIptvUrl(row.url);
     const revision = auxRequest.current;
     const controller = new AbortController(); auxAbort.current = controller;
     try {
@@ -960,25 +1148,40 @@ export function MediaScreen() {
       if (revision !== auxRequest.current) return;
       if (!allowed || !browserNetworkAllowed(localOnlyRef.current)) { setAuxError("External playback is not authorized."); return; }
       setAuxError("Verifying selected channel destination…");
-      const result = await apiFetch<{ok?: boolean; playlist_id?: string; index?: number; status?: string; candidates?: unknown; audit?: {recorded?: boolean}}>("/api/media/iptv/channel", {
-        method: "POST", body: JSON.stringify({playlist_id: iptvPlaylistId, index: row.index}), cache: "no-store", redirect: "error", timeoutMs: 15000, signal: controller.signal,
+      let playlistId=iptvPlaylistId, selectedRow=row;
+      const resolveChannel=()=>apiFetch<{ok?:boolean;playlist_id?:string;index?:number;status?:string;candidates?:unknown;audit?:{recorded?:boolean}}>("/api/media/iptv/channel", {
+        method:"POST",body:JSON.stringify({playlist_id:playlistId,index:selectedRow.index}),cache:"no-store",redirect:"error",timeoutMs:15000,signal:controller.signal,
       });
+      let result;
+      try { result=await resolveChannel(); }
+      catch(error) {
+        if((error as {status?:number})?.status!==409 || revision!==auxRequest.current)throw error;
+        setAuxError("Channel directory expired; refreshing the selected channel once…");
+        const directory=await fetchIptvDirectory(controller.signal);
+        if(revision!==auxRequest.current)return;
+        setIptvChannels(directory.rows);setIptvPlaylistId(directory.id);publishHomeMediaCatalog(directory.rows);setIptvInfo(directory.info);
+        const match=directory.rows.find(c=>c.url===row.url&&c.kind===row.kind);
+        if(!match)throw new Error("Selected channel is no longer listed; choose another channel.");
+        selectedRow=match;playlistId=directory.id;
+        result=await resolveChannel();
+      }
       if (revision !== auxRequest.current) return;
       const selected = safeMediaCandidates(result.candidates).find(c => c.url === row.url && c.kind === row.kind);
-      if (result.ok !== true || result.playlist_id !== iptvPlaylistId || result.index !== row.index || result.status !== "discovered" || result.audit?.recorded !== true || !selected) { setAuxError("This channel could not be verified. Select another channel or refresh the directory."); return; }
+      if (result.ok !== true || result.playlist_id !== playlistId || result.index !== selectedRow.index || result.status !== "discovered" || result.audit?.recorded !== true || !selected) { setAuxError("This channel could not be verified. Select another channel or refresh the directory."); return; }
       if (!await mediaNetworkPolicy(localOnlyRef.current, controller.signal) || revision !== auxRequest.current || !browserNetworkAllowed(localOnlyRef.current)) {
         if (revision === auxRequest.current) setAuxError("External source permission was revoked."); return;
       }
-      if (selected.kind === "hls") {
+      setRemoteUrl(selected.url);
+      if (selected.kind === "hls" && localVlcBackend() && !vlcPendingRef.current) {
         // User pressed Play on a verified playlist record; decoder owns only this record.
-        await startVlc({mode:"iptv",playlist_id:iptvPlaylistId,index:row.index},selected,radioOnly||isRadioCandidate(row)||/^music$/i.test(row.group));
+        await startVlc({mode:"iptv",playlist_id:playlistId,index:selectedRow.index},selected,radioOnly||isRadioCandidate(row)||/^music$/i.test(row.group));
       } else attachCandidate(selected, row.name,radioOnly||isRadioCandidate(row)||/^music$/i.test(row.group));
     } catch (error) {
       if (revision === auxRequest.current) setAuxError(`Channel unavailable: ${error instanceof Error ? error.message.slice(0, 120) : "bridge unavailable"}. Refresh channels if the directory expired.`);
     } finally {
       if (revision === auxRequest.current) { auxAbort.current = null; setDiscovering(false); }
     }
-  }, [iptvPlaylistId, iptvChannels, stopActiveMedia, stopAux, attachCandidate, startVlc,radioOnly]);
+  }, [iptvPlaylistId, iptvChannels, stopActiveMedia, stopAux, attachCandidate, startVlc,radioOnly,fetchIptvDirectory]);
 
   const resolveSource = useCallback(async (index: number) => {
     const record = catalog[index];
@@ -1039,9 +1242,11 @@ export function MediaScreen() {
     if (!el) return;
     let active = true;
     const request = auxRequest.current;
-    if (aux.remote && aux.kind === "video") el.muted = true;
+    el.volume=0.75;
+    el.muted=aux.remote&&aux.kind==="video";
+    setAuxVolume(75);setAuxMuted(el.muted);setAuxBusy(true);
     void el.play().catch(() => {
-      if (active && request === auxRequest.current) setAuxError(prev => prev || "Automatic playback was blocked or unavailable. Press Play or choose another advertised source.");
+      if (active && request === auxRequest.current) {setAuxBusy(false);setAuxError(prev => prev || "Automatic playback was blocked or unavailable. Press Play or choose another advertised source.");}
     });
     return () => { active = false; };
   }, [aux, auxRevision]);
@@ -1062,25 +1267,43 @@ export function MediaScreen() {
     if (!aux || aux.format !== "hls") return;
     const frame = hlsFrameRef.current;
     const revision = auxRequest.current;
-    const timer = window.setTimeout(() => { if (revision === auxRequest.current) setAuxError("The stream is still buffering or the publisher did not respond. Try another channel or VLC."); }, 25000);
+    let timer:number|undefined;
+    const clearWatchdog=()=>{if(timer!==undefined){window.clearTimeout(timer);timer=undefined;}};
+    const watchBuffer=()=>{if(timer===undefined)timer=window.setTimeout(()=>{timer=undefined;if(revision===auxRequest.current){setAuxBusy(false);setAuxError("The stream is still buffering or the publisher did not respond. Retry or choose another channel.");}},25000);};
+    watchBuffer();
     const onMessage = (event: MessageEvent) => {
       if (!frame || event.source !== frame.contentWindow || event.origin !== "null" || revision !== auxRequest.current || frame !== hlsFrameRef.current) return;
       const msg = event.data;
       if (!msg || msg.revision !== auxRevision) return;
+      if(msg.type==="sarah-hls-display-frame"){
+        const req=hlsMirrorRequest.current, now=performance.now();
+        if(msg.requestId!==req.id||now-req.at>1250||localOnlyRef.current||document.hidden||!Number.isInteger(msg.width)||!Number.isInteger(msg.height)||msg.width<1||msg.width>384||msg.height<1||msg.height>216||!(msg.pixels instanceof ArrayBuffer)||msg.pixels.byteLength!==msg.width*msg.height*4)return;
+        const prior=hlsMirror.current,canvas=prior?.revision===auxRevision?prior.canvas:document.createElement("canvas");
+        if(canvas.width!==msg.width)canvas.width=msg.width;
+        if(canvas.height!==msg.height)canvas.height=msg.height;
+        const ctx=canvas.getContext("2d");if(!ctx)return;
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(msg.pixels),msg.width,msg.height),0,0);
+        hlsMirror.current={canvas,at:now,revision:auxRevision};return;
+      }
+      if(msg.type==="sarah-hls-display-unavailable"&&msg.requestId===hlsMirrorRequest.current.id){hlsMirror.current=null;return;}
       if(msg.type==="sarah-hls-rhythm"){
         if(!rhythmActiveRef.current||!Array.isArray(msg.gaps_ms)||msg.gaps_ms.length>8||msg.gaps_ms.some((x:unknown)=>typeof x!=="number"||!Number.isFinite(x)||x<300||x>1200)||typeof msg.beat_age_ms!=="number"||!Number.isFinite(msg.beat_age_ms)||msg.beat_age_ms<0||msg.beat_age_ms>5000||typeof msg.energy!=="number"||!Number.isFinite(msg.energy)||msg.energy<0||msg.energy>1)return;
         rhythmObservation.current={gaps_ms:[...msg.gaps_ms],beat_age_ms:msg.beat_age_ms,energy:msg.energy,at:performance.now()};return;
       }
       if(msg.type!=="sarah-hls-status")return;
       if(msg.status==="rhythm_unavailable"){rhythmObservation.current=null;return;}
-      window.clearTimeout(timer);
+      if(typeof msg.volume==="number"&&Number.isFinite(msg.volume)&&msg.volume>=0&&msg.volume<=1)setAuxVolume(Math.round(msg.volume*100));
+      if(typeof msg.muted==="boolean")setAuxMuted(msg.muted);
+      if(msg.status==="volume_changed")return;
+      if(msg.status==="buffering"){setAuxBusy(true);setAuxPlaying(false);watchBuffer();return;}
+      clearWatchdog();setAuxBusy(false);
       if (msg.status === "playing") { setAuxPlaying(true); setAuxError(""); }
       else if (msg.status === "paused") setAuxPlaying(false);
       else if (msg.status === "autoplay_blocked") { setAuxPlaying(false); setAuxError("Press Play in the video viewport to start playback."); }
       else if (["playback_error", "engine_unavailable", "unsupported"].includes(msg.status)) { setAuxPlaying(false); setAuxError(`HLS playback unavailable (${typeof msg.detail === "string" && /^[a-zA-Z0-9_-]{1,80}$/.test(msg.detail) ? msg.detail : msg.status}). Try another channel or export the selected stream to VLC.`); }
     };
     window.addEventListener("message", onMessage);
-    return () => { window.clearTimeout(timer); window.removeEventListener("message", onMessage); };
+    return () => { clearWatchdog(); window.removeEventListener("message", onMessage); };
   }, [aux, auxRevision]);
 
   useEffect(()=>{
@@ -1089,6 +1312,49 @@ export function MediaScreen() {
     frame?.contentWindow?.postMessage({type:"sarah-hls-rhythm-control",revision:auxRevision,enabled:rhythmActive},"*");
     return()=>{frame?.contentWindow?.postMessage({type:"sarah-hls-rhythm-control",revision:auxRevision,enabled:false},"*");};
   },[rhythmActive,aux,auxRevision]);
+
+  const controlAux = useCallback((action:"play"|"pause"|"volume"|"mute", value?:number|boolean) => {
+    if(!aux || (action==="play"&&aux.remote&&!browserNetworkAllowed(localOnlyRef.current)))return;
+    if(aux.format==="hls") {
+      hlsFrameRef.current?.contentWindow?.postMessage({type:"sarah-hls-control",revision:auxRevision,action,value},"*");
+      return;
+    }
+    const el=aux.kind==="video"?auxVideoRef.current:aux.kind==="audio"?auxAudioRef.current:null;
+    if(!el)return;
+    if(action==="play")void el.play().catch(()=>{setAuxBusy(false);setAuxError("Playback could not start. Use the player controls or retry.");});
+    else if(action==="pause")el.pause();
+    else if(action==="volume"&&typeof value==="number")el.volume=Math.min(1,Math.max(0,value));
+    else if(action==="mute"&&typeof value==="boolean")el.muted=value;
+  },[aux,auxRevision]);
+  const stopPlayback=useCallback(()=>{
+    searchRevision.current++; searchAbort.current?.abort();
+    pendingAutoplay.current=null;
+    stopActiveMedia();stopAux();setIsPlaying(false);
+    const el=videoRef.current||audioRef.current;
+    if(el&&Number.isFinite(el.duration)){try{el.currentTime=0;}catch{/* non-seekable source */}}
+  },[stopActiveMedia,stopAux]);
+  const retryAux=useCallback(async()=>{
+    if(!aux)return;
+    if(aux.vlc){
+      const row=iptvChannels.find(c=>c.url===iptvUrl);
+      if(aux.remote){if(row)await playIptv(row);else setAuxError("Choose the IPTV channel again to restart playback.");return;}
+      await startVlc({mode:"local"});return;
+    }
+    const revision=auxRequest.current;
+    if(aux.remote&&(!await mediaNetworkPolicy(localOnlyRef.current)||revision!==auxRequest.current||!browserNetworkAllowed(localOnlyRef.current))){if(revision===auxRequest.current)setAuxError("External playback is not authorized.");return;}
+    if(revision!==auxRequest.current)return;
+    setAuxPlaying(false);setAuxBusy(aux.kind==="audio"||aux.kind==="video");setPublisherLoaded(false);setAuxError("");
+    setAuxRevision(v=>v+1);
+  },[aux,iptvChannels,iptvUrl,playIptv,startVlc]);
+  const activeIptvIndex=aux?.remote?iptvFiltered.findIndex(c=>c.url===aux.src||(aux.vlc&&c.url===vlcFallbackRef.current?.url)):-1;
+  const activeMusicIndex=musicPlaybackRef.current?.revision===auxRequest.current?musicPlaybackRef.current.index:-1;
+  const activePrevious=activeMusicIndex>=0?nextMusicIndex(activeMusicIndex,musicQueue.length,-1,musicRepeat):activeIptvIndex>0?activeIptvIndex-1:-1;
+  const activeNext=activeMusicIndex>=0?nextMusicIndex(activeMusicIndex,musicQueue.length,1,musicRepeat):activeIptvIndex>=0&&activeIptvIndex+1<iptvFiltered.length?activeIptvIndex+1:-1;
+  const playAdjacent=(index:number)=>{if(index<0)return;if(activeMusicIndex>=0)playMusic(index);else if(activeIptvIndex>=0&&iptvFiltered[index])void playIptv(iptvFiltered[index]);};
+  const fullscreenAux=useCallback(async()=>{
+    try{if(document.fullscreenElement)await document.exitFullscreen();else if(auxViewportRef.current?.requestFullscreen)await auxViewportRef.current.requestFullscreen();else setAuxError("Fullscreen is unavailable; use the player controls.");}
+    catch{setAuxError("Fullscreen is unavailable; use the player controls.");}
+  },[]);
 
   const stageChat = useCallback((draft: string) => {
     // User reviews/sends the draft using the existing governed chat command path.
@@ -1101,7 +1367,7 @@ export function MediaScreen() {
     // Standard M3U, no VLC command-line options, credentials, or auto-launch.
     const url = publicHttpsUrl(remoteUrl.trim());
     if (!url) { setAuxError("Enter a valid direct HTTPS media URL first."); return; }
-    if (!aux?.remote || aux.kind === "embed" || aux.kind === "image" || aux.src !== url || !browserNetworkAllowed(localOnlyRef.current)) {
+    if (!aux?.remote || aux.kind === "embed" || aux.kind === "image" || (aux.src !== url && !(aux.vlc&&vlcSessionRef.current&&vlcFallbackRef.current?.url===url)) || !browserNetworkAllowed(localOnlyRef.current)) {
       setAuxError("Load this URL under the current source policy before exporting it to VLC."); return;
     }
     const request = auxRequest.current;
@@ -1217,6 +1483,20 @@ export function MediaScreen() {
     setIsPlaying(false);
   }, []);
 
+  useEffect(()=>{
+    if (!mediaCommand || useSarahStore.getState().mediaCommand !== mediaCommand) return;
+    useSarahStore.setState({mediaCommand:null});
+    if (!useSarahStore.getState().uiAutomationEnabled || Date.now()-mediaCommand.createdAt > 20000) return;
+    const {command,topic}=mediaCommand;
+    useSarahStore.setState({mediaCommandAccepted:{receipt:mediaCommand.receipt,at:Date.now()}});
+    if(command==="search"||command==="choose") {void searchRelated(topic,command==="choose");return;}
+    if(command==="stop") {stopPlayback();return;}
+    if(aux?.kind==="embed") {setAuxError("Use the official publisher controls to play or pause this video.");return;}
+    if(aux) controlAux(command);
+    else if(command==="play")void playCurrent();
+    else pauseCurrent();
+  },[mediaCommand,aux,searchRelated,stopPlayback,controlAux,playCurrent,pauseCurrent]);
+
   const togglePlayback = useCallback(async () => {
     if (!currentItem) return;
 
@@ -1273,6 +1553,7 @@ export function MediaScreen() {
       stopActiveMedia();
       stopAux();
       cleanupObjectUrl();
+      pendingAutoplay.current = null;
 
       setCurrentItem(item);
       setResolvedKind(getMediaKind(item));
@@ -1307,16 +1588,12 @@ export function MediaScreen() {
         setCurrentSrc(resolvedSrc);
         setResolvedKind(getMediaKind(item));
 
-        if (autoPlay && getMediaKind(item) !== "image") {
-          requestAnimationFrame(() => {
-            void playCurrent();
-          });
-        }
+        if (autoPlay && getMediaKind(item) !== "image") pendingAutoplay.current = resolvedSrc;
       } finally {
         setIsResolving(false);
       }
     },
-    [allMedia, cleanupObjectUrl, playCurrent, stopActiveMedia, stopAux]
+    [allMedia, cleanupObjectUrl, stopActiveMedia, stopAux]
   );
 
   const playNext = useCallback(async () => {
@@ -1343,13 +1620,19 @@ export function MediaScreen() {
 
   useEffect(() => {
     applyElementVolume(isMuted, volume[0] ?? 75);
-  }, [applyElementVolume, isMuted, volume, aux, cameraOpen]);
+  }, [applyElementVolume, isMuted, volume, aux, cameraOpen, currentSrc]);
+  useEffect(() => {
+    if (!currentSrc || pendingAutoplay.current !== currentSrc || aux || cameraOpen || discovering) return;
+    pendingAutoplay.current = null;
+    void playCurrent();
+  }, [currentSrc, aux, cameraOpen, discovering, playCurrent]);
 
   useEffect(() => {
-    if (allMedia.length > 0 && !currentItem && !aux && !cameraOpen && !discovering) {
+    if (!initialLibrarySelection.current && allMedia.length > 0 && !currentItem && !aux && !cameraOpen && !discovering && !auxError) {
+      initialLibrarySelection.current=true;
       void selectItemByIndex(0, false);
     }
-  }, [allMedia, currentItem, selectItemByIndex, aux, cameraOpen, discovering]);
+  }, [allMedia, currentItem, selectItemByIndex, aux, cameraOpen, discovering, auxError]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -1418,6 +1701,14 @@ export function MediaScreen() {
 
         try {
           const auxiliaryElement = auxVideoRef.current || auxAudioRef.current;
+          if(aux&&(activeMusicIndex>=0||activeIptvIndex>=0)&&(a.type==="media_next"||a.type==="media_previous")){playAdjacent(a.type==="media_next"?activeNext:activePrevious);continue;}
+          if(aux && (aux.format==="hls"||aux.kind==="embed") && ["media_play","media_pause","media_toggle","media_seek","media_set_volume","media_mute"].includes(a.type)&&!(a.type==="media_play"&&a.payload?.id)){
+            if(aux.kind==="embed"){setAuxError("Use the controls inside the publisher player.");continue;}
+            if(a.type==="media_play"||a.type==="media_pause"||a.type==="media_toggle")controlAux(a.type==="media_pause"||(a.type==="media_toggle"&&auxPlaying)?"pause":"play");
+            else if(a.type==="media_set_volume"&&Number.isFinite(Number(a.payload?.value)))controlAux("volume",Math.min(1,Math.max(0,Number(a.payload.value)/100)));
+            else if(a.type==="media_mute")controlAux("mute",Boolean(a.payload?.value??true));
+            continue;
+          }
           if (aux && auxiliaryElement && ["media_play", "media_pause", "media_toggle", "media_seek", "media_set_volume", "media_mute"].includes(a.type) && !(a.type === "media_play" && a.payload?.id)) {
             if (a.type === "media_play" || (a.type === "media_toggle" && auxiliaryElement.paused)) void auxiliaryElement.play().catch(() => setAuxError("Playback could not start."));
             else if (a.type === "media_pause" || a.type === "media_toggle") auxiliaryElement.pause();
@@ -1520,6 +1811,7 @@ export function MediaScreen() {
     seekToPercent,
     setCurrentScreen,
     togglePlayback,
+    controlAux, auxPlaying, activeMusicIndex, activeIptvIndex, activeNext, activePrevious, playAdjacent,
   ]);
 
   const renderNowPlayingVisual = () => {
@@ -1754,7 +2046,7 @@ export function MediaScreen() {
                 <input type="file" accept="audio/*,video/*,image/jpeg,image/png,image/gif,image/webp,image/bmp,image/avif,.mkv,.avi,.flac" className="sr-only" onChange={e => { const f = e.target.files?.[0]; if (f) openLocalFile(f); e.target.value = ""; }} />
               </label>
               <Button size="sm" variant="outline" className="h-7 px-2 gap-1 text-xs" onClick={() => void startVlc({mode:"local"})} disabled={discovering} title="Open AVI, MKV or other media with the installed VLC decoder"><Film className="h-3.5 w-3.5" aria-hidden="true"/>Open with VLC</Button>
-              <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label="Stop playback" title="Stop playback" onClick={stopAux}><Square className="h-3.5 w-3.5" aria-hidden="true"/></Button>
+              <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label="Stop playback" title="Stop playback" onClick={stopPlayback}><Square className="h-3.5 w-3.5" aria-hidden="true"/></Button>
               <Button size="sm" variant="outline" className="h-7 w-7 p-0" aria-label={advancedOpen ? "Hide tools" : "More tools"} title={advancedOpen ? "Hide tools" : "More tools"} aria-expanded={advancedOpen} onClick={() => setAdvancedOpen(v => !v)}><Settings2 className="h-3.5 w-3.5" aria-hidden="true"/></Button>
               <select aria-label="Media source mode" title="Media source mode" value={sourceMode === "iptv" ? (radioOnly ? "radio" : "iptv") : sourceMode} onChange={e => {
                 const mode=e.target.value;
@@ -1806,11 +2098,11 @@ export function MediaScreen() {
                 <input aria-label="Search public sources" value={catalogSearch} onChange={e => setCatalogSearch(e.target.value)} placeholder="Search KTRE, NASA, camera…" className="min-w-[7rem] flex-1 rounded-md border border-border bg-background p-1.5 text-xs"/>
               </div>
               <div className="flex gap-1.5 items-center min-w-0">
-                <select aria-label="Select public media source" value={selectionVisible ? String(catalogIndex) : ""} onChange={e => { if (e.target.value !== "") { const index = Number(e.target.value); if (localOnly) setCatalogIndex(index); else void resolveSource(index); } }} className="min-w-0 flex-1 rounded-md border border-border bg-background p-2 text-xs" disabled={!catalog.length}>
+                <select aria-label="Select public media source" value={selectionVisible ? String(catalogIndex) : ""} onChange={e => { setCatalogIndex(e.target.value===""?null:Number(e.target.value)); setCandidates([]); }} className="min-w-0 flex-1 rounded-md border border-border bg-background p-2 text-xs" disabled={!catalog.length || discovering}>
                   <option value="">{catalog.length ? "Choose a source to play…" : "Loading source catalog…"}</option>
                   {filteredCatalog.map(({r,index}) => <option key={index} value={index}>{r.Source} · {r.Category}</option>)}
                 </select>
-                <Button size="sm" variant="outline" disabled={catalogIndex === null || localOnly || discovering} onClick={() => { if (catalogIndex !== null) void resolveSource(catalogIndex); }}>{discovering ? "Finding…" : "Play"}</Button>
+                <Button size="sm" variant="outline" disabled={catalogIndex === null || !selectionVisible || localOnly || discovering} onClick={() => { if (catalogIndex !== null) void resolveSource(catalogIndex); }}>{discovering ? "Finding…" : "Play"}</Button>
               </div>
               {catalogError && <p className="text-xs text-destructive">{catalogError}</p>}
               {selectedRecord && <div className="space-y-1 min-w-0">
@@ -1829,10 +2121,10 @@ export function MediaScreen() {
               <p className="text-[11px] text-muted-foreground">Local preview only. No recording or upload.</p>
             </div>}
             {!cameraOpen && !aux && <div className="aspect-video max-h-48 rounded-md bg-black/80 flex flex-col items-center justify-center text-xs text-white/70 gap-1"><Video className="h-7 w-7"/><span>{discovering ? "Discovering source…" : "Choose a source or local media"}</span></div>}
-            {aux && <div className="space-y-1 min-w-0">
-              <div className="text-xs break-words">{aux.title} · {aux.kind === "embed" ? "Publisher player (playback not verified)" : aux.vlc ? "VLC decoder · WebM" : aux.format === "hls" ? "HLS" : aux.remote ? "Remote media" : "Local file"}{auxPlaying && (aux.kind === "audio" || aux.kind === "video") ? " · Playing" : ""}</div>
+            {aux && <div className="space-y-1 min-w-0" ref={auxViewportRef}>
+              <div className="text-xs break-words">{aux.title} · {aux.kind === "embed" ? "Publisher player (playback not verified)" : aux.vlc ? "VLC decoder · WebM" : aux.format === "hls" ? "HLS" : aux.remote ? "Remote media" : "Local file"}{auxPlaying && (aux.kind === "audio" || aux.kind === "video") ? " · Playing" : auxBusy ? " · Buffering" : ""}</div>
               {aux.format === "hls" && <iframe key={auxRevision} ref={hlsFrameRef} src={HLS_FRAME_PATH} title={`HLS player: ${aux.title}`} sandbox="allow-scripts" allow="autoplay; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="no-referrer" className="w-full aspect-video max-h-[60vh] bg-black rounded-md" onLoad={e => void startHlsFrame(e.currentTarget)}/>}
-              {aux.kind === "video" && aux.format !== "hls" && <video key={auxRevision} ref={auxVideoRef} src={aux.src} crossOrigin={aux.discovered ? "anonymous" : undefined} controls playsInline autoPlay muted={aux.remote} preload="metadata" className="w-full aspect-video max-h-[60vh] bg-black rounded-md" onPlaying={e => { if (e.currentTarget !== auxVideoRef.current || e.currentTarget.getAttribute("src") !== aux.src) return; if (aux.vlc && !aux.remote && /\.avi$/i.test(aux.title) && (!e.currentTarget.videoWidth || !e.currentTarget.videoHeight)) { setAuxPlaying(false); setAuxError("AVI audio is playing, but video dimensions are not available yet."); return; } setAuxPlaying(true); setAuxError(""); }} onResize={e => { if (e.currentTarget === auxVideoRef.current && e.currentTarget.getAttribute("src") === aux.src && aux.vlc && !aux.remote && /\.avi$/i.test(aux.title) && !e.currentTarget.paused && e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) { setAuxPlaying(true); setAuxError(""); } }} onPause={() => setAuxPlaying(false)} onEnded={() => setAuxPlaying(false)} onError={e => { if(e.currentTarget.getAttribute("src")===aux.src && !vlcPendingRef.current && (!aux.vlc || aux.src===`/api/media/vlc/stream/${vlcSessionRef.current}`)) void handleAuxVideoError(); }} />}
+              {aux.kind === "video" && aux.format !== "hls" && <video key={auxRevision} ref={auxVideoRef} src={aux.src} crossOrigin={aux.discovered && !aux.corsFallback ? "anonymous" : undefined} controls playsInline autoPlay muted={aux.remote} preload="metadata" className="w-full aspect-video max-h-[60vh] bg-black rounded-md" onPlaying={e => { if (e.currentTarget !== auxVideoRef.current || e.currentTarget.getAttribute("src") !== aux.src) return; if (aux.vlc && !aux.remote && /\.avi$/i.test(aux.title) && (!e.currentTarget.videoWidth || !e.currentTarget.videoHeight)) { setAuxPlaying(false); setAuxError("AVI audio is playing, but video dimensions are not available yet."); return; } setAuxBusy(false); setAuxPlaying(true); setAuxError(""); }} onResize={e => { if (e.currentTarget === auxVideoRef.current && e.currentTarget.getAttribute("src") === aux.src && aux.vlc && !aux.remote && /\.avi$/i.test(aux.title) && !e.currentTarget.paused && e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) { setAuxPlaying(true); setAuxError(""); } }} onWaiting={()=>{setAuxBusy(true);setAuxPlaying(false);}} onVolumeChange={e=>{setAuxVolume(Math.round(e.currentTarget.volume*100));setAuxMuted(e.currentTarget.muted);}} onPause={() => {setAuxPlaying(false);setAuxBusy(false);}} onEnded={() => {setAuxPlaying(false);setAuxBusy(false);}} onError={e => { if(e.currentTarget.getAttribute("src")===aux.src && !vlcPendingRef.current && (!aux.vlc || aux.src===`/api/media/vlc/stream/${vlcSessionRef.current}`)) void handleAuxVideoError(); }} />}
               {aux.vlc && <div className="flex flex-wrap items-center gap-2 rounded border border-border p-1.5 text-xs">
                 <span className="text-muted-foreground">{vlcDetails?.session_id===vlcSessionRef.current && vlcDetails?.decode_mode==="software_retry" ? "Software decode retry" : "Automatic GPU decode preference"} · GPU use not measured</span>
                 {vlcDetails?.session_id===vlcSessionRef.current && vlcDetails?.avi_video_state==="declared" && <span className="text-muted-foreground">AVI video track declared; rendering not verified by bridge.</span>}
@@ -1840,24 +2132,38 @@ export function MediaScreen() {
                 {vlcDetails?.session_id===vlcSessionRef.current && vlcAudioTracks(vlcDetails?.audio_tracks).length===0 && <span className="text-muted-foreground">Alternate tracks not discovered.</span>}
                 <span className="w-full text-[10px] text-muted-foreground">Switching restarts playback; IPTV language is a preference. WebM output remains stereo.</span>
               </div>}
-              {aux.kind === "audio" && <audio key={auxRevision} ref={auxAudioRef} src={aux.src} crossOrigin={aux.discovered ? "anonymous" : undefined} controls autoPlay preload="metadata" className="w-full" onPlaying={() => { setAuxPlaying(true); setAuxError(""); }} onPause={() => setAuxPlaying(false)} onEnded={e => finishMusic(e.currentTarget)} onError={e => { if (e.currentTarget !== auxAudioRef.current || e.currentTarget.getAttribute("src") !== aux.src) return; setAuxPlaying(false); musicPlaybackRef.current = null; setAuxError("Audio playback failed; codec or provider access may be unsupported. For local files, use Open with VLC."); }} />}
-              {aux.kind === "embed" && publisherEmbedUrl(aux.src) && (new URL(aux.src).hostname === "www.youtube-nocookie.com" ?
-                <iframe key={auxRevision} src={publisherEmbedUrl(aux.src)!} title={aux.title} sandbox="allow-same-origin allow-scripts allow-presentation" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" className="w-full aspect-video min-h-[200px] max-h-[60vh] bg-black rounded-md"/> :
-                <iframe key={auxRevision} src={publisherEmbedUrl(aux.src)!} title={aux.title} sandbox="allow-scripts allow-presentation" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" className="w-full aspect-video max-h-[60vh] bg-black rounded-md"/>)}
+              {aux.kind === "audio" && <audio key={auxRevision} ref={auxAudioRef} src={aux.src} crossOrigin={aux.discovered && !aux.corsFallback ? "anonymous" : undefined} controls autoPlay preload="metadata" className="w-full" onPlaying={() => { setAuxBusy(false);setAuxPlaying(true); setAuxError(""); }} onWaiting={()=>{setAuxBusy(true);setAuxPlaying(false);}} onVolumeChange={e=>{setAuxVolume(Math.round(e.currentTarget.volume*100));setAuxMuted(e.currentTarget.muted);}} onPause={() => {setAuxPlaying(false);setAuxBusy(false);}} onEnded={e => finishMusic(e.currentTarget)} onError={e => { if (e.currentTarget !== auxAudioRef.current || e.currentTarget.getAttribute("src") !== aux.src) return; setAuxPlaying(false);setAuxBusy(false);if(aux.discovered&&!aux.corsFallback){const element=e.currentTarget;void retryNativeCors().then(retried=>{if(!retried&&element===auxAudioRef.current)setAuxError("Audio playback failed; codec or provider access may be unsupported.");});return;} musicPlaybackRef.current = null; setAuxError("Audio playback failed; codec or provider access may be unsupported. For local files, use Open with VLC."); }} />}
+              {aux.kind==="embed"&&publisherEmbedUrl(aux.src)&&<PublisherViewport url={publisherEmbedUrl(aux.src)!} title={aux.title} revision={auxRevision} onLoad={()=>setPublisherLoaded(true)} onError={()=>{setPublisherLoaded(false);setAuxError("Publisher frame could not load. Retry or open the publisher.");}}/>}
+              {(aux.kind==="audio"||aux.kind==="video")&&<div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card p-2" role="toolbar" aria-label="Active media controls">
+                {(activeMusicIndex>=0||activeIptvIndex>=0)&&<Button size="icon" variant="ghost" aria-label="Previous track or channel" disabled={activePrevious<0||discovering} onClick={()=>playAdjacent(activePrevious)}><SkipBack className="h-4 w-4"/></Button>}
+                <Button size="icon" variant="outline" aria-label={auxPlaying?"Pause playback":"Play media"} title={auxPlaying?"Pause":"Play"} onClick={()=>controlAux(auxPlaying?"pause":"play")}>{auxPlaying?<Pause className="h-4 w-4"/>:<Play className="h-4 w-4"/>}</Button>
+                {(activeMusicIndex>=0||activeIptvIndex>=0)&&<Button size="icon" variant="ghost" aria-label="Next track or channel" disabled={activeNext<0||discovering} onClick={()=>playAdjacent(activeNext)}><SkipForward className="h-4 w-4"/></Button>}
+                <Button size="icon" variant="outline" aria-label="Stop active media" title="Stop" onClick={stopPlayback}><Square className="h-4 w-4"/></Button>
+                <Button size="icon" variant="ghost" aria-label={auxMuted?"Unmute media":"Mute media"} onClick={()=>controlAux("mute",!auxMuted)}>{auxMuted?<VolumeX className="h-4 w-4"/>:<Volume2 className="h-4 w-4"/>}</Button>
+                <Slider aria-label="Active media volume" value={[auxMuted?0:auxVolume]} max={100} step={1} onValueChange={v=>{controlAux("volume",(v[0]??0)/100);controlAux("mute",(v[0]??0)===0);}} className="min-w-[4rem] flex-1"/>
+                <Button size="sm" variant="outline" onClick={()=>void retryAux()} disabled={discovering}>Retry</Button>
+                {aux.kind==="video"&&<Button size="sm" variant="outline" onClick={()=>void fullscreenAux()}>Fullscreen</Button>}
+              </div>}
+              {aux.kind==="embed"&&<div className="flex flex-wrap items-center gap-2 text-xs">
+                <p className="w-full text-muted-foreground">{publisherLoaded?"Publisher frame loaded. Playback itself is not verified; use the controls inside the official player.":"Loading publisher frame…"} If the publisher blocks embedding, open its page instead.</p>
+                <Button size="sm" variant="outline" onClick={()=>void retryAux()}>Reload player</Button>
+                <Button size="sm" variant="outline" onClick={stopPlayback}>Stop</Button>
+                {publisherPageUrl(aux.src)&&<Button size="sm" variant="outline" onClick={()=>{const url=publisherPageUrl(aux.src);if(url&&browserNetworkAllowed(localOnlyRef.current))stageChat(`Open ${url}`);}}>Open publisher</Button>}
+              </div>}
               {aux.kind === "image" && <><img key={auxRevision} src={aux.src} alt={aux.title} referrerPolicy="no-referrer" className="w-full max-h-[60vh] object-contain bg-black rounded-md" onError={() => setAuxError("Image source could not be loaded.")} />{aux.remote && <Button variant="ghost" size="sm" onClick={() => { if (selectedRecord && catalogIndex !== null && candidates.length) void resolveSource(catalogIndex); else void openRemote(aux.src, "image", aux.title); }}>Reload image</Button>}<p className="text-[11px] text-muted-foreground">Still image or animation; not verified live video.</p></>}
             </div>}
             {auxError && <p role="status" className="text-xs text-muted-foreground break-words">{auxError}</p>}
             <div className="rounded-md border border-border p-2 space-y-1.5">
               <label className="text-xs font-medium" htmlFor="sm-media-url">YouTube / HTTPS media URL</label>
-              <input id="sm-media-url" type="url" value={remoteUrl} onChange={e => setRemoteUrl(e.target.value)} placeholder="Paste YouTube or media URL" onKeyDown={e => { if (e.key === "Enter" && !localOnly && remoteUrl.trim()) { e.preventDefault(); if (remoteUrl.trim() === IPTV_MASTER) { setRadioOnly(false); void loadIptv(); } else void openRemote(remoteUrl, remoteKind, "Direct media source"); } }} maxLength={2048} className="block w-full rounded-md border border-border bg-background p-2 text-xs" />
+              <input id="sm-media-url" type="url" value={remoteUrl} onChange={e => setRemoteUrl(e.target.value)} placeholder="Paste YouTube or media URL" onKeyDown={e => { if (e.key === "Enter" && !localOnly && !discovering && remoteUrl.trim()) { e.preventDefault(); if (remoteUrl.trim() === IPTV_MASTER) { setRadioOnly(false); void loadIptv(); } else void openRemote(remoteUrl, remoteKind, "Direct media source"); } }} maxLength={2048} className="block w-full rounded-md border border-border bg-background p-2 text-xs" />
               <div className="flex flex-wrap items-center gap-1.5">
                 <select aria-label="Media format" value={remoteKind} onChange={e => setRemoteKind(e.target.value as DirectMediaKind)} className="rounded-md border border-border bg-background p-1.5 text-xs"><option value="video">Video / HLS / YouTube</option><option value="audio">Audio</option><option value="image">Image / radar</option></select>
-                <Button size="sm" onClick={() => { if (remoteUrl.trim() === IPTV_MASTER) { setRadioOnly(false); void loadIptv(); } else void openRemote(remoteUrl, remoteKind, "Direct media source"); }} disabled={localOnly || !remoteUrl.trim()}>Load</Button>
+                <Button size="sm" onClick={() => { if (remoteUrl.trim() === IPTV_MASTER) { setRadioOnly(false); void loadIptv(); } else void openRemote(remoteUrl, remoteKind, "Direct media source"); }} disabled={localOnly || !remoteUrl.trim() || discovering}>Play URL</Button>
               </div>
             </div>
             <details className="rounded-md border border-border p-2 space-y-1" open={relatedOpen} onToggle={e=>setRelatedOpen(e.currentTarget.open)}>
               <summary className="text-xs font-medium cursor-pointer">Related educational videos</summary>
-              <div className="flex gap-1"><input aria-label="Video topic" value={videoTopic} onChange={e=>setVideoTopic(e.target.value)} maxLength={240} className="min-w-0 flex-1 rounded border border-border bg-background p-1 text-xs" placeholder="Public subject or company"/><Button size="sm" disabled={localOnly||!videoTopic.trim()} onClick={()=>void searchRelated(videoTopic)}>Find</Button></div>
+              <div className="flex gap-1"><input aria-label="Video topic" value={videoTopic} onChange={e=>setVideoTopic(e.target.value)} maxLength={240} className="min-w-0 flex-1 rounded border border-border bg-background p-1 text-xs" placeholder="Public subject or company"/><Button size="sm" disabled={localOnly||!videoTopic.trim()} onClick={()=>void searchRelated(videoTopic)}>Find</Button><Button size="sm" variant="outline" disabled={localOnly||!videoTopic.trim()} onClick={()=>void searchRelated(videoTopic,true)}>Let Sarah choose</Button></div>
               <p className="text-[11px] text-muted-foreground">{relatedStatus} Search is a separate user-requested web operation. Do not submit private material.</p>
               {relatedVideos.map(v=><div key={v.url} className="flex gap-1 items-center"><span className="min-w-0 flex-1 text-xs break-words">{v.title}</span><Button size="sm" disabled={localOnly} onClick={()=>{setRemoteUrl(v.url);void openRemote(v.url,"video",v.title);}}>Play</Button></div>)}
               {/\b(?:stocks?|shares?|market|finance|financial|business|nasdaq|nyse|bitcoin|crypto|msft|nvda)\b/i.test(videoTopic)&&<div className="border-t border-border pt-1 space-y-1"><p className="text-xs text-muted-foreground">Business TV candidates are commentary, not verified stock quotations or confirmed live coverage.</p><Button size="sm" variant="outline" disabled={localOnly||discovering} onClick={()=>{setRadioOnly(false);void loadIptv();}}>Load business-news channels</Button>{businessMediaCandidates(iptvChannels).map(row=><div key={row.index} className="flex items-center gap-1"><span className="flex-1 min-w-0 text-xs break-words">{row.name}</span><Button size="sm" disabled={localOnly||discovering} onClick={()=>void playIptv(row)}>Play</Button></div>)}</div>}

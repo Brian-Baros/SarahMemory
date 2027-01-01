@@ -45,6 +45,8 @@ const MODEL_FRIENDLY_CATEGORIES = [
   { id: 'embeddings', label: 'Memory Search', hint: 'Finding meaning across local memory' },
   { id: 'vision', label: 'Vision / Camera', hint: 'Camera, object detection, and visual tasks' },
   { id: 'image_generation', label: 'Image Creation', hint: 'Drawing and image generation models' },
+  { id: 'video_generation', label: 'Video Creation', hint: 'Video diffusion pipelines' },
+  { id: 'model_3d', label: '3D Models', hint: '3D model artifacts' },
   { id: 'tts', label: 'Voice / Speech', hint: 'Spoken output models' },
 ] as const;
 
@@ -192,25 +194,27 @@ export function ManagedModelControls() {
   const {managedStatus,managedError,managedTuning,tuningDirty,tuningConflict,acquisition,acquisitionTags,acquisitionBudget,acquisitionError}=shared;
   const managedBusy=shared.managedBusy || shared.acquisitionBusy;
   const acquisitionBusy=managedBusy;
-  const loadManagedStatus=refreshManagedConsole;
+  const loadManagedStatus=async()=>{try{await api.models.scan();await refreshManagedConsole();}catch(err:any){patchManagedConsole({managedError:String(err?.message||err)});}};
   return <div className="space-y-3">
       <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <Label className="text-sm font-medium">Managed Local Intelligence (Ollama)</Label>
+            <Label className="text-sm font-medium">Managed Local Intelligence (GGUF / Safetensors / Ollama)</Label>
             <p className="text-xs text-muted-foreground">Shared Settings / AI Models console. Text reasoning candidates for governed Chat and Research. Selections are saved immediately; inference starts on the next eligible request, not on selection.</p>
           </div>
           <Button variant="outline" size="sm" disabled={managedBusy} onClick={() => void loadManagedStatus()}>Refresh local models</Button>
         </div>
         {managedError && <p className="text-xs text-yellow-500" role="status">{managedError}</p>}
         {managedStatus && <>
-          <p className="text-xs text-muted-foreground">{managedStatus.installed.length} local tags observed · {managedStatus.enabled ? "Managed lane available" : "Managed lane disabled by Globals"} · inference not verified</p>
+          <p className="text-xs text-muted-foreground">{managedStatus.installed.length} local text models observed · {managedStatus.enabled ? "Managed lane available" : "Managed lane disabled by Globals"} · inference not verified</p>
           <div className="rounded-md border border-border p-2 text-xs space-y-1">
             <div>Ollama runtime: {managedStatus.runtime_available ? "Reachable" : "Unavailable"}</div>
             <div>Resident models: {managedStatus.residency_observed ? managedStatus.resident_models?.length || 0 : "Unknown"}</div>
             {managedStatus.resident_models?.map(m=><div key={m.name} className="break-all">{m.name} · {(m.size_bytes/1024**3).toFixed(2)} GiB reported resident · {(m.size_vram/1024**3).toFixed(2)} GiB reported VRAM</div>)}
             <p className="text-muted-foreground">Ollama-reported model residency only, not total GPU or system RAM usage.</p>
           </div>
+          {managedStatus.file_issues?.length ? <details className="text-xs"><summary>Text bundles requiring review ({managedStatus.file_issues.length})</summary>{managedStatus.file_issues.map((m,i)=><div key={i}>{m.name}: {m.reason}</div>)}</details> : null}
+          {managedStatus.last_run && Object.keys(managedStatus.last_run).length>0 && <div className="border rounded p-2 text-xs space-y-1"><div>Last inference: {managedStatus.last_run.ok ? "Candidate returned" : managedStatus.last_run.error||"Unavailable"} · {managedStatus.last_run.model_used||managedStatus.last_run.selected_model}</div>{managedStatus.last_run.passes?.map((p,i)=><div key={i}>{p.model} · {p.prompt_tokens} input / {p.output_tokens} output tokens · {(p.duration_ms/1000).toFixed(1)} s</div>)}{managedStatus.last_run.comparison && <div>Compare: {managedStatus.last_run.comparison.chosen} ({managedStatus.last_run.comparison.basis})</div>}{managedStatus.last_run.reviewer_status && <div>Reviewer: {managedStatus.last_run.reviewer_status}</div>}</div>}
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label>Routing mode</Label>
@@ -218,14 +222,14 @@ export function ManagedModelControls() {
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent className="z-[100000]">
                   <SelectItem value="legacy">Existing model registry</SelectItem>
-                  <SelectItem value="manual" disabled={!managedStatus.policy.primary || !managedStatus.runtime_available || !managedStatus.enabled}>Manual selected model</SelectItem>
-                  <SelectItem value="auto" disabled={!managedStatus.policy.primary || !managedStatus.runtime_available || !managedStatus.enabled}>Automatic task routing</SelectItem>
+                  <SelectItem value="manual" disabled={!managedStatus.policy.primary || !managedStatus.enabled}>Manual selected model</SelectItem>
+                  <SelectItem value="auto" disabled={!managedStatus.policy.primary || !managedStatus.enabled}>Automatic task routing</SelectItem>
                 </SelectContent>
               </Select>
             </div>
             {([['primary', 'Everyday / manual'], ['coder', 'Coding'], ['research', 'Research / analysis'], ['reviewer', 'Second model / synthesis']] as const).map(([role, label]) => <div className="space-y-1 min-w-0" key={role}>
               <Label>{label}</Label>
-              <Select value={managedStatus.policy[role] || '__none'} disabled={managedBusy || !managedStatus.runtime_available || !managedStatus.enabled} onValueChange={value => {
+              <Select value={managedStatus.policy[role] || '__none'} disabled={managedBusy || !managedStatus.enabled} onValueChange={value => {
                 const next = value === '__none' ? '' : value;
                 const changes: Partial<Omit<ManagedLocalModelPolicy, "pins">> = { [role]: next };
                 if (role === 'primary' && next && managedStatus.policy.mode === 'legacy') changes.mode = 'manual';
@@ -238,7 +242,7 @@ export function ManagedModelControls() {
                 <SelectContent className="z-[100000]">
                   <SelectItem value="__none">{role === 'primary' ? 'No managed selection' : 'Use primary / disabled'}</SelectItem>
                   {managedStatus.policy[role] && !managedStatus.installed.some(m => m.name === managedStatus.policy[role]) && <SelectItem disabled value={managedStatus.policy[role]}>{managedStatus.policy[role]} (missing)</SelectItem>}
-                  {managedStatus.installed.map(m => <SelectItem key={m.name} value={m.name}>{m.name} · {(m.size_bytes / (1024 ** 3)).toFixed(1)} GiB {m.quantization}</SelectItem>)}
+                  {managedStatus.installed.map(m => <SelectItem key={m.name} value={m.name} disabled={!!m.missing_runtime?.length || (!m.name.startsWith("smfile:") && managedStatus.ollama_enabled===false)}>{m.display_name||m.name} · {(m.size_bytes / (1024 ** 3)).toFixed(1)} GiB {m.quantization} {m.missing_runtime?.length?"· missing "+m.missing_runtime.join(", "):""}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>)}
@@ -913,7 +917,7 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
     "Choose what this model should help SarahMemory do.";
   const visibleModelOptions = allModels.filter((m: any) => {
     const c = String(m?.category || m?.detected_category || "unknown");
-    return c === selectedModelCategory || c === "unknown" || String(m?.id) === activeModelId;
+    return c === selectedModelCategory || String(m?.id) === activeModelId;
   });
 
   const modeSection = (
@@ -1201,6 +1205,17 @@ function SettingsPanelBody({ embedded = false, onRequestClose }: SettingsPanelPr
       </div>
 
       <ManagedModelControls />
+
+      {modelStatus?.model_organ && <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-2">
+        <Label className="text-sm font-medium">Local model organ · capability inventory</Label>
+        <p className="text-xs text-muted-foreground">One registry of installed models, grouped by role. Structural eligibility does not establish inference or participation in a job.</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {Object.entries(modelStatus.model_organ.roles as NonNullable<ModelManagerStatus["model_organ"]>["roles"]).map(([role,models])=><div key={role} className="rounded-md border border-border p-2">
+            <div className="text-xs font-medium capitalize">{role.replace(/_/g," ")}</div>
+            <div className="text-xs text-muted-foreground">{models.filter(m=>m.installed).length} installed · {models.filter(m=>m.activation_allowed).length} eligible · {models.filter(m=>m.selected).length} selected</div>
+          </div>)}
+        </div>
+      </div>}
 
       {modelStatus?.generation_preflight && <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-2">
         <Label className="text-sm font-medium">Local generation readiness</Label>

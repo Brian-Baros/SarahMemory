@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { uploadSarahFiles } from "@/lib/api";
 import {
   Folder,
   File as FileIcon,
@@ -221,19 +222,6 @@ async function apiPost<T>(url: string, body: any): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || (data as any)?.ok === false) {
     throw new Error((data as any)?.error || `Request failed: ${res.status}`);
-  }
-  return data as T;
-}
-
-async function apiUpload<T>(url: string, form: FormData): Promise<T> {
-  const res = await fetch(url, {
-    method: "POST",
-    credentials: "include",
-    body: form,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || (data as any)?.ok === false) {
-    throw new Error((data as any)?.error || `Upload failed: ${res.status}`);
   }
   return data as T;
 }
@@ -961,13 +949,10 @@ if (a.type === "files_preview" || a.type === "files_open") {
     toast.message(`Uploading ${files.length} file(s)…`);
 
     try {
-      for (const f of files) {
-        const form = new FormData();
-        form.append("file", f);
-        form.append("target_dir", cwd || "/");
-        await apiUpload("/api/files/upload", form);
-      }
-      toast.success("Upload complete");
+      const {saved}=await uploadSarahFiles(files,"/api/files/upload",cwd||"/",count=>{
+        if(files.length>1)toast.message("Verified "+count+" of "+files.length+" files",{id:"files-upload-progress"});
+      });
+      toast.success("Uploaded "+saved.length+" file(s) to the local downloads folder");
       await list(cwd);
     } catch (e: any) {
       toast.error(e?.message || "Upload failed (endpoint not supported yet)");

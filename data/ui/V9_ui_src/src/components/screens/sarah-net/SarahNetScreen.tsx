@@ -60,7 +60,7 @@ function readBool(value: unknown): boolean {
 }
 
 function isFallback(value: any): boolean {
-  return Boolean(value?.fallback || value?.error || value?.ok === false);
+  return !value || typeof value !== "object" || Boolean(value.fallback || value.error || value.ok !== true);
 }
 
 function asArray(value: unknown): any[] {
@@ -132,7 +132,7 @@ export function SarahNetScreen() {
 
       const localOk = !isFallback(ui) || !isFallback(netHealth) || !isFallback(net2Health);
       const storageReady = readBool((ui as any)?.storage_ready) || readBool((netHealth as any)?.enabled) || readBool((net2Health as any)?.enabled);
-      setIsAvailable(Boolean(localOk && (storageReady || !localOnlyMode)));
+      setIsAvailable(Boolean(localOk && storageReady));
 
       const backendNodes = asArray((nodeList as any)?.nodes || (nodeList as any)?.data?.nodes)
         .map(nodeFromBackend)
@@ -150,7 +150,7 @@ export function SarahNetScreen() {
 
   useEffect(() => {
     void checkAvailability();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [localOnlyMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const handler = (ev: any) => {
