@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getApiBase } from '@/lib/config';
 
 /**
  * Preview Display Router Store
@@ -156,9 +157,12 @@ export const usePreviewStore = create<PreviewStoreState>((set, get) => ({
       case "preview.restore":
         get().restorePrevious();
         return true;
-      case "preview.show_image":
-        get().showImage(String(p?.mediaId || ""), p?.url, p?.base64);
+      case "preview.show_image": {
+        const url = typeof p?.url === 'string' && p.url.startsWith('/api/media/job/download?')
+          ? new URL(p.url, getApiBase() || window.location.origin).href : p?.url;
+        get().showImage(String(p?.mediaId || ""), url, p?.base64);
         return true;
+      }
       case "preview.show_audio":
         get().showAudio(String(p?.mediaId || ""), p?.url, p?.base64);
         return true;

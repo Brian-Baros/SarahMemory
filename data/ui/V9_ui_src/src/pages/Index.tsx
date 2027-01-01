@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { Header } from "@/components/layout/Header";
 import { MobileDrawers } from "@/components/layout/MobileDrawers";
 import { SettingsModal } from "@/components/panels/settings-modal/SettingsModal";
@@ -13,7 +13,7 @@ import { MobileShell } from "@/components/shell/MobileShell";
 // Desktop Shell
 import { DesktopShell } from "@/components/shell/DesktopShell";
 import { ThemeActivityBridge } from "@/components/shell/ThemeLiveCockpit";
-import { ThemeScene, LightWorldRuntime, LightWorldOverview } from "@/components/shell/ThemeScene";
+import { ThemeScene, LightWorldOverview } from "@/components/shell/ThemeScene";
 import { getCivilizationVisualSnapshot, resolveThemeScene, sceneSeed, sceneIntensity } from "@/lib/themeScenes";
 import { sampleWorldEnvironment } from "@/lib/avatarEmbodiment";
 import { getApiBase, apiFetch } from "@/lib/config";
@@ -54,7 +54,7 @@ function WorldAudioRuntime({light,sleeping,backendReady}:{light:boolean;sleeping
       const effectsEnabled=view.active&&settings.worldEffectsEnabled!==false&&settings.soundEffects!==false;
       controller.setEffectsEnabled(effectsEnabled);
       if(!musicEnabled&&controller.isEnabled())controller.disable();
-      controller.setPaused(document.hidden||sleeping||(light&&settings.lightWorldRunning===false)||(view.active&&view.paused));
+      controller.setPaused(document.hidden||sleeping||settings.lightWorldRunning===false||(view.active&&view.paused));
       controller.setScoreKey(worldMusicKey({season:climate.season,daylight:Math.round(climate.daylight*100),weather:climate.weather.name,motion:view.moving,style:settings.worldMusicStyle??'adaptive',pace:settings.worldMusicPace??'auto'}));
       controller.setLevels(worldAudioLevel(settings.worldMusicVolume??65,settings.masterVolume??78,settings.outputVolume??82),worldAudioLevel(effectsEnabled?settings.worldEffectsVolume??45:0,settings.masterVolume??78,settings.outputVolume??82));
       if(musicEnabled&&!controller.isEnabled())controller.enable();
@@ -76,7 +76,7 @@ function WorldAudioRuntime({light,sleeping,backendReady}:{light:boolean;sleeping
  * The logic is centralized in useViewportProfile so child components do not
  * independently disagree about mobile vs desktop during orientation changes.
  */
-const Index = () => {
+const Index = ({sleeping=false}:{sleeping?:boolean}) => {
   const {
     mediaState,
     backendReady,
@@ -87,10 +87,7 @@ const Index = () => {
   const selectedTheme = useSarahStore(s => s.settings.selectedTheme);
   const worldSettings=useSarahStore(s=>s.settings),updateSettings=useSarahStore(s=>s.updateSettings);
   const light=resolveThemeScene(selectedTheme)==='light';
-  const htp=resolveThemeScene(selectedTheme)==='hacktheplanet';
-  const matrix=resolveThemeScene(selectedTheme)==='matrix';
-  const [sleeping,setSleeping]=useState(false);
-  useEffect(()=>{const sleep=()=>setSleeping(true),wake=(e:Event)=>{if(e.isTrusted)setSleeping(false);};window.addEventListener('sarah:system-sleep',sleep);window.addEventListener('pointerdown',wake);window.addEventListener('pointermove',wake);window.addEventListener('keydown',wake);return()=>{window.removeEventListener('sarah:system-sleep',sleep);window.removeEventListener('pointerdown',wake);window.removeEventListener('pointermove',wake);window.removeEventListener('keydown',wake);};},[]);
+  const selectedScene=resolveThemeScene(selectedTheme);
   const themes = useSarahStore(s => s.themes);
   useEffect(() => { applyThemeStyles(selectedTheme, themes); }, [selectedTheme, themes]);
 
@@ -130,13 +127,12 @@ const Index = () => {
       data-orientation={viewport.isPortrait ? "portrait" : "landscape"}
       data-touch={viewport.isTouch ? "true" : "false"}
     >
-      <LightWorldRuntime enabled={light||htp||(isMobileShell&&worldSettings.themeSceneLearning===true)} cryptology={htp} running={light?worldSettings.lightWorldRunning!==false:worldSettings.themeSceneLearning===true} learning={worldSettings.themeSceneLearning===true} remember={worldSettings.themeSceneRememberLearning!==false} pauseOnBattery={worldSettings.themeScenePauseOnBattery!==false} sleeping={sleeping}/>
       <WorldAudioRuntime light={light} sleeping={sleeping} backendReady={backendReady}/>
       {light&&<LightWorldOverview running={worldSettings.lightWorldRunning!==false} sleeping={sleeping} onToggle={()=>updateSettings({lightWorldRunning:worldSettings.lightWorldRunning===false})}/>}
       {isMobileShell&&<ThemeActivityBridge enabled={worldSettings.themeSceneLiveActivity===true&&!sleeping}/> }
       {isMobileShell ? (
         <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-          {(light||htp||matrix)&&worldSettings.themeWallpaperOverride===true&&<div className="absolute inset-0 pointer-events-none opacity-60"><ThemeScene scene={htp?"hacktheplanet":matrix?"matrix":"light"} observeLight={light} seed={sceneSeed(worldSettings.themeSceneSeed)} intensity={sceneIntensity(worldSettings.themeSceneIntensity)} animated={worldSettings.themeSceneAnimated!==false} paused={sleeping} reduceMotion={worldSettings.themeSceneReduceMotion===true} pauseOnBattery={worldSettings.themeScenePauseOnBattery!==false} sound={worldSettings.worldAmbientEnabled!==false&&worldSettings.soundEffects!==false&&worldSettings.lightWorldRunning!==false} volume={(worldSettings.themeSceneVolume??35)/100*(worldSettings.masterVolume??78)/100*(worldSettings.outputVolume??82)/100}/></div>}
+          {selectedScene&&worldSettings.themeWallpaperOverride===true&&<div className="absolute inset-0 pointer-events-none opacity-60"><ThemeScene scene={selectedScene} managedLearning live={!light} learning={worldSettings.themeSceneLearning===true} observeLight={light} seed={sceneSeed(worldSettings.themeSceneSeed)} intensity={sceneIntensity(worldSettings.themeSceneIntensity)} animated={worldSettings.themeSceneAnimated!==false} paused={sleeping} reduceMotion={worldSettings.themeSceneReduceMotion===true} pauseOnBattery={worldSettings.themeScenePauseOnBattery!==false} sound={light?worldSettings.worldAmbientEnabled!==false&&worldSettings.soundEffects!==false&&worldSettings.lightWorldRunning!==false:worldSettings.themeSceneSound===true} volume={(worldSettings.themeSceneVolume??35)/100*(worldSettings.masterVolume??78)/100*(worldSettings.outputVolume??82)/100}/></div>}
           <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
           <Header />
           <div className="flex-1 min-h-0 overflow-hidden">

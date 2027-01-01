@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getApiBase } from '@/lib/config';
 
 // Session-based cache - cleared on tab/browser close (no persist)
 
@@ -17,7 +18,18 @@ export interface CachedItem {
   metadata?: Record<string, any>;
 }
 
+export type ChatImageRequest = {
+  id: string;
+  prompt: string;
+  status: 'running' | 'cancel_requested' | 'complete' | 'error' | 'unconfirmed';
+  detail?: string;
+};
+
 interface CreativeCacheState {
+  // Only a transient view of the canonical Chat-owned image job.
+  chatImageRequest: ChatImageRequest | null;
+  beginChatImage: (request: ChatImageRequest) => void;
+  updateChatImage: (id: string, changes: Partial<Omit<ChatImageRequest, 'id' | 'prompt'>>) => void;
   // Cached items by module
   items: {
     image: CachedItem[];
@@ -52,6 +64,10 @@ interface CreativeCacheState {
 const generateId = () => Math.random().toString(36).slice(2, 11);
 
 export const useCreativeCacheStore = create<CreativeCacheState>((set, get) => ({
+  chatImageRequest: null,
+  beginChatImage: request => set({chatImageRequest:request}),
+  updateChatImage: (id,changes) => set(state => state.chatImageRequest?.id===id
+    ? {chatImageRequest:{...state.chatImageRequest,...changes}} : {}),
   items: {
     image: [],
     music: [],
@@ -116,7 +132,14 @@ export const useCreativeCacheStore = create<CreativeCacheState>((set, get) => ({
     if (type === "creative.cache.add") {
       if (!p?.itemType) return false;
       const t = String(p.itemType) as CachedItemType;
-      const item = p.item || {};
+      const item = { ...(p.item || {}) };
+      if (t === 'image') {
+        for (const key of ['url','preview'] as const) {
+          if (typeof item[key] === 'string' && item[key].startsWith('/api/media/job/download?')) {
+            item[key] = new URL(item[key], getApiBase() || window.location.origin).href;
+          }
+        }
+      }
       get().addItem(t, item);
       return true;
     }

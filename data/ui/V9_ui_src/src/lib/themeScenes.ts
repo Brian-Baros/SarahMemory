@@ -1,3 +1,5 @@
+import {WORLD_LEISURE_KINDS,isWorldLeisure,type WorldLeisureKind} from './avatarEmbodiment';
+import {worldObservationChannel} from './worldFixedStep';
 import {sampleRegionalWeather,sampleZoneWeather} from './worldClimate';
 import {REGION,WORLD_CELL,WORLD_WIDTH,WORLD_DEPTH,createPathfinderFlight,regionObstacles,settlementLayout,REGION_SITES,regionPosition,WORLD_ZONES,regionKey,districtPlots,type PathfinderFlightSnapshot} from './avatarEmbodiment';
 import {isCitizenId,WORLD_CHECKPOINT_CHAR_BUDGET,chooseTrafficApproach,createSociety,packSociety,unpackSociety,pruneSociety,recordSocietyEvidence,observeProduction,observeSettlement,closeSocietyTick,societySnapshot,packCivic,unpackCivic,copyCivic,validCivicCheckpoint,type CivicCheckpoint,type SocietyState,type SocietyEvidence} from './worldSociety';
@@ -639,12 +641,57 @@ export const CITIZEN_COURSES=["PAC-MAN","FALKEN MAZE",...R11_GAME_NAMES] as cons
 const COURSE_SIZES=[4,6,...R11_GAME_NAMES.map(()=>3)];
 const COURSE_POLICIES=COURSE_SIZES.reduce((a,b)=>a+b,0);
 const courseDefaults=()=>({xp:0,courseRounds:Array<number>(CITIZEN_COURSES.length).fill(0),courseScores:Array<number>(COURSE_POLICIES).fill(50),courseVisits:Array<number>(COURSE_POLICIES).fill(0)});
-type CivCitizen={id:number;faction:number;x:number;y:number;skill:number;work:number;reward:number[];visits:number[];skills:number[];wallet:number;generation:number;parent:number;arenaRounds:number;arenaWins:number;arenaFailures:number;arenaFitness:number;arenaPolicyScores:number[];arenaPolicyVisits:number[];xp:number;courseRounds:number[];courseScores:number[];courseVisits:number[]};
+type CivCitizen={id:number;faction:number;x:number;y:number;skill:number;work:number;reward:number[];visits:number[];skills:number[];wallet:number;vehicle?:number;generation:number;parent:number;arenaRounds:number;arenaWins:number;arenaFailures:number;arenaFitness:number;arenaPolicyScores:number[];arenaPolicyVisits:number[];xp:number;courseRounds:number[];courseScores:number[];courseVisits:number[]};
 /** Bounded retirement evidence, generated only by the existing arena lifecycle. */
 export const WORLD_RETIREMENT_LIMIT=128;
 export type WorldRetirement={sequence:number;tick:number;id:number;generation:number;faction:number;work:number;rounds:number;wins:number;fitness:number;score:number;parent:number;parentGeneration:number};
 export const WORLD_RETIREMENT_REASON='Historical policy: three consecutive TRON arena scores below 40 with qualified lineage. V5 retains the individual.';
-export type CivilizationState={curriculum:WorldCurriculum;life:CivilLife;ecosystem:WorldEcosystem;retirementLedger:WorldRetirement[];society:SocietyState;worldMemory:WorldMemoryState;utilities:RegionalUtility[];market:RegionalMarketState;seed:number;tick:number;stage:number;stable:number;trade:number;disputes:number;event:number;retirements:number;births:number;factions:CivFaction[];citizens:CivCitizen[]};
+// R10: bounded local citizen decisions, typed messages, and census audit.
+export type CitizenPacket={seq:number;tick:number;from:number;fg:number;to:number;tg:number;kind:0|1|2|3|4|5|6|7|8|9|10|11|12|13;zone:number;a:number;b:number};
+/** Compact functional self-model: observed body/readiness, reflected goals,
+ * signed outcome and adaptive preferences. Data only; never host authority. */
+type CitizenSelfMemory=number[]; // fixed 18 integers, validated on restore
+export type CitizenSelfView={observedTick:number;turns:number;goal:number;reviews:number;progress:number;outcome:number;wellbeing:number;stress:number;preferredGoal:number};
+const selfBounds=(v:unknown,min:number,max:number)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+function validCitizenSelf(v:unknown,tick:number,turns:number):v is CitizenSelfMemory{
+ return Array.isArray(v)&&v.length===18&&selfBounds(v[0],0,tick)&&selfBounds(v[1],0,8)&&v.slice(2,6).every(x=>selfBounds(x,0,100))&&selfBounds(v[6],0,1e9)&&selfBounds(v[7],0,10)&&selfBounds(v[8],0,12)&&selfBounds(v[9],0,turns)&&selfBounds(v[10],0,v[9])&&selfBounds(v[11],-1,1)&&v.slice(12).every(x=>selfBounds(x,0,16));
+}
+function initialCitizenSelf(p:Life,m:CitizenMind,tick:number):CitizenSelfMemory{
+ return [tick,0,p.health,p.hunger,p.education,p.motivation,m.learned,m.affinity,m.knowledge?.length??0,0,0,0,8,8,8,8,8,8];
+}
+/** Observe the outcome of the previous objective. These are measured changes
+ * between turns, not causal proof, subjective emotion, or model training. */
+function reflectCitizenSelf(p:Life,m:CitizenMind,tick:number){
+ const a=m.self??initialCitizenSelf(p,m,tick);
+ if(a[0]>=tick){m.self=a;return;}
+ let delta=0;
+ switch(a[1]){
+  case 1:delta=a[3]-p.hunger;break;
+  case 2:delta=p.health-a[2];break;
+  case 3:delta=(p.education-a[4])+(m.learned-a[6]);break;
+  case 4:delta=m.affinity-a[7];break;
+  case 5:case 6:delta=p.motivation-a[5];break;
+  case 7:case 8:delta=Math.max(m.learned-a[6],(m.knowledge?.length??0)-a[8]);break;
+ }
+ if(a[1]>0){
+  const outcome=Math.sign(delta);a[9]=plus(a[9]);if(outcome>0)a[10]=plus(a[10]);a[11]=outcome;
+  if(a[1]>=3)a[12+a[1]-3]=Math.max(0,Math.min(16,a[12+a[1]-3]+outcome));
+ }
+ a[0]=tick;a[2]=p.health;a[3]=p.hunger;a[4]=p.education;a[5]=p.motivation;a[6]=m.learned;a[7]=m.affinity;a[8]=m.knowledge?.length??0;
+ m.self=a;
+}
+function citizenSelfView(p:Life|undefined,m:CitizenMind|undefined):CitizenSelfView|undefined{
+ const a=m?.self;if(!p||!m||!a||m.id!==p.id||m.generation!==p.generation)return;
+ const preferred=a.slice(12).reduce((best,x,i,rows)=>x>rows[best]?i:best,0);
+ const preference=a[12+preferred]>8?preferred+3:0;
+ return {observedTick:a[0],turns:m.turns,goal:m.goal,reviews:a[9],progress:a[10],outcome:a[11],
+  wellbeing:Math.round((p.health+p.motivation+(100-p.hunger))/3),stress:Math.round((100-p.health+p.hunger+100-p.motivation)/3),preferredGoal:preference};
+}
+type CitizenMind={id:number;generation:number;turns:number;last:number;goal:number;learned:number;peer:number;affinity:number;firstContact:number;bondTick:number;ceremony:boolean;knowledge?:number[];self?:CitizenSelfMemory};
+type ResearchPublication={seq:number;tick:number;zone:number;author:number;generation:number;reviewer:number;reviewerGeneration:number;policy:number;train:number;baseline:number;test:number};
+type CitizenCognition={publications?:ResearchPublication[];researchAttempts?:number;researchAccepted?:number;teachings?:number;inherited?:number;cursor:number;sequence:number;studies:number;marriages:number;projects:number;weddings:number;leisure:number;anchor:{population:number;births:number;deaths:number;tick:number};minds:CitizenMind[];packets:CitizenPacket[]};
+const createCitizenCognition=(population=0,births=0,deaths=0,tick=0):CitizenCognition=>({cursor:0,sequence:0,studies:0,marriages:0,projects:0,weddings:0,leisure:0,anchor:{population,births,deaths,tick},minds:[],packets:[]});
+export type CivilizationState={cognition:CitizenCognition;curriculum:WorldCurriculum;life:CivilLife;ecosystem:WorldEcosystem;retirementLedger:WorldRetirement[];society:SocietyState;worldMemory:WorldMemoryState;utilities:RegionalUtility[];market:RegionalMarketState;seed:number;tick:number;stage:number;stable:number;trade:number;disputes:number;event:number;retirements:number;births:number;factions:CivFaction[];citizens:CivCitizen[]};
 // S14: compact local decision/relationship evidence owned by the existing academy bank.
 // Identity slot + generation is the only binding. The separate primary avatar uses slot 48.
 // No raw dialogue, private user data, credentials, system prompts or executable instructions.
@@ -729,8 +776,8 @@ export function settleRegionalTrade(s:CivilizationState,pops:readonly number[]):
  * Fixed regional profiles are synthetic assumptions, not actual geography or engineering ratings.
  * Battery input/output is accounted explicitly, with bounded conversion losses. */
 export function stepRegionalUtility(u:RegionalUtility,pop:number,homes:number,stage:number,tick:number,region:number,industry:number):RegionalUtility{
- const day=tick%48,season=Math.floor(tick/480)%4,profile=[{sun:18,wind:9,hydro:7,rain:8},{sun:12,wind:18,hydro:9,rain:10},{sun:15,wind:12,hydro:14,rain:12}][region];
- const sun=Math.max(0,Math.sin(Math.PI*(day-8)/32));const solar=day>=8&&day<=40?Math.round(profile.sun*sun*(1+stage*.35)):0;
+ const day=(tick%300)*48/300,season=Math.floor(tick/600)%4,profile=[{sun:18,wind:9,hydro:7,rain:8},{sun:12,wind:18,hydro:9,rain:10},{sun:15,wind:12,hydro:14,rain:12}][region];
+ const sun=Math.max(0,Math.sin(Math.PI*(day-12)/24));const solar=day>=12&&day<=36?Math.round(profile.sun*sun*(1+stage*.35)):0;
  const wind=Math.round(profile.wind*(.7+.3*Math.sin(tick*.21+region))*(1+stage*.25));
  const hydro=Math.round(profile.hydro*(season===2?.65:1)*(1+stage*.2));
  // Legacy normalized catchment input, including upstream runoff; not instantaneous local rainfall.
@@ -785,18 +832,23 @@ const zoneCapacity=[
  [0,0,16000],[1000,100,8000],[10000,1800,200],[100,100,600],[200,600,8000],
  [300,100,10000],[1200,4800,3000],[7500,32000,1000],[100,100,72000],[15000,2000,300],
  [100,100,1500],[32000,4000,500],[10000,500,100],[24000,0,0],[16000,1800,500],[100,100,8000],
+ [12000,0,0],[18000,1800,500],[24000,0,0],[0,0,0],[1000,0,500],[28000,0,0],[1000,0,0],[0,0,0],[0,0,0],[18000,0,0],
+ [500,100,1000],[300,200,6000],[300,200,3000],[6000,1500,500],[12000,16000,900],[24000,0,0],[18000,0,0],[500,100,1200],[800,500,2000],[500,150,1500],[18000,10000,1200],[500,100,1200],[24000,0,0],[18000,0,0],
 ] as const;
 const createEcosystem=():WorldEcosystem=>({experiments:[],families:[],zones:zoneCapacity.map(([food,wood,ore],i)=>({id:i+1,food,wood,ore,harvest:0,extracted:0,regenerated:0})),events:[],pressure:0,growthHold:'Establishing resource stocks',births:0,research:0,building:0,foodConsumed:0});
 function ecoEvent(s:CivilizationState,event:WorldLifecycleEvent){s.ecosystem.events.push(event);if(s.ecosystem.events.length>128)s.ecosystem.events.shift();}
 function regenerateZones(s:CivilizationState){
- for(const z of s.ecosystem.zones){const [food,wood]=zoneCapacity[z.id-1],w=sampleZoneWeather(s.tick,z.id),season=Math.floor(s.tick/480)%4;
-  const f=Math.min(food-z.food,Math.max(0,Math.floor(food/180*(season===3?.35:season===1?1.15:1)*(w.kind===3?.55:1))));
-  const t=Math.min(wood-z.wood,Math.max(0,Math.floor(wood/800*(season===3?.2:1))));
+ for(const z of s.ecosystem.zones){const [food,wood]=zoneCapacity[z.id-1],w=sampleZoneWeather(s.tick,z.id),season=Math.floor(s.tick/600)%4;
+  // Fractional regeneration is distributed deterministically over ticks. Small
+  // renewable reserves must not become permanently nonrenewable through rounding.
+  const accrue=(rate:number,salt:number)=>{const base=Math.floor(rate),slot=(Math.imul(s.tick,7919)+Math.imul(z.id+salt,1543))>>>0;return base+Number(slot%10000<Math.round((rate-base)*10000));};
+  const f=Math.min(food-z.food,accrue(food/180*(season===3?.35:season===1?1.15:1)*(w.kind===3?.55:w.heat?.45:w.cold?.25:w.kind===2?1.12:1),0));
+  const t=Math.min(wood-z.wood,accrue(wood/800*(season===3?.2:1),31));
   z.food+=f;z.wood+=t;z.regenerated=Math.min(1e9,z.regenerated+f+t);
  }
 }
 function harvestZone(s:CivilizationState,kind:'food'|'wood'|'ore',zone:number,request:number,availableSpace:number,local=false){
- const alternatives=kind==='food'?(zone===7?[7,12,21]:zone===4?[4,17,12]:zone===2?[2,11,21]:[8,19,22,23,24]):kind==='wood'?[4,16,17,21]:[6,14,18,25,15,10];
+ const alternatives=kind==='food'?((zone>=26&&zone<=35||[41,42,48,49].includes(zone))?[27,28,31,35,41,42,48,49]:zone===7?[7,12,21]:zone===4?[4,17,12]:zone===2?[2,11,21]:[8,19,22,23,24]):kind==='wood'?[4,16,17,21]:[6,14,18,25,15,10];
  const z=(local?[zone]:alternatives).map(i=>s.ecosystem.zones[i-1]).sort((a,b)=>Number(b[kind]>=request)-Number(a[kind]>=request)||Number(b.id===zone)-Number(a.id===zone)||b[kind]-a[kind]||a.id-b.id)[0],amount=Math.max(0,Math.min(z[kind],request,availableSpace));
  z[kind]-=amount;if(kind==='ore')z.extracted=Math.min(1e9,z.extracted+amount);else z.harvest=Math.min(1e9,z.harvest+amount);return amount;
 }
@@ -811,10 +863,10 @@ function compareUtilityExperiment(s:CivilizationState,faction:number,pop:number,
 }
 function restoreEcosystem(raw:any,tick:number):WorldEcosystem|undefined{
  if(raw===undefined)return createEcosystem(); // migration: existing faction assets retained
- if(!raw||!Array.isArray(raw.zones)||raw.zones.length!==zoneCapacity.length||!raw.zones.every((z:any,i:number)=>z&&z.id===i+1&&validRecord(z.food,zoneCapacity[i][0])&&validRecord(z.wood,zoneCapacity[i][1])&&validRecord(z.ore,zoneCapacity[i][2])&&[z.harvest,z.extracted,z.regenerated].every(v=>validRecord(v,1e9))&&z.ore+z.extracted===zoneCapacity[i][2]&&(z.harvest===1e9||z.regenerated===1e9||z.food+z.wood+z.harvest===zoneCapacity[i][0]+zoneCapacity[i][1]+z.regenerated))||!Array.isArray(raw.events)||raw.events.length>128||!raw.events.every((e:any,i:number)=>e&&validRecord(e.tick,tick)&&(!i||raw.events[i-1].tick<=e.tick)&&['birth','shortage','recovery','construction','research'].includes(e.kind)&&validRecord(e.faction,2)&&validRecord(e.value,1e9)&&(e.kind!=='birth'||[e.parent,e.peer,e.child].every(isCitizenId)&&e.parent!==e.peer&&e.child!==e.parent&&e.child!==e.peer))||!validRecord(raw.pressure,7)||typeof raw.growthHold!=='string'||raw.growthHold.length>120||![raw.births,raw.research,raw.building,raw.foodConsumed].every(v=>validRecord(v,1e9)))return;
+ if(!raw||!Array.isArray(raw.zones)||![25,35,zoneCapacity.length].includes(raw.zones.length)||!raw.zones.every((z:any,i:number)=>z&&z.id===i+1&&validRecord(z.food,zoneCapacity[i][0])&&validRecord(z.wood,zoneCapacity[i][1])&&validRecord(z.ore,zoneCapacity[i][2])&&[z.harvest,z.extracted,z.regenerated].every(v=>validRecord(v,1e9))&&z.ore+z.extracted===zoneCapacity[i][2]&&(z.harvest===1e9||z.regenerated===1e9||z.food+z.wood+z.harvest===zoneCapacity[i][0]+zoneCapacity[i][1]+z.regenerated))||!Array.isArray(raw.events)||raw.events.length>128||!raw.events.every((e:any,i:number)=>e&&validRecord(e.tick,tick)&&(!i||raw.events[i-1].tick<=e.tick)&&['birth','shortage','recovery','construction','research'].includes(e.kind)&&validRecord(e.faction,2)&&validRecord(e.value,1e9)&&(e.kind!=='birth'||[e.parent,e.peer,e.child].every(isCitizenId)&&e.parent!==e.peer&&e.child!==e.parent&&e.child!==e.peer))||!validRecord(raw.pressure,7)||typeof raw.growthHold!=='string'||raw.growthHold.length>120||![raw.births,raw.research,raw.building,raw.foodConsumed].every(v=>validRecord(v,1e9)))return;
  const experiments=raw.experiments??[],families=raw.families??[];
  if(!Array.isArray(experiments)||experiments.length>128||!experiments.every((e:any)=>e&&validRecord(e.tick,tick)&&validRecord(e.faction,2)&&['water','grid'].includes(e.kind)&&validRecord(e.baseline,100000)&&validRecord(e.candidate,100000)&&typeof e.balanced==='boolean'&&typeof e.adopted==='boolean'&&(!e.adopted||e.balanced&&e.candidate>e.baseline))||!Array.isArray(families)||!families.every((e:any)=>e&&[e.child,e.parent,e.peer].every(isCitizenId)&&e.parent!==e.peer&&e.child!==e.parent&&e.child!==e.peer&&[e.generation,e.parentGeneration,e.peerGeneration].every(v=>validRecord(v,1e9))&&validRecord(e.tick,tick))||new Set(families.map((e:WorldFamily)=>e.child+':'+e.generation)).size!==families.length)return;
- return {experiments:experiments.map((e:WorldUtilityExperiment)=>({tick:e.tick,faction:e.faction,kind:e.kind,baseline:e.baseline,candidate:e.candidate,balanced:e.balanced,adopted:e.adopted})),families:families.map((e:WorldFamily)=>({child:e.child,generation:e.generation,parent:e.parent,parentGeneration:e.parentGeneration,peer:e.peer,peerGeneration:e.peerGeneration,tick:e.tick})),zones:raw.zones.map((z:ZoneReserve)=>({id:z.id,food:z.food,wood:z.wood,ore:z.ore,harvest:z.harvest,extracted:z.extracted,regenerated:z.regenerated})),events:raw.events.map((e:WorldLifecycleEvent)=>({tick:e.tick,kind:e.kind,faction:e.faction,value:e.value,...(e.kind==='birth'?{parent:e.parent,peer:e.peer,child:e.child}:{})})),pressure:raw.pressure,growthHold:raw.growthHold,births:raw.births,research:raw.research,building:raw.building,foodConsumed:raw.foodConsumed};
+ return {experiments:experiments.map((e:WorldUtilityExperiment)=>({tick:e.tick,faction:e.faction,kind:e.kind,baseline:e.baseline,candidate:e.candidate,balanced:e.balanced,adopted:e.adopted})),families:families.map((e:WorldFamily)=>({child:e.child,generation:e.generation,parent:e.parent,parentGeneration:e.parentGeneration,peer:e.peer,peerGeneration:e.peerGeneration,tick:e.tick})),zones:raw.zones.map((z:ZoneReserve)=>({id:z.id,food:z.food,wood:z.wood,ore:z.ore,harvest:z.harvest,extracted:z.extracted,regenerated:z.regenerated})).concat(createEcosystem().zones.slice(raw.zones.length)),events:raw.events.map((e:WorldLifecycleEvent)=>({tick:e.tick,kind:e.kind,faction:e.faction,value:e.value,...(e.kind==='birth'?{parent:e.parent,peer:e.peer,child:e.child}:{})})),pressure:raw.pressure,growthHold:raw.growthHold,births:raw.births,research:raw.research,building:raw.building,foodConsumed:raw.foodConsumed};
 }
 export function getWorldEcosystem(s:CivilizationState){return {experiments:s.ecosystem.experiments.map(e=>({...e})),families:s.ecosystem.families.map(e=>({...e})),zones:s.ecosystem.zones.map(z=>({...z})),events:s.ecosystem.events.map(e=>({...e})),growthHold:s.ecosystem.growthHold,births:s.ecosystem.births,research:s.ecosystem.research,building:s.ecosystem.building,foodConsumed:s.ecosystem.foodConsumed,pressure:s.ecosystem.pressure,population:s.citizens.length,simulation_only:true as const,execution_authority:false as const,physical_action_authority:false as const};}
 // Civilization V5: persistent synthetic individuals and region accounts.
@@ -840,7 +892,7 @@ const plus=(n:number,k=1)=>Math.min(LIFE_MAX,n+k);
 const integer=(v:unknown,max=LIFE_MAX):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
 type Life={id:number;generation:number;age:number;zone:number;career:number;specialty:number;purpose:number;motivation:number;health:number;illness:number;injury:number;hunger:number;education:number;experience:number;lastMove:number;income:number;tax:number;offenses:number;partner:number;employer:number;loan:number};
 type District={id:number;food:number;goods:number;treasury:number;taxRate:number;taxes:number;spending:number;shortages:number;crimes:number;cases:number;foodUsed:number;lostFood:number;trade:number;visits:number;service:number};
-export type DistrictBuilding={cell:{x:number;z:number};faction:number;kind:'house'|'market'|'clinic'|'workshop'|'station';zone:number};
+export type DistrictBuilding={cell:{x:number;z:number};faction:number;kind:'house'|'market'|'clinic'|'workshop'|'station'|WorldLeisureKind;zone:number};
 type Enterprise={id:number;owner:number;generation:number;zone:number;kind:number;capital:number;stock:number;sales:number;expenses:number;closed:boolean};
 type Transit={from:number;to:number;mode:number;level:number;trips:number;cargo:number;fees:number;lastTick:number};
 type Death={id:number;generation:number;tick:number;age:number;zone:number;career:number;specialty:number;cause:number;estate:number;heir:number};
@@ -849,7 +901,7 @@ const BUSINESS_NAMES=['Home workshop','Commercial shop','Food store','Industrial
 const TRANSIT_NAMES=['Shuttle bus','Passenger rail','Subway','Freight truck','Cargo ship / ferry','Air shuttle'] as const;
 const DEATH_NAMES=['Natural aging','Illness','Injury','Food deprivation'] as const;
 const district=(id:number):District=>({id,food:0,goods:0,treasury:0,taxRate:8,taxes:0,spending:0,shortages:0,crimes:0,cases:0,foodUsed:0,lostFood:0,trade:0,visits:0,service:0});
-function emptyLife():CivilLife{return {nextId:0,people:[],districts:Array.from({length:25},(_,i)=>district(i+1)),buildings:[],businesses:[],routes:[],deaths:[],deathCount:0,crimeCount:0,checks:0,failures:0,lostGoods:0,nextBusiness:0};}
+function emptyLife():CivilLife{return {nextId:0,people:[],districts:Array.from({length:WORLD_ZONES.length},(_,i)=>district(i+1)),buildings:[],businesses:[],routes:[],deaths:[],deathCount:0,crimeCount:0,checks:0,failures:0,lostGoods:0,nextBusiness:0};}
 function makeLife(a:CivCitizen,tick:number,adult:boolean):Life{
  const h=(Math.imul(a.id+1,2654435761)^Math.imul(a.generation+1,1597334677))>>>0;
  return {id:a.id,generation:a.generation,age:adult?(18+h%35)*CIVILIAN_YEAR_TICKS:0,zone:5,career:a.work,specialty:h%CIVILIAN_PROFESSIONS[a.work].length,purpose:(h>>>8)%PURPOSES.length,motivation:60+h%31,health:100,illness:0,injury:0,hunger:0,education:adult?60+h%25:0,experience:0,lastMove:tick,income:0,tax:0,offenses:0,partner:-1,employer:-1,loan:0};
@@ -864,21 +916,23 @@ function citizenById(s:Pick<CivilizationState,'citizens'>,id:number):CivCitizen|
 }
 function districtMode(from:number,to:number,pops:number[]):number{
  if(from===to)return pops[from-1]>=24?2:0;
- if([23,24,8,22].includes(from)||[23,24,8,22].includes(to))return 4;
+ if([from,to].some(z=>z>=26&&z<=35||[41,42,48,49].includes(z))||[23,24,8,22].includes(from)||[23,24,8,22].includes(to))return 4;
  const a=WORLD_ZONES[from-1].cell,b=WORLD_ZONES[to-1].cell;
- const distance=Math.abs(a.x-b.x)+Math.abs(a.z-b.z);return distance>245&&([9,20,25].includes(from)||[9,20,25].includes(to))?5:distance>165?1:0;
+ const distance=Math.abs(a.x-b.x)+Math.abs(a.z-b.z);return distance>245&&([9,20,25,43,45,47].includes(from)||[9,20,25,43,45,47].includes(to))?5:distance>165?1:0;
 }
 // Transit is a normalized paid service between region hubs, not a claim of mesh travel.
 function useTransit(s:CivilizationState,from:number,to:number,mode:number,cargo:number,fee:number):boolean{
+ if(![from,to].every(x=>Number.isInteger(x)&&x>=1&&x<=WORLD_ZONES.length)||!Number.isInteger(mode)||mode<0||mode>5||!Number.isSafeInteger(cargo)||cargo<0||!Number.isSafeInteger(fee)||fee<0||cargo+fee===0)return false;
  const l=s.life,lo=Math.min(from,to),hi=Math.max(from,to);
  let r=l.routes.find(r=>r.from===lo&&r.to===hi&&r.mode===mode);
  const d=l.districts[from-1];if(!r){
-  const f=s.factions[0];if(f.tools<2||f.goods<2)return false;f.tools-=2;f.goods-=2;
+  const f=s.factions[0];if(cargo>12||f.tools<2||f.goods<2)return false;f.tools-=2;f.goods-=2;
   r={from:lo,to:hi,mode,level:1,trips:0,cargo:0,fees:0,lastTick:-1};l.routes.push(r);
  }
  if(r.lastTick===s.tick)return false;
- if(d.treasury>=12&&s.factions[0].wealth<=9988&&r.level<8&&r.trips>=r.level*12){d.treasury-=12;s.factions[0].wealth+=12;d.spending=plus(d.spending,12);r.level++;}
- if(cargo>r.level*12)return false;
+ const upgrade=d.treasury>=12&&s.factions[0].wealth<=9988&&r.level<8&&r.trips>=r.level*12;
+ if(cargo>(r.level+Number(upgrade))*12)return false;
+ if(upgrade){d.treasury-=12;s.factions[0].wealth+=12;d.spending=plus(d.spending,12);r.level++;}
  r.lastTick=s.tick;r.trips=plus(r.trips);r.cargo=plus(r.cargo,cargo);r.fees=plus(r.fees,fee);return true;
 }
 function buildDistrict(s:CivilizationState,zone:number,faction:number,kind:DistrictBuilding['kind']):boolean{
@@ -918,9 +972,9 @@ function validWorldLesson(l:any):l is WorldCurriculumLesson{
 function activeCurriculum(s:CivilizationState){const lease=curriculumLeases.get(s);return lease&&performance.now()<lease.until?lease.lessons:[];}
 export function setWorldCurriculumLease(context:number,lessons:unknown,seconds:number):boolean{
  const s=memoryOwner(context);if(!s)return false;
- curriculumLeases.delete(s);
  if(!Array.isArray(lessons)||lessons.length>8||!lessons.every(validWorldLesson)||new Set(lessons.map(l=>l.digest)).size!==lessons.length||!Number.isInteger(seconds)||seconds<1||seconds>75)return false;
  // Copy only closed fields. No source executable or arbitrary claim can enter.
+ if(lessons.length===0){curriculumLeases.delete(s);return true;}
  const clean=lessons.map(({digest,source_sha256,category,equation,left,right,operator,design,source_authenticity_verified,scope})=>({digest,source_sha256,category,equation,left,right,operator,design,source_authenticity_verified,scope}));
  curriculumLeases.set(s,{lessons:clean,until:performance.now()+seconds*1000});
  for(const lesson of clean){
@@ -987,10 +1041,10 @@ export function applyWorldCurriculumDesign(context:number,digest:string,trial:an
 function restoreWorldCurriculum(v:any,tick:number,life:CivilLife):WorldCurriculum|undefined{
  if(v===undefined)return curriculumEmpty();
  if(!v||!Array.isArray(v.courses)||v.courses.length>32||!Array.isArray(v.students)||v.students.length>512||!Array.isArray(v.results)||v.results.length>64||!Array.isArray(v.projects)||v.projects.length>12)return;
- if(!v.courses.every((c:any)=>c&&worldDigest(c.digest)&&Array.isArray(c.zones)&&c.zones.length<=25&&c.zones.includes(8)&&c.zones.every((z:any)=>integer(z,25)&&z>0)&&new Set(c.zones).size===c.zones.length&&integer(c.attempts)&&integer(c.correct,c.attempts))||new Set(v.courses.map((c:any)=>c.digest)).size!==v.courses.length)return;
+ if(!v.courses.every((c:any)=>c&&worldDigest(c.digest)&&Array.isArray(c.zones)&&c.zones.length<=WORLD_ZONES.length&&c.zones.includes(8)&&c.zones.every((z:any)=>integer(z,WORLD_ZONES.length)&&z>0)&&new Set(c.zones).size===c.zones.length&&integer(c.attempts)&&integer(c.correct,c.attempts))||new Set(v.courses.map((c:any)=>c.digest)).size!==v.courses.length)return;
  if(!v.students.every((x:any)=>x&&worldDigest(x.digest)&&v.courses.some((c:any)=>c.digest===x.digest)&&isCitizenId(x.id)&&integer(x.generation,1e9)&&integer(x.correct,3)&&integer(x.lastTick,tick))||new Set(v.students.map((x:any)=>x.digest+':'+x.id+':'+x.generation)).size!==v.students.length)return;
- if(!v.results.every((x:any)=>x&&worldDigest(x.digest)&&isCitizenId(x.citizen)&&integer(x.generation,1e9)&&integer(x.tick,tick)&&integer(x.variant,4)&&x.variant>0&&Number.isSafeInteger(x.answer)&&Math.abs(x.answer)<=1e9&&integer(x.zone,25)&&x.zone>0&&(x.teacher===-1||isCitizenId(x.teacher))&&typeof x.correct==='boolean'))return;
- if(!v.projects.every((x:any)=>x&&worldDigest(x.digest)&&worldDigest(x.artifact)&&typeof x.audit==='string'&&/^rcpt_[0-9a-f]{32}$/.test(x.audit)&&integer(x.zone,25)&&x.zone>0&&x.cell&&life.buildings.some(b=>b.zone===x.zone&&b.kind==='workshop'&&b.cell.x===x.cell.x&&b.cell.z===x.cell.z)&&projectDimension(x.width,1.08)&&projectDimension(x.depth,1.08)&&projectDimension(x.height,3))||new Set(v.projects.map((x:any)=>regionKey(x.cell))).size!==v.projects.length)return;
+ if(!v.results.every((x:any)=>x&&worldDigest(x.digest)&&isCitizenId(x.citizen)&&integer(x.generation,1e9)&&integer(x.tick,tick)&&integer(x.variant,4)&&x.variant>0&&Number.isSafeInteger(x.answer)&&Math.abs(x.answer)<=1e9&&integer(x.zone,WORLD_ZONES.length)&&x.zone>0&&(x.teacher===-1||isCitizenId(x.teacher))&&typeof x.correct==='boolean'))return;
+ if(!v.projects.every((x:any)=>x&&worldDigest(x.digest)&&worldDigest(x.artifact)&&typeof x.audit==='string'&&/^rcpt_[0-9a-f]{32}$/.test(x.audit)&&integer(x.zone,WORLD_ZONES.length)&&x.zone>0&&x.cell&&life.buildings.some(b=>b.zone===x.zone&&b.kind==='workshop'&&b.cell.x===x.cell.x&&b.cell.z===x.cell.z)&&projectDimension(x.width,1.08)&&projectDimension(x.depth,1.08)&&projectDimension(x.height,3))||new Set(v.projects.map((x:any)=>regionKey(x.cell))).size!==v.projects.length)return;
  return {courses:v.courses.map(({digest,zones,attempts,correct}:WorldCurriculumCourse)=>({digest,zones:[...zones],attempts,correct})),students:v.students.map(({digest,id,generation,correct,lastTick}:WorldCurriculumStudent)=>({digest,id,generation,correct,lastTick})),results:v.results.map(({digest,citizen,generation,tick,variant,answer,zone,teacher,correct}:WorldCurriculumResult)=>({digest,citizen,generation,tick,variant,answer,zone,teacher,correct})),projects:v.projects.map(({digest,artifact,audit,cell,zone,width,depth,height}:WorldCurriculumProject)=>({digest,artifact,audit,cell:{x:cell.x,z:cell.z},zone,width,depth,height}))};
 }
 export function getWorldCurriculumSnapshot(){
@@ -999,19 +1053,260 @@ export function getWorldCurriculumSnapshot(){
  return {context:getWorldMemoryContext(),lessons:lessons.map(l=>({...l})),courses:s.curriculum.courses.map(c=>({...c,zones:[...c.zones]})),mastered:s.curriculum.students.filter(x=>active.has(x.digest)&&x.correct>=3).length,results:s.curriculum.results.map(r=>({...r})),projects:s.curriculum.projects.map(p=>({...p,cell:{...p.cell}}))};
 }
 
+// All living citizens participate, independent of the rotating 3D mesh cohort.
+// Concrete exchanges use typed numeric facts, never guessed LLM dialogue.
+/** Test twelve synthetic fixtures; each fixture is reproducible for independent review.
+ * Scores count successful trials, not IQ, real robot proficiency, or physical authority. */
+export function regionalResearchTrial(zone:number,tick:number,citizen:number,review=false){
+ if(![37,38,40,44,46].includes(zone))return null;
+ const sample=(j:number)=>{const demand=(tick+citizen+zone+j*7)%12+1;
+  const baseline=zone===37?6:zone===44?7:5;
+  const adaptive=demand+((tick+zone+j)%5===0?3:j%7===0?-1:0);
+  // Reject both under-delivery and excess for normalized safe handling / resource tests.
+  return [Number(baseline>=demand&&baseline<=demand+2),Number(adaptive>=demand&&adaptive<=demand+2)] as const;
+ };
+ if(review){let a=0,b=0;for(let i=11;i>=0;i--){const [x,y]=sample(i);a+=x;b+=y;}return {baseline:a,candidate:b};}
+ const values=Array.from({length:12},(_,i)=>sample(i));return {baseline:values.reduce((n,v)=>n+v[0],0),candidate:values.reduce((n,v)=>n+v[1],0)};
+}
+/** Local hypothesis lab. Agents search a finite family of resource policies using noisy observations.
+ * The training and holdout domains use different seeds and support, and the held-out metric cannot drive selection.
+ * No chosen policy is executed in the real world or adopted as civic policy.
+ * A policy index encodes an integer gain and bias, not executable code. */
+const r12ResearchZones=[37,38,40,44,46];
+export function researchPolicyScore(zone:number,tick:number,author:number,policy:number,holdout=false){
+ if(!r12ResearchZones.includes(zone)||![tick,author,policy].every(Number.isSafeInteger)||tick<0||tick>1e9||author<0||author>=1e9||policy<0||policy>=35)throw new RangeError('invalid research fixture');
+ const gain=[0,50,75,100,125][Math.floor(policy/7)],bias=policy%7-2;
+ let score=0,baseline=0;
+ for(let i=0;i<12;i++){
+  // Disjoint seeds; holdout has unseen larger requirements and different observation errors.
+  const seed=(tick%997+author%997*17+zone*31+i*53+(holdout?509:0))%997;
+  const demand=1+seed%(holdout?16:12),observed=Math.max(0,demand+(seed%5)-2);
+  const applied=Math.max(0,Math.round(observed*gain/100)+bias),fixed=zone===37?6:zone===44?7:5;
+  score+=Number(applied>=demand&&applied<=demand+2);baseline+=Number(fixed>=demand&&fixed<=demand+2);
+ }
+ return {score,baseline};
+}
+export function proposeResearchPolicy(zone:number,tick:number,author:number){
+ // Bounded local enumeration of all 35 hypotheses, no magic "adaptive" answer or LLM.
+ let policy=0,score=-1;
+ for(let n=0;n<35;n++){const p=researchPolicyScore(zone,tick,author,n);if(p.score>score){score=p.score;policy=n;}}
+ return {policy,score};
+}
+export function citizenMotivationGoal(p:Pick<Life,'hunger'|'health'|'age'|'education'|'purpose'|'motivation'>,m:Pick<CitizenMind,'turns'|'learned'|'self'>,family:boolean,hasLibrary:boolean,researchEligible:boolean){
+ if(p.hunger>15)return 1;if(p.health<50)return 2;if(Math.floor(p.age/CIVILIAN_YEAR_TICKS)<18)return 3;
+ // Multiple competing scores, measured needs and learning history; stable ties, no external authority.
+ const curiosity=(p.purpose===1?25:0)+Math.max(0,18-Math.min(18,m.learned))+m.turns%7;
+ const goals:[[number,number],[number,number],[number,number],[number,number],[number,number],[number,number]]=[
+ [3,Math.max(0,75-p.education)+curiosity*.35],[4,family?44+(p.purpose===0?18:0):-1],
+ [5,Math.max(0,100-p.motivation)+(p.purpose===5?12:0)],[6,32+(p.purpose===4?12:0)],
+ [7,researchEligible&&m.turns%3!==1?40+curiosity+(m.turns%3===0?8:0):-1],[8,hasLibrary?35+curiosity*.4+(m.turns%5===0?12:0):-1]];
+ if(m.self)for(const g of goals)if(g[1]>=0)g[1]+=m.self[12+g[0]-3]-8;
+ return goals.reduce((a,b)=>b[1]>a[1]?b:a)[0];
+}
+const regionalResearchTopic=(z:number)=>({37:'normalized grip/load',38:'resource allocation',40:'wetland water balance',44:'response-resource allocation',46:'settlement resource allocation'} as Record<number,string>)[z]??'regional';
+function stepCitizenCognition(s:CivilizationState){
+ const c=s.cognition, people=s.life.people, roster=new Map(s.citizens.map(a=>[a.id,a])), prior=new Map(c.minds.map(m=>[m.id,m]));
+ const byZone=new Map<number,Life[]>();
+ c.minds=people.map(p=>{const list=byZone.get(p.zone)??[];list.push(p);byZone.set(p.zone,list);const m=prior.get(p.id);return m?.generation===p.generation?m:{id:p.id,generation:p.generation,turns:0,last:0,goal:0,learned:0,peer:-1,affinity:0,firstContact:0,bondTick:0,ceremony:false};});
+ const minds=new Map(c.minds.map(m=>[m.id,m]));
+ // Every living identity has a self-model, including citizens not rendered
+ // or not yet allocated a cognitive turn. Generation changes never inherit it.
+ for(const p of people){const m=minds.get(p.id)!;if(!m.self)m.self=initialCitizenSelf(p,m,s.tick);}
+ const library=c.publications??(c.publications=[]);
+ c.researchAttempts??=0;c.researchAccepted??=0;c.teachings??=0;c.inherited??=0;
+ const validSeq=new Set(library.map(p=>p.seq));
+ for(const m of c.minds){
+   if(m.knowledge)m.knowledge=m.knowledge.filter(id=>validSeq.has(id));
+   if(m.turns===0&&m.knowledge===undefined){
+     const family=s.ecosystem.families.find(f=>f.child===m.id&&f.generation===m.generation);
+     if(family){const ids=[...(prior.get(family.parent)?.generation===family.parentGeneration?prior.get(family.parent)?.knowledge??[]:[]),...(prior.get(family.peer)?.generation===family.peerGeneration?prior.get(family.peer)?.knowledge??[]:[])];
+       m.knowledge=[...new Set(ids)].filter(id=>validSeq.has(id)).slice(-12);c.inherited=plus(c.inherited,m.knowledge.length);}
+   }
+ }
+ const teach=(m:CitizenMind,seq:number)=>{if(m.knowledge?.includes(seq))return false;m.knowledge=[...(m.knowledge??[]),seq].slice(-12);return true;};
+ const emit=(p:Life,q:Life,kind:CitizenPacket['kind'],a:number,b:number,zone=p.zone)=>{
+   if(c.sequence>=1e9)return;
+   c.packets.push({seq:++c.sequence,tick:s.tick,from:p.id,fg:p.generation,to:q.id,tg:q.generation,kind,zone,a,b});
+ };
+ // A bounded round-robin slice; each identity retains a turn counter and intent.
+ const n=people.length;if(!n){c.cursor=0;return;}
+ const eligible=(p:Life)=>lifeAge(p)>=18&&lifeAge(p)<60&&p.health>=60&&p.hunger<=15&&p.partner<0&&p.motivation>=45;
+ const wantsFamily=(p:Life,m:CitizenMind)=>eligible(p)&&(people.length<12||p.purpose===0||m.affinity>0||((p.id+m.turns)%7===0&&p.purpose!==1&&p.purpose!==6));
+ const venueKinds:readonly string[]=WORLD_LEISURE_KINDS;
+ // Birth notices refer to actual newly-created family records, not guessed children.
+ for(const family of s.ecosystem.families){if(family.tick!==s.tick)continue;const p=people.find(p=>p.id===family.parent),q=people.find(q=>q.id===family.peer);if(p&&q)emit(p,q,8,family.child,family.generation);}
+ for(let i=0;i<Math.min(n,8);i++){
+   const p=people[(c.cursor+i)%n],m=minds.get(p.id)!, district=s.life.districts[p.zone-1],a=roster.get(p.id)!;
+   reflectCitizenSelf(p,m,s.tick);
+   m.turns=plus(m.turns);m.last=s.tick;
+   const peers=(byZone.get(p.zone)??[]).filter(q=>q.id!==p.id&&q.health>20);
+   const partner=p.partner>=0?people.find(q=>q.id===p.partner):undefined;
+   // A newly formed couple can hold a bounded simulated ceremony, with a
+   // witness in the same district and actual paid treasury fee.
+   if(!partner){m.bondTick=0;m.ceremony=false;if(m.peer>=0&&!peers.some(q=>q.id===m.peer&&q.partner<0&&lifeAge(q)<60)){m.peer=-1;m.affinity=0;m.firstContact=0;}}
+   else if(m.bondTick>0&&!m.ceremony&&s.tick-m.bondTick>=300&&partner.zone===p.zone&&p.health>=60&&partner.health>=60&&p.hunger<=15&&partner.hunger<=15){
+     const pm=minds.get(partner.id)!,b=roster.get(partner.id)!,witness=(byZone.get(p.zone)??[]).find(r=>r.id!==p.id&&r.id!==partner.id&&lifeAge(r)>=18&&r.health>50);
+     if(pm.bondTick===m.bondTick&&!pm.ceremony&&witness&&a.wallet>=1&&b.wallet>=1&&district.treasury<=999999998){
+       const before=a.wallet+b.wallet+district.treasury;a.wallet--;b.wallet--;district.treasury+=2;district.taxes=plus(district.taxes,2);lifeCheck(s.life,before===a.wallet+b.wallet+district.treasury);
+       m.ceremony=pm.ceremony=true;c.weddings=plus(c.weddings);emit(p,partner,7,witness.id,2);
+     }
+   }
+   const researchEligible=r12ResearchZones.includes(p.zone)&&[0,2,3,4,6,7].includes(p.career)&&lifeAge(p)>=18&&p.health>=60&&p.hunger<=15;
+   const unread=library.filter(x=>!m.knowledge?.includes(x.seq));
+   m.goal=citizenMotivationGoal(p,m,wantsFamily(p,m),unread.length>0,researchEligible);
+   m.self![1]=m.goal;
+   if(m.goal===8&&unread.length){
+     const article=unread[(p.id+m.turns)%unread.length];
+     if(teach(m,article.seq)){c.teachings=plus(c.teachings);p.education=Math.min(100,p.education+1);}
+     continue;
+   }
+   if(m.goal===7){
+    const reviewer=peers.find(q=>[2,3,4,6].includes(q.career)&&lifeAge(q)>=18)??people.find(q=>q.id!==p.id&&lifeAge(q)>=18&&q.health>=60&&[2,3,4,6].includes(q.career));
+    // Candidate packets are generated and assessed only inside the simulated research lab.
+    if(reviewer&&c.sequence<1e9-2){
+      const proposed=proposeResearchPolicy(p.zone,s.tick,p.id),held=researchPolicyScore(p.zone,s.tick,p.id,proposed.policy,true);
+      c.researchAttempts=plus(c.researchAttempts);
+      emit(p,reviewer,12,proposed.policy,proposed.score);
+      const seq=c.sequence;
+      emit(reviewer,p,13,held.baseline,held.score,p.zone);
+      if(held.score>held.baseline&&held.score>=6){
+        const article={seq,tick:s.tick,zone:p.zone,author:p.id,generation:p.generation,reviewer:reviewer.id,reviewerGeneration:reviewer.generation,policy:proposed.policy,train:proposed.score,baseline:held.baseline,test:held.score};
+        // One retained publication per region/policy; repeated tests count but do not inflate the archive.
+        if(!library.some(x=>x.zone===article.zone&&x.policy===article.policy)){
+          library.push(article);if(library.length>64){const removed=library.shift()!;for(const mind of c.minds)if(mind.knowledge)mind.knowledge=mind.knowledge.filter(id=>id!==removed.seq);}
+          c.researchAccepted=plus(c.researchAccepted);teach(m,seq);teach(minds.get(reviewer.id)!,seq);
+        }
+        m.learned=plus(m.learned);p.education=Math.min(100,p.education+1);a.xp=plus(a.xp);
+      }
+      continue;
+    }
+    m.goal=6;m.self![1]=6;
+   }
+   if(!peers.length)continue;
+   // A known partner is preferred for family discussions; otherwise select a
+   // compatible same-zone peer. Choices remain simulation-local.
+   const compatible=(q:Life)=>eligible(q)&&roster.get(q.id)?.faction===a.faction&&wantsFamily(q,minds.get(q.id)!)&&(minds.get(q.id)!.peer===-1||minds.get(q.id)!.peer===p.id);
+   const q=(m.goal===4&&peers.find(q=>q.id===m.peer&&compatible(q)))||
+    (m.goal===4&&peers.find(compatible))||
+    peers[(p.id+m.turns)%peers.length];
+   const qm=minds.get(q.id)!;
+   if(m.goal===1||m.goal===2){
+    emit(p,q,0,m.goal,p.hunger);emit(q,p,1,district.food,district.service);
+   }else if(m.goal===3||(m.turns%5===0)){
+    // Exact local arithmetic exercise with independently computed total.
+    const x=(p.id+m.turns)%21,y=(q.id+s.tick)%21,sum=x+y,verified=Array.from({length:y},()=>1).reduce((acc,one)=>acc+one,x)===sum;
+    emit(p,q,2,x,y);emit(q,p,3,sum,Number(verified));
+    if(verified){p.education=Math.min(100,p.education+1);m.learned=plus(m.learned);a.xp=plus(a.xp);c.studies=plus(c.studies);}
+   }else if(m.goal===4&&compatible(q)){
+    // Mutual familiarity requires repeated reciprocal exchanges, not proximity alone.
+    if(m.peer!==q.id){m.peer=q.id;m.affinity=0;m.firstContact=s.tick;}if(qm.peer!==p.id){qm.peer=p.id;qm.affinity=0;qm.firstContact=s.tick;}
+    m.affinity=Math.min(10,m.affinity+1);qm.affinity=Math.min(10,qm.affinity+1);
+    emit(p,q,4,m.affinity,qm.affinity);
+    if(m.affinity>=6&&qm.affinity>=6&&s.tick-Math.max(m.firstContact,qm.firstContact)>=(n<12?60:300)&&p.partner<0&&q.partner<0&&eligible(p)&&eligible(q)){
+      p.partner=q.id;q.partner=p.id;m.bondTick=qm.bondTick=s.tick;m.ceremony=qm.ceremony=false;c.marriages=plus(c.marriages);emit(q,p,5,m.affinity,qm.affinity);
+    }
+   }else if(m.goal===5&&a.wallet>0){
+    const venues=s.life.buildings.filter(b=>b.zone===p.zone&&isWorldLeisure(b.kind));
+    const venue=venues.length?venues[(p.id+m.turns)%venues.length]:undefined;
+    if(venue&&district.treasury<1e9){
+      const before=a.wallet+district.treasury;a.wallet--;district.treasury++;district.taxes=plus(district.taxes);district.visits=plus(district.visits);lifeCheck(s.life,before===a.wallet+district.treasury);
+      p.motivation=Math.min(100,p.motivation+2);if(venue.kind==='school'||venue.kind==='university')p.education=Math.min(100,p.education+1);
+      c.leisure=plus(c.leisure);emit(p,q,9,venueKinds.indexOf(venue.kind),1);
+    }else{emit(p,q,0,6,byZone.get(p.zone)!.length);emit(q,p,1,district.food,district.service);}
+   }else{
+    // Produce a verifiable district planning / cultural sketch record, not a
+    // claim that an external model or 3D asset has been generated.
+    const residents=byZone.get(p.zone)!.length;
+    if(m.turns%4===0){c.projects=plus(c.projects);emit(p,q,6,residents,district.food);p.motivation=Math.min(100,p.motivation+1);}
+    else{emit(p,q,0,6,residents);emit(q,p,1,district.food,district.service);}
+   }
+ }
+ c.cursor=(c.cursor+Math.min(n,8))%n;c.packets=c.packets.slice(-192);
+}
+function restoreCitizenCognition(raw:any,life:CivilLife,births:number,tick:number):CitizenCognition|undefined{
+ if(raw===undefined)return createCitizenCognition(life.people.length,births,life.deathCount,tick);
+ if(!raw||!['cursor','sequence','studies','marriages','projects','weddings','leisure'].every(k=>validRecord(raw[k],1e9))||!raw.anchor||
+ !validRecord(raw.anchor.population,1e9)||!validRecord(raw.anchor.births,births)||!validRecord(raw.anchor.deaths,life.deathCount)||!validRecord(raw.anchor.tick,tick)||
+ !Array.isArray(raw.minds)||raw.minds.length>life.people.length||!Array.isArray(raw.packets)||raw.packets.length>192||raw.packets.length>raw.sequence)return;
+ const residents=new Map(life.people.map(p=>[p.id,p.generation])),seen=new Set<number>();
+ for(const m of raw.minds){if(!m||residents.get(m.id)!==m.generation||seen.has(m.id)||!validRecord(m.turns,1e9)||!validRecord(m.last,tick)||!validRecord(m.goal,8)||!validRecord(m.learned,m.turns)||!(m.peer===-1||isCitizenId(m.peer)&&m.peer<life.nextId)||!validRecord(m.affinity,10)||!validRecord(m.firstContact,tick)||!validRecord(m.bondTick,tick)||typeof m.ceremony!=="boolean"||(m.ceremony&&m.bondTick===0))return;seen.add(m.id);}
+ for(const m of raw.minds)if(m.self!==undefined&&(!validCitizenSelf(m.self,tick,m.turns)||m.self[0]>m.last&&m.self[1]>0||m.self[1]!==m.goal&&m.self[1]!==0))return;
+ let last=raw.sequence-raw.packets.length;
+ for(const p of raw.packets){if(!p||p.seq!==++last||!validRecord(p.tick,tick)||!isCitizenId(p.from)||!isCitizenId(p.to)||p.from>=life.nextId||p.to>=life.nextId||p.from===p.to||!validRecord(p.fg,1e9)||!validRecord(p.tg,1e9)||!validRecord(p.kind,13)||!validRecord(p.zone,WORLD_ZONES.length)||p.zone===0||!validRecord(p.a,1e9)||!validRecord(p.b,1e9)||p.kind>=10&&(!r12ResearchZones.includes(p.zone)||p.a>(p.kind===12?34:12)||p.b>12))return;}
+ const publications=raw.publications;
+ if(publications!==undefined){
+   if(!Array.isArray(publications)||publications.length>64||!['researchAttempts','researchAccepted','teachings','inherited'].every(k=>validRecord(raw[k],1e9))||raw.researchAccepted>raw.researchAttempts||raw.researchAccepted<publications.length)return;
+   let prev=0;const keys=new Set<string>(),seqs=new Set<number>();
+   for(const p of publications){
+    if(!p||!validRecord(p.seq,raw.sequence)||p.seq<=prev||!validRecord(p.tick,tick)||!isCitizenId(p.author)||!isCitizenId(p.reviewer)||p.author===p.reviewer||p.author>=life.nextId||p.reviewer>=life.nextId||!validRecord(p.generation,1e9)||!validRecord(p.reviewerGeneration,1e9)||!r12ResearchZones.includes(p.zone)||!validRecord(p.policy,34)||!validRecord(p.train,12)||!validRecord(p.test,12)||!validRecord(p.baseline,12)||keys.has(p.zone+':'+p.policy))return;
+    const proposal=proposeResearchPolicy(p.zone,p.tick,p.author),held=researchPolicyScore(p.zone,p.tick,p.author,p.policy,true);
+    if(proposal.policy!==p.policy||proposal.score!==p.train||held.score!==p.test||held.baseline!==p.baseline||p.test<=p.baseline||p.test<6)return;
+    prev=p.seq;seqs.add(p.seq);keys.add(p.zone+':'+p.policy);
+   }
+   for(const m of raw.minds)if(m.knowledge!==undefined&&(!Array.isArray(m.knowledge)||m.knowledge.length>12||new Set(m.knowledge).size!==m.knowledge.length||!m.knowledge.every((x:number)=>seqs.has(x))))return;
+ }else if(raw.minds.some((m:CitizenMind)=>m.knowledge!==undefined)||['researchAttempts','researchAccepted','teachings','inherited'].some(k=>raw[k]!==undefined))return;
+ // Every retained R12 result is replayed, including at the bounded history edge when its proposal is absent.
+ for(let i=0;i<raw.packets.length;i++){
+   const p=raw.packets[i];if(p.kind<12)continue;
+   const author=p.kind===12?p.from:p.to,proposal=proposeResearchPolicy(p.zone,p.tick,author);
+   if(p.kind===12){if(p.a!==proposal.policy||p.b!==proposal.score)return;}
+   else{
+    const h=researchPolicyScore(p.zone,p.tick,author,proposal.policy,true);
+    if(p.a!==h.baseline||p.b!==h.score)return;
+    if(i>0){const prior=raw.packets[i-1];if(prior.kind!==12||prior.tick!==p.tick||prior.zone!==p.zone||prior.from!==p.to||prior.to!==p.from||prior.fg!==p.tg||prior.tg!==p.fg)return;}
+   }
+ }
+ return {...(publications!==undefined?{publications:publications.map((p:ResearchPublication)=>({...p})),researchAttempts:raw.researchAttempts,researchAccepted:raw.researchAccepted,teachings:raw.teachings,inherited:raw.inherited}:{}),cursor:raw.cursor,sequence:raw.sequence,studies:raw.studies,marriages:raw.marriages,projects:raw.projects,weddings:raw.weddings,leisure:raw.leisure,anchor:{population:raw.anchor.population,births:raw.anchor.births,deaths:raw.anchor.deaths,tick:raw.anchor.tick},minds:raw.minds.map((m:CitizenMind)=>({...m,...(m.knowledge?{knowledge:[...m.knowledge]}:{}),...(m.self?{self:[...m.self]}:{})})),packets:raw.packets.map((p:CitizenPacket)=>({...p}))};
+}
+export function getCitizenCognitionSnapshot(s=latestLearningBank?.civilization){
+ if(!s)return null;const c=s.cognition, births=s.births-c.anchor.births,deaths=s.life.deathCount-c.anchor.deaths;
+ const populationByZone=Array(WORLD_ZONES.length).fill(0) as number[],capacity=Array(WORLD_ZONES.length).fill(0) as number[];capacity[4]=3*s.factions.reduce((n,f)=>n+Math.min(16,f.homes),0);
+ for(const p of s.life.people)populationByZone[p.zone-1]++;
+ for(const b of s.life.buildings)if(b.kind==='house')capacity[b.zone-1]+=3;
+ const pressure={hungry:s.life.people.filter(p=>p.hunger>15).length,healthLimited:s.life.people.filter(p=>p.health<70).length,crowdedDistricts:populationByZone.filter((n,i)=>n>capacity[i]).length,householdPartners:s.life.people.filter(p=>p.partner>=0).length,utilityLimited:s.utilities.filter(u=>(u.demand>0&&u.served/u.demand<.65)||(u.waterDemand>0&&u.waterServed/u.waterDemand<.65)).length};
+ return {publications:(c.publications??[]).map(p=>({...p})),researchAttempts:c.researchAttempts??0,researchAccepted:c.researchAccepted??0,teachings:c.teachings??0,inherited:c.inherited??0,knowledgeHolders:c.minds.filter(m=>m.knowledge?.length).length,maxGeneration:s.citizens.reduce((n,a)=>Math.max(n,a.generation),0),pressure,familyBirths:s.ecosystem.births,tick:s.tick,population:s.citizens.length,participants:c.minds.filter(m=>m.turns>0).length,selfModels:c.minds.filter(m=>!!m.self).length,reflections:Math.min(1e9,c.minds.reduce((n,m)=>n+(m.self?.[9]??0),0)),scheduled:c.minds.length,turns:c.minds.reduce((n,m)=>n+m.turns,0),sequence:c.sequence,studies:c.studies,marriages:c.marriages,projects:c.projects,weddings:c.weddings,leisure:c.leisure,anchor:c.anchor.tick,births,deaths,net:births-deaths,residual:s.citizens.length-c.anchor.population-births+deaths,packets:c.packets.slice().reverse().map(p=>({...p}))};
+}
+export function decodeCitizenPacket(p:CitizenPacket):string{
+ switch(p.kind){
+ case 0:return p.a===1?'I need food. What supplies are available?':p.a===2?'I need care. How is our district service?':'How are our district resources doing?';
+ case 1:return `The district reports ${p.a} food units and service level ${p.b}/100.`;
+ case 2:return `Let’s practice arithmetic: ${p.a} + ${p.b}?`;
+ case 3:return `The answer is ${p.a}. ${p.b===1?'Verified by local arithmetic.':'Not verified.'}`;
+ case 4:return `Let’s build our relationship. Mutual familiarity: ${p.a}/10 and ${p.b}/10.`;
+ case 5:return 'We both agreed to form a household partnership.';
+ case 6:return `I recorded a district planning sketch: ${p.a} residents, ${p.b} food units.`;
+ case 7:return `We registered our simulated wedding with citizen C${p.a+1} as witness and paid ${p.b} credits to the district.`;
+ case 8:return `Our household welcomed citizen C${p.a+1}, generation ${p.b}.`;
+ case 10:return `I tested ${regionalResearchTopic(p.zone)}: fixed baseline ${p.a}/12, adaptive candidate ${p.b}/12. Requesting independent replay.`;
+ case 11:return `Peer replay of ${regionalResearchTopic(p.zone)}: ${p.a}/12 baseline, ${p.b}/12 candidate. ${p.b>p.a?'Candidate merits review.':'No improvement established.'} No policy automatically adopted.`;
+ case 12:return `I searched 35 normalized resource policies in ${regionalResearchTopic(p.zone)}; candidate #${p.a+1} scored ${p.b}/12 on training. Requesting a fresh test.`;
+ case 13:return `Held-out test: baseline ${p.a}/12, candidate ${p.b}/12. ${p.b>p.a&&p.b>=6?'Eligible for the local research library.':'Not eligible for publication.'} No policy automatically adopted.`;
+ case 9:return `I attended the district ${WORLD_LEISURE_KINDS[p.a]?.replace(/_/g,' ')??'venue'} and paid ${p.b} credit.`;
+ }
+}
 function stepCivicLife(s:CivilizationState,random:()=>number){
- const l=s.life,roster=s.citizens,lookup=new Map(roster.map(a=>[a.id,a])),pops=Array(25).fill(0) as number[],houses=Array(25).fill(0) as number[],workers=Array.from({length:25},()=>Array(12).fill(0) as number[]);
+ const l=s.life,roster=s.citizens,lookup=new Map(roster.map(a=>[a.id,a])),pops=Array(WORLD_ZONES.length).fill(0) as number[],houses=Array(WORLD_ZONES.length).fill(0) as number[],workers=Array.from({length:WORLD_ZONES.length},()=>Array(12).fill(0) as number[]);
  for(const p of l.people){pops[p.zone-1]++;const a=lookup.get(p.id);if(a&&lifeAge(p)>=18&&lifeAge(p)<70&&p.health>35)workers[p.zone-1][a.work]++;}
  houses[4]=s.factions.reduce((n,f)=>n+Math.min(16,f.homes),0);
  for(const b of l.buildings)if(b.kind==='house')houses[b.zone-1]++;
  // Bulk output is held by the existing faction warehouse; regional consumption cannot create inventory.
  // Each occupied region receives bounded freight from that warehouse, with actual stock debits.
- for(const d of l.districts){const i=d.id-1,n=pops[i];if(!n)continue;
-  const wanted=Math.max(0,n*3-d.food);
-  for(const f of s.factions){const quantity=Math.min(wanted,n*2,Math.max(0,f.food));if(!quantity)continue;
-   const route=l.routes.find(r=>r.from===Math.min(5,d.id)&&r.to===Math.max(5,d.id)&&r.mode===(districtMode(5,d.id,pops)===4?4:3));const amount=Math.min(quantity,d.id===5?n*2:12*(route?.level??1));if(d.id!==5&&!useTransit(s,5,d.id,districtMode(5,d.id,pops)===4?4:3,amount,0))continue;
-   const total=f.food+d.food;f.food-=amount;d.food+=amount;lifeCheck(l,total===f.food+d.food);d.trade=plus(d.trade,amount);
-   if(d.food>=n*2)break;
+ for(let offset=0;offset<l.districts.length;offset++){const d=l.districts[(offset+s.tick)%l.districts.length],i=d.id-1,n=pops[i];if(!n)continue;
+  const mode=districtMode(5,d.id,pops)===4?4:3;
+  // Shared freight lane, food priority, bounded stock transfers. Rotate warehouses
+  // and districts to avoid starving remote settlements through roster ordering.
+  for(const good of ['food','goods'] as const){
+   const floor=good==='food'?n*2:n, target=good==='food'?n*3:n*2;
+   if(d[good]>=floor)continue;
+   const stores=s.factions.map((_,j)=>s.factions[(j+s.tick+offset)%s.factions.length]);
+   const route=l.routes.find(r=>r.from===Math.min(5,d.id)&&r.to===Math.max(5,d.id)&&r.mode===mode);
+   const amount=Math.min(Math.max(0,target-d[good]),n*2,stores.reduce((sum,f)=>sum+f[good],0),d.id===5?n*2:12*(route?.level??1));
+   // One paid/capacity-checked trip, with multiple warehouse contributions if necessary.
+   if(amount>0&&(d.id===5||useTransit(s,5,d.id,mode,amount,0))){
+    const total=d[good]+stores.reduce((sum,f)=>sum+f[good],0);let remaining=amount;
+    for(const f of stores){const take=Math.min(remaining,f[good]);f[good]-=take;d[good]+=take;remaining-=take;if(!remaining)break;}
+    lifeCheck(l,remaining===0&&total===d[good]+stores.reduce((sum,f)=>sum+f[good],0));d.trade=plus(d.trade,amount);
+   }
   }
   // Local weather and service failure affect shelf life and public health.
   const weather=sampleZoneWeather(s.tick,d.id);
@@ -1032,8 +1327,8 @@ function stepCivicLife(s:CivilizationState,random:()=>number){
   if(s.tick%12===0){
    
    if(p.loan>0&&a.wallet>5){const paid=Math.min(p.loan,a.wallet-5,2);a.wallet-=paid;d.treasury+=paid;p.loan-=paid;}
-   const weather=sampleZoneWeather(s.tick,p.zone),crowding=pops[i]>Math.max(1,houses[i]*3),stress=p.hunger>20||crowding||p.health<55;
-   if(random()<.007+(stress?.025:0)+(weather.kind===3?.016:0))p.illness=Math.min(100,p.illness+10+Math.floor(random()*22));
+   const weather=sampleZoneWeather(s.tick,p.zone),crowding=pops[i]>Math.max(1,houses[i]*3),stress=p.hunger>20||crowding||p.health<55||weather.heat||weather.cold;
+   if(random()<.007+(stress?.025:0)+((weather.kind===3||weather.heat||weather.cold)? .016:0))p.illness=Math.min(100,p.illness+10+Math.floor(random()*22));
    if(age>=18&&age<70&&[1,2,5,6,8,9].includes(a.work)&&random()<.012+(weather.kind===3?.025:0))p.injury=Math.min(100,p.injury+8+Math.floor(random()*30));
    const treatment=Math.floor(d.service/20);p.illness=Math.max(0,p.illness-1-treatment);p.injury=Math.max(0,p.injury-1-treatment);
    const loss=(p.hunger>35?3:0)+Math.floor(p.illness/18)+Math.floor(p.injury/20)+(age>80?1:0);
@@ -1051,20 +1346,30 @@ function stepCivicLife(s:CivilizationState,random:()=>number){
    if(p.health===0||age>=90+(p.id%11)||age>=65&&random()<.001*(age-64)){
     lifeDeath(s,p,a,p.hunger>35?3:p.illness>p.injury&&p.illness>0?1:p.injury>0?2:0,dead);dead.add(a.id);continue;
    }
+   // Prefer an established household's location; do not break a shared home for routine migration.
+   const spouse=p.partner>=0?l.people.find(q=>q.id===p.partner):undefined;
+   const sharedHome=spouse?.zone===p.zone;
+   const attachment=s.cognition.minds.find(m=>m.id===p.id&&m.affinity>0&&s.tick-m.firstContact<=300);
    // Regional settlement decisions are needs-driven and require a paid, usable plot.
-   if(age>=18&&age<70&&p.loan===0&&s.tick-p.lastMove>=240&&(p.zone===5||p.hunger>25||crowding||p.purpose===5)&&random()<(p.purpose===5?.13:p.purpose===0?.035:.08)){
+   if(age>=18&&age<70&&p.loan===0&&!sharedHome&&(!attachment||p.hunger>25)&&s.tick-p.lastMove>=240&&(!!spouse||p.zone===5||p.hunger>25||crowding||p.purpose===5)&&random()<(p.purpose===5?.13:p.purpose===0?.035:.08)){
     const options=WORLD_ZONES.filter(z=>z.id!==5&&z.id!==p.zone&&z.id!==23&&districtPlots(z.id).length>0);
     const preferred=options.filter(z=>(z.roles as readonly number[]).includes(p.career));
     const choices=preferred.length?preferred:options;
-    const sorted=choices.map(z=>({id:z.id,score:(houses[z.id-1]*3-pops[z.id-1])*2+Math.min(12,s.ecosystem.zones[z.id-1].food/1000)-pops[z.id-1]+random()*8})).sort((x,y)=>y.score-x.score);
-    const target=sorted[0]?.id;
-    if(target&&a.wallet>=1&&(houses[target-1]*3>pops[target-1]||buildDistrict(s,target,a.faction,'house'))){
-     if(useTransit(s,p.zone,target,districtMode(p.zone,target,pops),0,1)){a.wallet--;d.treasury++;pops[i]--;pops[target-1]++;p.zone=target;p.lastMove=s.tick;p.employer=-1;l.districts[target-1].visits=plus(l.districts[target-1].visits);}
+    const sorted=choices.map(z=>({id:z.id,score:(houses[z.id-1]*3-pops[z.id-1])*2+Math.min(12,s.ecosystem.zones[z.id-1].food/1000)-pops[z.id-1]+([2,3,4,6].includes(p.career)&&[37,38,44].includes(z.id)?3:0)+random()*8})).sort((x,y)=>y.score-x.score);
+    const target=spouse&&houses[spouse.zone-1]*3>pops[spouse.zone-1]?spouse.zone:spouse?undefined:sorted[0]?.id;
+    if(target&&a.wallet>=1){
+     const needHouse=houses[target-1]*3<=pops[target-1],f=s.factions[a.faction],mode=districtMode(p.zone,target,pops);
+     const hasRoute=l.routes.some(r=>r.from===Math.min(p.zone,target)&&r.to===Math.max(p.zone,target)&&r.mode===mode);
+     const occupied=new Set(l.buildings.map(b=>regionKey(b.cell)));
+     const canBuild=!needHouse||(f.wood>=8&&f.tools>=1+Number(!hasRoute&&a.faction===0)*2&&districtPlots(target).some(c=>!occupied.has(regionKey(c))));
+     if(canBuild&&useTransit(s,p.zone,target,mode,0,1)){
+      if(needHouse){if(!buildDistrict(s,target,a.faction,'house'))throw Error('Prevalidated regional construction failed');houses[target-1]++;}
+      a.wallet--;d.treasury++;pops[i]--;pops[target-1]++;p.zone=target;p.lastMove=s.tick;p.employer=-1;l.districts[target-1].visits=plus(l.districts[target-1].visits);
+     }
     }
    }
    if(age>=18&&age<70&&a.wallet>0&&p.health>=35&&s.tick%48===0&&useTransit(s,p.zone,p.zone,districtMode(p.zone,p.zone,pops),0,1)){a.wallet--;l.districts[p.zone-1].treasury++;}
-   // Family ties and parenthood are never allocated to children.
-   if(age>=18&&age<60&&p.partner<0){const peer=l.people.find(q=>q.id!==p.id&&q.partner<0&&q.zone===p.zone&&lifeAge(q)>=18&&lifeAge(q)<60&&lookup.get(q.id)?.faction===a.faction);if(peer){p.partner=peer.id;peer.partner=p.id;}}
+   // New partnerships are formed by the R10 mutual citizen decision scheduler; existing families remain intact.
   }
  }
  if(dead.size){s.citizens=roster.filter(a=>!dead.has(a.id));l.people=l.people.filter(p=>!dead.has(p.id));for(const p of l.people)if(dead.has(p.partner))p.partner=-1;for(const p of l.people)if(p.employer>=0&&!l.businesses.some(b=>b.id===p.employer&&!b.closed))p.employer=-1;pruneWorldMemory(s);pruneSociety(s.society,s.citizens);}
@@ -1075,8 +1380,8 @@ function stepCivicLife(s:CivilizationState,random:()=>number){
    const shops=l.businesses.filter(b=>b.zone===d.id&&!b.closed);
    if(shops.length*8<n){const owner=residents.find(p=>lifeAge(p)>=18&&lifeAge(p)<70&&p.health>=50&&!l.businesses.some(b=>!b.closed&&b.owner===p.id)&&((living.get(p.id)?.wallet??0)>=12||p.purpose===4&&p.loan===0&&d.treasury>=18));const a=owner&&living.get(owner.id);if(a&&owner){const kind=(a.id+Math.floor(s.tick/12))%4;if(d.id===5||kind===0||buildDistrict(s,d.id,a.faction,kind===3?'workshop':'market')){const credit=Math.max(0,12-a.wallet);if(credit){d.treasury-=credit;a.wallet+=credit;owner.loan=credit;}a.wallet-=12;l.businesses.push({id:l.nextBusiness++,owner:a.id,generation:a.generation,zone:d.id,kind,capital:12,stock:0,sales:0,expenses:0,closed:false});}}}
    for(const b of shops){const owner=living.get(b.owner);if(!owner)continue;const proprietor=l.people.find(p=>p.id===b.owner);if(proprietor&&proprietor.zone===b.zone)proprietor.employer=b.id;const employees=residents.filter(p=>p.id!==b.owner&&p.employer<0&&lifeAge(p)>=18&&lifeAge(p)<70&&p.health>=40&&(living.get(p.id)?.wallet??10000)<10000).sort((x,y)=>y.education-x.education||x.id-y.id).slice(0,Math.min(4,Math.floor(b.capital/8)));for(const employee of employees){const a=living.get(employee.id)!;const before=b.capital+a.wallet;b.capital--;a.wallet++;employee.income=plus(employee.income);employee.employer=b.id;b.expenses=plus(b.expenses);lifeCheck(l,before===b.capital+a.wallet);}const f=s.factions[owner.faction],good=b.kind===2?'food':'goods',price=regionalPrice(good,f[good],n);
-    if((b.kind===0||b.kind===3)&&b.stock<16&&f.wood>=2&&f.tools>0&&s.utilities[owner.faction].served>0){f.wood-=2;f.tools--;b.stock+=Math.min(2,16-b.stock);}
-    const localStock=Math.max(0,d[good]-(good==='food'?n*2:0)),fromLocal=Math.min(localStock,Math.floor(b.capital/price),Math.max(0,16-b.stock),8);if(fromLocal&&f.wealth+fromLocal*price<=10000){d[good]-=fromLocal;b.stock+=fromLocal;b.capital-=fromLocal*price;f.wealth+=fromLocal*price;b.expenses=plus(b.expenses,fromLocal*price);}const qty=Math.min(8,Math.floor(b.capital/price),f[good],10000-f.wealth,b.stock<16?16-b.stock:0);
+    if((b.kind===0||b.kind===3)&&b.stock<=14&&f.wood>=2&&f.tools>0&&s.utilities[owner.faction].served>0){f.wood-=2;f.tools--;b.stock+=Math.min(2,16-b.stock);}
+    const localStock=Math.max(0,d[good]-(good==='food'?n*2:0)),fromLocal=Math.min(localStock,Math.floor(b.capital/price),Math.max(0,16-b.stock),8);if(fromLocal&&f.wealth+fromLocal*price<=10000){d[good]-=fromLocal;b.stock+=fromLocal;b.capital-=fromLocal*price;f.wealth+=fromLocal*price;b.expenses=plus(b.expenses,fromLocal*price);}const qty=Math.min(8,Math.floor(b.capital/price),f[good],Math.floor((10000-f.wealth)/price),b.stock<16?16-b.stock:0);
     if(qty>0&&f.wealth+qty*price<=10000){const before=b.capital+f.wealth,stock=b.stock+f[good];b.capital-=qty*price;f.wealth+=qty*price;f[good]-=qty;b.stock+=qty;b.expenses=plus(b.expenses,qty*price);lifeCheck(l,b.capital+f.wealth===before&&b.stock+f[good]===stock);}
     const retail=2+regionalPrice(good,b.stock,n);
     for(const p of residents){const a=living.get(p.id);if(!a||a.id===b.owner||a.wallet<retail||!b.stock)continue;const before=a.wallet+b.capital+d.treasury;a.wallet-=retail;b.stock--;b.capital+=retail-1;d.treasury++;d.taxes=plus(d.taxes);b.sales=plus(b.sales,retail);if(good==='food'){p.hunger=Math.max(0,p.hunger-3);d.foodUsed=plus(d.foodUsed);s.ecosystem.foodConsumed=plus(s.ecosystem.foodConsumed);}p.motivation=Math.min(100,p.motivation+1);lifeCheck(l,before===a.wallet+b.capital+d.treasury);if(b.stock===0)break;}
@@ -1087,6 +1392,15 @@ function stepCivicLife(s:CivilizationState,random:()=>number){
    if(d.id!==5&&n>=4&&!l.buildings.some(b=>b.zone===d.id&&b.kind==='clinic')){const a=living.get(residents[0].id);if(a)buildDistrict(s,d.id,a.faction,'clinic');}
    if(d.id!==5&&n>=8&&!l.buildings.some(b=>b.zone===d.id&&b.kind==='station')){const a=living.get(residents[0].id);if(a)buildDistrict(s,d.id,a.faction,'station');}
    if(d.id!==5&&n>=10&&!l.buildings.some(b=>b.zone===d.id&&b.kind==='workshop')){const a=living.get(residents[0].id);if(a)buildDistrict(s,d.id,a.faction,'workshop');}
+   // Community-priority elected office proposes a funded venue. The existing economic
+   // owner alone commits wood/tools, plot and credits. No new money or governance override.
+   if(s.tick%60===0&&n>=4&&d.treasury>=24&&d.food>=n){
+    const existing=l.buildings.filter(b=>b.zone===d.id&&isWorldLeisure(b.kind));
+    const office=s.society.civic.offices.find(o=>o.holder!==null&&o.generation!==null&&o.until>s.society.civic.second&&o.priority==='community'&&living.has(o.holder!)&&s.factions[o.faction].wealth<=9988);
+    const permitted:readonly WorldLeisureKind[]=d.id===27||d.id===26||d.id===22||d.id===24?['beach_park','resort','hotel','food_court','mall']:d.id===5?(['school','arena',...WORLD_LEISURE_KINDS.filter(k=>k!=='school'&&k!=='arena')] as readonly WorldLeisureKind[]):['school','sports_field','cinema','fairground','mall','food_court','hotel','club','tavern','games_hall','zoo','university','arena'];
+    const kind=permitted.find(k=>!existing.some(b=>b.kind===k));
+    if(office&&kind&&buildDistrict(s,d.id,office.faction,kind)){const f=s.factions[office.faction],before=d.treasury+f.wealth;d.treasury-=12;f.wealth+=12;d.spending=plus(d.spending,12);lifeCheck(l,before===d.treasury+f.wealth);}
+   }
   }
   // Bounded historical receipts. Closed businesses hold no funds or goods.
   const closed=l.businesses.filter(b=>b.closed);if(closed.length>128){const remove=new Set(closed.slice(0,closed.length-128).map(b=>b.id));l.businesses=l.businesses.filter(b=>!remove.has(b.id));}
@@ -1096,34 +1410,34 @@ function stepCivicLife(s:CivilizationState,random:()=>number){
 function restoreLife(raw:any,roster:CivCitizen[],tick:number):CivilLife|undefined{
  if(raw===undefined)return migrateLife(roster,tick);
  if(!raw||!integer(raw.nextId)||raw.nextId===48||!integer(raw.nextBusiness)||!integer(raw.deathCount)||!integer(raw.crimeCount)||!integer(raw.checks)||!integer(raw.failures,raw.checks)||!integer(raw.lostGoods))return;
- const l=raw as CivilLife,ids=new Map(roster.map(a=>[a.id,a])),known=(id:number)=>isCitizenId(id)&&id<l.nextId,zone=(v:number)=>integer(v,25)&&v>0;
+ const l=raw as CivilLife,ids=new Map(roster.map(a=>[a.id,a])),known=(id:number)=>isCitizenId(id)&&id<l.nextId,zone=(v:number)=>integer(v,l.districts?.length??0)&&v>0;
  if(l.nextId-(l.nextId>48?1:0)!==roster.length+l.deathCount||roster.some(a=>!known(a.id))||!Array.isArray(l.people)||l.people.length!==roster.length||!l.people.every((p,i)=>p&&p.id===roster[i].id&&p.generation===roster[i].generation&&integer(p.age)&&zone(p.zone)&&integer(p.career,11)&&integer(p.specialty,CIVILIAN_PROFESSIONS[p.career].length-1)&&integer(p.purpose,PURPOSES.length-1)&&[p.motivation,p.health,p.illness,p.injury,p.hunger,p.education].every(x=>integer(x,100))&&[p.experience,p.income,p.tax,p.offenses].every(x=>integer(x))&&integer(p.lastMove,tick)&&(p.partner===-1||p.partner!==p.id&&ids.has(p.partner))&&(p.employer===-1||integer(p.employer,l.nextBusiness))&&integer(p.loan,10000)))return;
  const people=new Map(l.people.map(p=>[p.id,p]));if(l.people.some(p=>p.partner!==-1&&people.get(p.partner)?.partner!==p.id))return;
  const dk=['food','goods','treasury','taxes','spending','shortages','crimes','cases','foodUsed','lostFood','trade','visits'] as const;
- if(!Array.isArray(l.districts)||l.districts.length!==25||!l.districts.every((d,i)=>d&&d.id===i+1&&dk.every(k=>integer(d[k]))&&integer(d.taxRate,24)&&d.taxRate>=3&&integer(d.service,100)&&d.cases<=d.crimes))return;
- if(!Array.isArray(l.buildings)||!l.buildings.every(b=>b&&zone(b.zone)&&integer(b.faction,2)&&['house','market','clinic','workshop','station'].includes(b.kind)&&b.cell&&districtPlots(b.zone).some(c=>c.x===b.cell.x&&c.z===b.cell.z))||new Set(l.buildings.map(b=>regionKey(b.cell))).size!==l.buildings.length)return;
- if(!Array.isArray(l.businesses)||!l.businesses.every(b=>b&&integer(b.id)&&b.id<l.nextBusiness&&known(b.owner)&&integer(b.generation)&&zone(b.zone)&&integer(b.kind,3)&&[b.capital,b.stock,b.sales,b.expenses].every(x=>integer(x))&&typeof b.closed==='boolean'&&(b.closed?b.capital===0&&b.stock===0:ids.get(b.owner)?.generation===b.generation))||new Set(l.businesses.map(b=>b.id)).size!==l.businesses.length||l.people.some(p=>p.employer>=0&&!l.businesses.some(b=>b.id===p.employer&&!b.closed&&b.zone===p.zone)))return;
+ if(!Array.isArray(l.districts)||![25,35,49].includes(l.districts.length)||!l.districts.every((d,i)=>d&&d.id===i+1&&dk.every(k=>integer(d[k]))&&integer(d.taxRate,24)&&d.taxRate>=3&&integer(d.service,100)&&d.cases<=d.crimes))return;
+ if(!Array.isArray(l.buildings)||!l.buildings.every(b=>b&&zone(b.zone)&&integer(b.faction,2)&&(['house','market','clinic','workshop','station'].includes(b.kind)||isWorldLeisure(b.kind))&&b.cell&&districtPlots(b.zone).some(c=>c.x===b.cell.x&&c.z===b.cell.z))||new Set(l.buildings.map(b=>regionKey(b.cell))).size!==l.buildings.length)return;
+ if(!Array.isArray(l.businesses)||!l.businesses.every(b=>b&&integer(b.id)&&b.id<l.nextBusiness&&known(b.owner)&&integer(b.generation)&&zone(b.zone)&&integer(b.kind,3)&&integer(b.capital)&&integer(b.stock,16)&&[b.sales,b.expenses].every(x=>integer(x))&&typeof b.closed==='boolean'&&(b.closed?b.capital===0&&b.stock===0:ids.get(b.owner)?.generation===b.generation))||new Set(l.businesses.map(b=>b.id)).size!==l.businesses.length||l.people.some(p=>p.employer>=0&&!l.businesses.some(b=>b.id===p.employer&&!b.closed&&b.zone===p.zone)))return;
  if(!Array.isArray(l.routes)||!l.routes.every(r=>r&&zone(r.from)&&zone(r.to)&&r.from<=r.to&&integer(r.mode,5)&&integer(r.level,8)&&r.level>0&&[r.trips,r.cargo,r.fees].every(x=>integer(x))&&(r.lastTick===-1||integer(r.lastTick,tick)))||new Set(l.routes.map(r=>r.from+':'+r.to+':'+r.mode)).size!==l.routes.length)return;
  if(!Array.isArray(l.deaths)||l.deaths.length>128||l.deaths.length>l.deathCount||!l.deaths.every((d,i)=>d&&known(d.id)&&!ids.has(d.id)&&integer(d.generation)&&integer(d.tick,tick)&&(!i||l.deaths[i-1].tick<=d.tick)&&integer(d.age)&&zone(d.zone)&&integer(d.career,11)&&integer(d.specialty,CIVILIAN_PROFESSIONS[d.career].length-1)&&integer(d.cause,3)&&integer(d.estate,10000)&&(d.heir===-1||known(d.heir)))||new Set(l.deaths.map(d=>d.id)).size!==l.deaths.length)return;
- return JSON.parse(JSON.stringify(l)) as CivilLife;
+ const restored=JSON.parse(JSON.stringify(l)) as CivilLife;restored.districts.push(...emptyLife().districts.slice(restored.districts.length));return restored;
 }
 export function getCivicLifeSnapshot(s:CivilizationState){
- const l=s.life,people=l.people.map(p=>({...p,ageYears:lifeAge(p),profession:CIVILIAN_PROFESSIONS[p.career][p.specialty],aspiration:PURPOSES[p.purpose],phase:lifeAge(p)<6?'Childhood':lifeAge(p)<18?'Education':lifeAge(p)>=70?'Retired':p.health<35?'Recovering':(citizenById(s,p.id)?.reward[p.career]??0)===0?'Seeking work':'Working'}));
- const pops=Array(25).fill(0);for(const p of people)pops[p.zone-1]++;
+ const l=s.life,people=l.people.map(p=>({...p,ageYears:lifeAge(p),presentation:(p.id>48?p.id-1:p.id)%2===0?"Female":"Male",profession:CIVILIAN_PROFESSIONS[p.career][p.specialty],aspiration:PURPOSES[p.purpose],phase:lifeAge(p)<6?'Childhood':lifeAge(p)<18?'Education':lifeAge(p)>=70?'Retired':p.health<35?'Recovering':(citizenById(s,p.id)?.reward[p.career]??0)===0?'Seeking work':'Working'}));
+ const pops=Array(WORLD_ZONES.length).fill(0);for(const p of people)pops[p.zone-1]++;
  const districts=l.districts.map(d=>{const residents=pops[d.id-1],homes=l.buildings.filter(b=>b.zone===d.id&&b.kind==='house').length+(d.id===5?s.factions.reduce((n,f)=>n+Math.min(f.homes,16),0):0);return {...d,residents,homes,community:d.id===5?'Megacybertropolis':!residents?'Unsettled':homes>=20?'Town':homes>=5?'Village':'Homestead',businesses:l.businesses.filter(b=>!b.closed&&b.zone===d.id).length,foodPrice:regionalPrice('food',d.food,residents)};});
  return {people,districts,buildings:l.buildings.map(b=>({...b,cell:{...b.cell}})),businesses:l.businesses.map(b=>({...b,name:BUSINESS_NAMES[b.kind]})),routes:l.routes.map(r=>({...r,name:TRANSIT_NAMES[r.mode]})),deaths:l.deaths.map(d=>({...d,causeName:DEATH_NAMES[d.cause]})),deathCount:l.deathCount,crimeCount:l.crimeCount,checks:l.checks,failures:l.failures,professionCount:CIVILIAN_PROFESSIONS.reduce((n,r)=>n+r.length,0),simulation_only:true as const,execution_authority:false as const};
 }
 
 const economyDefaults=()=>({ore:12,tools:8,goods:4,health:100,security:50});
-export function createCivilization(seed=314159):CivilizationState {return {curriculum:curriculumEmpty(),life:emptyLife(),ecosystem:createEcosystem(),retirementLedger:[],society:createSociety(),worldMemory:emptyWorldMemory(),utilities:Array.from({length:3},initialUtility),market:initialMarket(),seed:seed>>>0,tick:0,stage:0,stable:0,trade:0,disputes:0,event:0,retirements:0,births:0,factions:Array.from({length:3},()=>({food:24,wood:5,wealth:120,homes:0,knowledge:0,relations:50,...economyDefaults()})),citizens:[]};}
+export function createCivilization(seed=314159):CivilizationState {return {cognition:createCitizenCognition(),curriculum:curriculumEmpty(),life:emptyLife(),ecosystem:createEcosystem(),retirementLedger:[],society:createSociety(),worldMemory:emptyWorldMemory(),utilities:Array.from({length:3},initialUtility),market:initialMarket(),seed:seed>>>0,tick:0,stage:0,stable:0,trade:0,disputes:0,event:0,retirements:0,births:0,factions:Array.from({length:3},()=>({food:24,wood:5,wealth:120,homes:0,knowledge:0,relations:50,...economyDefaults()})),citizens:[]};}
 /** Decision-making for the existing economic owner. Profession is a bias, not
  * a predetermined itinerary. Real simulated inputs and past measured rewards
  * determine which role is viable. No new citizen, currency or external action. */
-export function chooseCivilizationWork(a:CivCitizen,f:CivFaction,pop:number,profession:number,stage:number,random:()=>number):number{
+export function chooseCivilizationWork(a:CivCitizen,f:CivFaction,pop:number,profession:number,stage:number,random:()=>number,constructionAvailable?:boolean):number{
  const p=Math.max(1,pop),shelter=f.homes*3<p,foodDeficit=Math.max(0,Math.min(1,(p*16-f.food)/(p*16))),woodDeficit=Math.max(0,Math.min(1,(24-f.wood)/24));
  const shortage=(v:number,target:number)=>Math.max(0,Math.min(1,(target-v)/target));
  const values=[foodDeficit*5.5,woodDeficit*(shelter?5:2.5),f.homes<Math.max(16,Math.ceil(p/3)+3)?(shelter?5.2:1.8):0,shortage(f.knowledge,Math.max(150,35*(stage+2)**2))*2.4,shortage(f.health,100)*10,shortage(f.goods,Math.max(24,p*4))*2.2,shortage(f.tools,Math.max(20,p*3))*2.5,foodDeficit*4.6,foodDeficit*3.5+shortage(f.ore,32)*1.7,foodDeficit*4.6,shortage(f.security,100)*2.4,shortage(f.wealth,Math.max(50,p*10))*2.2];
- const feasible=[f.food<10000,f.wood<10000,f.wood>=8&&f.homes<Math.max(16,Math.ceil(p/3)+3),f.food>=2&&f.knowledge<10000,f.food>=2&&f.health<100,f.wood>=2&&f.goods<10000,f.ore>=2&&f.wood>=1&&f.tools<10000,f.food<10000,f.food<10000||f.ore<10000,f.food<10000,f.security<100||f.relations<75,f.wealth<9999&&(f.goods>=2||f.food>p*8)];
+ const feasible=[f.food<10000,f.wood<10000,(constructionAvailable??(f.homes<Math.max(16,Math.ceil(p/3)+3)))&&f.wood>=8,f.food>=2&&f.knowledge<10000,f.food>=2&&f.health<100,f.wood>=2&&f.goods<10000,f.ore>=2&&f.wood>=1&&f.tools<10000,f.food<10000,f.food<10000||f.ore<10000,f.food<10000,f.security<100||f.relations<75,f.wealth<9999&&(f.goods>=2||f.food>p*8)];
  const emergency=f.food<p*2?[0,7,8,9]:shelter&&f.wood<8?[1]:shelter&&f.wood>=8&&f.homes<Math.max(16,Math.ceil(p/3)+3)?[2]:f.health<65&&f.food>=2?[4]:null;
  const legal=Array.from({length:ROLE_COUNT},(_,i)=>i).filter(i=>feasible[i]&&(!emergency||emergency.includes(i)));
  const pool=legal.length?legal:Array.from({length:ROLE_COUNT},(_,i)=>i).filter(i=>feasible[i]);
@@ -1134,21 +1448,43 @@ export function chooseCivilizationWork(a:CivCitizen,f:CivFaction,pop:number,prof
  if(!emergency&&unit()<.12)return scored[Math.floor(unit()*Math.min(4,scored.length))].i;
  return scored[0].i;
 }
+/** One owned commuter car per living identity; trades settle entirely in existing simulation credits. */
+export function settleCitizenVehicle(s:CivilizationState,id:number,generation:number,action:'buy'|'sell'){
+ const a=s.citizens.find(v=>v.id===id&&v.generation===generation),p=s.life.people.find(v=>v.id===id&&v.generation===generation);
+ if(!a||!p||lifeAge(p)<18||p.health<35)return false;
+ const f=s.factions[a.faction],price=12;
+ if(action==='buy'&&!a.vehicle&&a.wallet>=price+4&&f.goods>=3&&f.wealth<=10000-price){a.wallet-=price;f.wealth+=price;f.goods-=3;a.vehicle=1;observeSettlement(s.society,a.faction,'trade',price,true);return true;}
+ if(action==='sell'&&a.vehicle===1&&f.wealth>=8&&a.wallet<=9992&&f.goods<=9997){a.wallet+=8;f.wealth-=8;f.goods+=3;a.vehicle=0;observeSettlement(s.society,a.faction,'trade',8,true);return true;}
+ return false;
+}
 export function stepCivilization(s:CivilizationState){
- if(s.tick>=1000000000)return;const random=rng((s.seed^Math.imul(s.tick+1,0x9e3779b9))>>>0);s.tick++;regenerateZones(s);
+ if(s.tick>=1000000000)return;
+ const creditTotal=()=>s.factions.reduce((n,f)=>n+f.wealth,0)+s.citizens.reduce((n,a)=>n+a.wallet,0)+s.life.districts.reduce((n,d)=>n+d.treasury,0)+s.life.businesses.reduce((n,b)=>n+b.capital,0);
+ const creditsBefore=creditTotal(),investmentBefore=s.utilities.reduce((n,u)=>n+u.investmentCredits,0);
+ const random=rng((s.seed^Math.imul(s.tick+1,0x9e3779b9))>>>0);s.tick++;regenerateZones(s);
  const clamp=(v:number,max=10000)=>Math.max(0,Math.min(max,Math.round(v)));
- const add=(f:number,adult=false)=>{const id=s.life.nextId;if(!isCitizenId(id))return;s.life.nextId=id+1===48?49:id+1;const skill=40+Math.floor(random()*45);const index=s.citizens.filter(a=>a.faction===f).length;const work=ROLE_ROSTER[index%ROLE_ROSTER.length];const parent=s.citizens.filter(a=>a.faction===f).sort((a,b)=>b.arenaFitness-a.arenaFitness||b.skill-a.skill||a.id-b.id)[0];const skills=parent?parent.skills.map(v=>Math.floor(v*.55)):roleArray();skills[work]=Math.max(skill,skills[work]);s.births=Math.min(1e9,s.births+1);s.citizens.push({id,faction:f,x:Math.round((f===0?.12:f===1?.72:.29)*1000+random()*90),y:Math.round(640+random()*130),skill,work,reward:roleArray(),visits:roleArray(),skills,wallet:0,generation:parent?Math.min(1e9,parent.generation+1):0,parent:parent?.id??-1,arenaRounds:0,arenaWins:0,arenaFailures:0,arenaFitness:0,arenaPolicyScores:parent?parent.arenaPolicyScores.map(v=>Math.floor(v*.65)):Array(5).fill(0),arenaPolicyVisits:Array(5).fill(0),...courseDefaults()});s.life.people.push(makeLife(s.citizens[s.citizens.length-1],s.tick,adult));};
+ const add=(f:number,adult=false)=>{const id=s.life.nextId;if(!isCitizenId(id))return;s.life.nextId=id+1===48?49:id+1;const skill=40+Math.floor(random()*45);const index=s.citizens.filter(a=>a.faction===f).length;const work=ROLE_ROSTER[index%ROLE_ROSTER.length];const parent=s.citizens.filter(a=>a.faction===f).sort((a,b)=>b.skill-a.skill||a.id-b.id)[0];const skills=parent?parent.skills.map(v=>Math.floor(v*.55)):roleArray();skills[work]=Math.max(skill,skills[work]);s.births=Math.min(1e9,s.births+1);s.citizens.push({id,faction:f,x:Math.round((f===0?.12:f===1?.72:.29)*1000+random()*90),y:Math.round(640+random()*130),skill,work,reward:roleArray(),visits:roleArray(),skills,wallet:0,generation:parent?Math.min(1e9,parent.generation+1):0,parent:parent?.id??-1,arenaRounds:0,arenaWins:0,arenaFailures:0,arenaFitness:0,arenaPolicyScores:parent?parent.arenaPolicyScores.map(v=>Math.floor(v*.65)):Array(5).fill(0),arenaPolicyVisits:Array(5).fill(0),...courseDefaults()});s.life.people.push(makeLife(s.citizens[s.citizens.length-1],s.tick,adult));};
  if(s.tick===1&&s.citizens.length===0)for(let f=0;f<3;f++){add(f,true);add(f,true);}
- const mastered=curriculumMasteredIdentities(s),people=new Map(s.life.people.map(p=>[p.id,p]));const counts=[0,0,0];const pops=s.factions.map((_,i)=>s.citizens.filter(a=>a.faction===i).length);
+ const mastered=curriculumMasteredIdentities(s),people=new Map(s.life.people.map(p=>[p.id,p]));const counts=[0,0,0],residentCounts=Array(WORLD_ZONES.length).fill(0) as number[],houseCounts=Array(WORLD_ZONES.length).fill(0) as number[];const pops=s.factions.map((_,i)=>s.citizens.filter(a=>a.faction===i).length);
+ for(const p of s.life.people)residentCounts[p.zone-1]++;
+ for(const b of s.life.buildings)if(b.kind==='house')houseCounts[b.zone-1]++;
  for(const a of s.citizens){const f=s.factions[a.faction],pop=pops[a.faction],index=counts[a.faction]++;const r=rng((s.seed^Math.imul(a.id+1,0x85ebca6b)^Math.imul(s.tick,0xc2b2ae35))>>>0);
-  const person=people.get(a.id);if(!person||lifeAge(person)<18||lifeAge(person)>=70||person.health<35){a.reward[a.work]=0;continue;}const localRoles=WORLD_ZONES[person.zone-1].roles as readonly number[],profession=localRoles.includes(person.career)||person.zone===5?person.career:localRoles[a.id%localRoles.length],action=chooseCivilizationWork(a,f,pop,profession,s.stage,r);
+  const person=people.get(a.id);if(!person||lifeAge(person)<18||lifeAge(person)>=70||person.health<35){a.reward[a.work]=0;continue;}const localRoles=WORLD_ZONES[person.zone-1].roles as readonly number[],profession=localRoles.includes(person.career)||person.zone===5?person.career:localRoles[a.id%localRoles.length],localResidents=residentCounts[person.zone-1],
+  localHomes=person.zone===5?Math.min(16,f.homes):houseCounts[person.zone-1],
+  constructionAvailable=person.zone===5?f.homes<16:f.tools>0&&localHomes*3<localResidents+3,
+  action=chooseCivilizationWork(a,f,pop,profession,s.stage,r,constructionAvailable);
   const u=s.utilities[a.faction],industrial=action===5||action===6;
   const normalYield=1+Math.floor((a.skills[action]||Math.floor(a.skill/2))/35)+Number(f.tools>=4)+Number((action===3||action===5||action===6)&&mastered.has(a.id+':'+a.generation));
   const weather=sampleZoneWeather(s.tick,person.zone);const effective=Math.max(0,Math.floor(normalYield*person.health/100*(weather.kind===3?.65:1)));const yieldAmount=industrial&&u.demand>0?Math.floor(effective*u.served/u.demand):effective;let gain=0;
   const beforeWork={food:f.food,wood:f.wood,ore:f.ore,tools:f.tools,goods:f.goods,wealth:f.wealth};
   if(action===0){const n=harvestZone(s,"food",person.zone===5?7:person.zone,yieldAmount*4,10000-f.food,person.zone!==5);f.food+=n;gain=n?80:0;}
   if(action===1){const n=harvestZone(s,"wood",person.zone===5?4:person.zone,yieldAmount*3,10000-f.wood,person.zone!==5);f.wood+=n;gain=n?80:0;}
-  if(action===2&&f.wood>=8&&f.homes<Math.max(16,Math.ceil(pop/3)+3)){f.wood-=8;f.homes++;s.ecosystem.building=Math.min(1e9,s.ecosystem.building+1);ecoEvent(s,{tick:s.tick,kind:"construction",faction:a.faction,value:f.homes});if(f.tools>0)f.tools--;gain=90;}
+  if(action===2){
+   if(person.zone===5&&f.wood>=8&&f.homes<16){f.wood-=8;f.homes++;s.ecosystem.building=plus(s.ecosystem.building);ecoEvent(s,{tick:s.tick,kind:"construction",faction:a.faction,value:f.homes});if(f.tools>0)f.tools--;gain=90;}
+   else if(person.zone!==5){
+    if(localHomes*3<localResidents+3&&buildDistrict(s,person.zone,a.faction,'house')){houseCounts[person.zone-1]++;ecoEvent(s,{tick:s.tick,kind:"construction",faction:a.faction,value:houseCounts[person.zone-1]});gain=90;}
+   }
+  }
   if(action===3&&f.food>=2){f.food-=2;const before=f.knowledge;f.knowledge=clamp(f.knowledge+yieldAmount);if(f.knowledge>before){s.ecosystem.research=Math.min(1e9,s.ecosystem.research+f.knowledge-before);if(Math.floor(before/50)!==Math.floor(f.knowledge/50))ecoEvent(s,{tick:s.tick,kind:"research",faction:a.faction,value:f.knowledge});}gain=f.knowledge>before?75:0;}
   if(action===4&&f.food>=2){f.food-=2;f.health=clamp(f.health+yieldAmount*3,100);gain=75;}
   if(action===5&&yieldAmount>0&&f.wood>=2&&f.goods<10000){f.wood-=2;f.goods=clamp(f.goods+Math.min(2,yieldAmount));gain=80;}
@@ -1166,12 +1502,12 @@ export function stepCivilization(s:CivilizationState){
  }
  let healthy=true;for(let i=0;i<3;i++){const f=s.factions[i],pop=pops[i];const spoiled=s.tick%12===0?Math.floor(Math.max(0,f.food-pop*8)*.12):0;f.food-=spoiled;s.life.districts[4].lostFood=plus(s.life.districts[4].lostFood,spoiled);f.health=clamp(f.health-(f.food<pop*2?3:1),100);f.security=clamp(f.security-1,100);if(f.food<pop*2||f.homes*3<pop)healthy=false;if(s.tick%120===0){
    const u=s.utilities[i], service=(u.waterDemand===0||u.waterServed/u.waterDemand>=.65)&&(u.demand===0||u.served/u.demand>=.65);
-   const room=f.homes*3>pop,provision=f.food>pop*10+5&&f.health>=55;
+   const room=s.life.people.some(p=>{if(citizenById(s,p.id)?.faction!==i||p.partner<0)return false;const localHomes=p.zone===5?s.factions.reduce((n,f)=>n+Math.min(16,f.homes),0):s.life.buildings.filter(b=>b.zone===p.zone&&b.kind==="house").length;return localHomes*3>s.life.people.filter(q=>q.zone===p.zone).length;}),provision=f.food>pop*10+5&&f.health>=55;
    // This is a byte budget for opt-in persistence, not an identity count. Reserve room for the other academy modules.
    const budget=checkpointStatus!=="storage_error"&&checkpointStatus!=="invalid_or_over_budget"&&JSON.stringify(packCivilization(s)).length+8192<WORLD_CHECKPOINT_CHAR_BUDGET*.7;
    if(!budget)s.ecosystem.growthHold='Checkpoint byte headroom exhausted; existing citizens retained';
    else if(!room||!provision||!service)s.ecosystem.growthHold='Births depend on housing, health, supplies and utility service';
-   else if(pop>=2){const family=s.citizens.filter(a=>{const p=people.get(a.id);return a.faction===i&&p&&lifeAge(p)>=18&&lifeAge(p)<60&&p.health>=70&&p.partner>=0&&people.get(p.partner)?.health!>=70;}).sort((a,b)=>a.id-b.id);if(!family.length)continue;const parent=family[Math.floor(s.tick/120)%family.length],peer=citizenById(s,people.get(parent.id)!.partner);if(!peer||peer.faction!==i)continue;const parentLife=people.get(parent.id)!;const localResidents=s.life.people.filter(p=>p.zone===parentLife.zone).length;const localHomes=parentLife.zone===5?s.factions.reduce((n,f)=>n+Math.min(16,f.homes),0):s.life.buildings.filter(b=>b.zone===parentLife.zone&&b.kind==='house').length;if(localResidents>=localHomes*3||parentLife.hunger>8||s.ecosystem.families.some(x=>s.tick-x.tick<1200&&(x.parent===parent.id||x.peer===parent.id||x.parent===peer.id||x.peer===peer.id)))continue;const count=s.citizens.length;add(i);if(s.citizens.length>count){const child=s.citizens[count];child.parent=parent.id;child.generation=Math.min(1e9,Math.max(parent.generation,peer.generation)+1);const childLife=s.life.people[s.life.people.length-1];childLife.generation=child.generation;childLife.zone=people.get(parent.id)!.zone;child.skills=parent.skills.map((v,j)=>Math.round((v+peer.skills[j])*.3));child.skill=Math.max(child.skill,...child.skills);child.skills[child.work]=Math.max(child.skill,child.skills[child.work]);f.food-=5;s.ecosystem.births=Math.min(1e9,s.ecosystem.births+1);s.ecosystem.families.push({child:child.id,generation:child.generation,parent:parent.id,parentGeneration:parent.generation,peer:peer.id,peerGeneration:peer.generation,tick:s.tick});ecoEvent(s,{tick:s.tick,kind:'birth',faction:i,value:s.citizens.length,parent:parent.id,peer:peer.id,child:child.id});s.ecosystem.growthHold='Resource-qualified family growth';}}
+   else if(pop>=2){const family=s.citizens.filter(a=>{const p=people.get(a.id);return a.faction===i&&p&&lifeAge(p)>=18&&lifeAge(p)<60&&p.health>=70&&p.partner>=0&&people.get(p.partner)?.health!>=70;}).sort((a,b)=>a.id-b.id);if(!family.length)continue;const parent=family[Math.floor(s.tick/120)%family.length],peer=citizenById(s,people.get(parent.id)!.partner);if(!peer||peer.faction!==i)continue;const parentLife=people.get(parent.id)!,peerLife=people.get(peer.id);if(!peerLife||peerLife.zone!==parentLife.zone||peerLife.hunger>8||lifeAge(peerLife)<18||lifeAge(peerLife)>=60)continue;const localResidents=s.life.people.filter(p=>p.zone===parentLife.zone).length;const localHomes=parentLife.zone===5?s.factions.reduce((n,f)=>n+Math.min(16,f.homes),0):s.life.buildings.filter(b=>b.zone===parentLife.zone&&b.kind==='house').length;if(localResidents>=localHomes*3||parentLife.hunger>8||s.ecosystem.families.some(x=>s.tick-x.tick<1200&&(x.parent===parent.id||x.peer===parent.id||x.parent===peer.id||x.peer===peer.id)))continue;const count=s.citizens.length;add(i);if(s.citizens.length>count){const child=s.citizens[count];child.parent=parent.id;child.generation=Math.min(1e9,Math.max(parent.generation,peer.generation)+1);const childLife=s.life.people[s.life.people.length-1];childLife.generation=child.generation;childLife.zone=people.get(parent.id)!.zone;child.skills=parent.skills.map((v,j)=>Math.round((v+peer.skills[j])*.3));child.skill=Math.max(child.skill,...child.skills);child.skills[child.work]=Math.max(child.skill,child.skills[child.work]);f.food-=5;s.ecosystem.births=Math.min(1e9,s.ecosystem.births+1);s.ecosystem.families.push({child:child.id,generation:child.generation,parent:parent.id,parentGeneration:parent.generation,peer:peer.id,peerGeneration:peer.generation,tick:s.tick});ecoEvent(s,{tick:s.tick,kind:'birth',faction:i,value:s.citizens.length,parent:parent.id,peer:peer.id,child:child.id});s.ecosystem.growthHold='Resource-qualified family growth';}}
   }}
  for(let i=0;i<3;i++){const f=s.factions[i],industry=s.citizens.filter(a=>a.faction===i&&(a.work===5||a.work===6)).length,prior=s.utilities[i];if(s.stage>=1&&s.tick%48===0){
    const trials=(['water','grid'] as const).map(kind=>compareUtilityExperiment(s,i,pops[i],industry,kind));
@@ -1183,10 +1519,13 @@ export function stepCivilization(s:CivilizationState){
   else if(scarce&&random()<Math.max(.1,.5-(a.security+b.security)/500)){a.relations=clamp(a.relations-7,100);b.relations=clamp(b.relations-7,100);s.disputes=Math.min(1e9,s.disputes+1);s.event=2;}
   else{a.relations=clamp(a.relations+3,100);b.relations=clamp(b.relations+3,100);s.event=3;}}
  // Rotate payroll so early roster positions cannot monopolize the treasury.
- for(let i=0;i<s.citizens.length;i++){const a=s.citizens[(i+s.tick)%s.citizens.length],f=s.factions[a.faction];if(a.reward[a.work]>0&&f.wealth>0&&a.wallet<10000){const person=people.get(a.id);const district=person?s.life.districts[person.zone-1]:s.life.districts[4],prior=f.wealth+a.wallet+district.treasury;f.wealth--;const tax=person&&Math.floor((person.income+1)*district.taxRate/100)>Math.floor(person.income*district.taxRate/100)?1:0;a.wallet+=1-tax;district.treasury+=tax;district.taxes=plus(district.taxes,tax);if(person){person.income=plus(person.income);person.tax=plus(person.tax,tax);}observeSettlement(s.society,a.faction,"wage",1,prior===f.wealth+a.wallet+district.treasury);}}
+ for(let i=0;i<s.citizens.length;i++){const a=s.citizens[(i+s.tick)%s.citizens.length],f=s.factions[a.faction];if(a.reward[a.work]>0&&f.wealth>0&&a.wallet<10000&&people.has(a.id)&&lifeAge(people.get(a.id)!)>=18&&lifeAge(people.get(a.id)!)<70&&people.get(a.id)!.health>=35){const person=people.get(a.id);const district=person?s.life.districts[person.zone-1]:s.life.districts[4],prior=f.wealth+a.wallet+district.treasury;f.wealth--;const tax=person&&Math.floor((person.income+1)*district.taxRate/100)>Math.floor(person.income*district.taxRate/100)?1:0;a.wallet+=1-tax;district.treasury+=tax;district.taxes=plus(district.taxes,tax);if(person){person.income=plus(person.income);person.tax=plus(person.tax,tax);}observeSettlement(s.society,a.faction,"wage",1,prior===f.wealth+a.wallet+district.treasury);}}
  // Citizens spend one local credit on available goods; treasury receives the credit.
  if(s.tick%12===0)for(const a of s.citizens){if(people.get(a.id)?.zone!==5)continue;const f=s.factions[a.faction];const price=regionalPrice("goods",f.goods,pops[a.faction]);if(a.wallet>=price&&f.goods>0&&f.wealth<=10000-price){const prior=f.wealth+a.wallet,goods=f.goods;a.wallet-=price;f.goods--;f.wealth+=price;observeSettlement(s.society,a.faction,"retail",price,prior===f.wealth+a.wallet&&goods===f.goods+1);}}
- stepCivicLife(s,random);stepWorldCurriculum(s);
+ stepCivicLife(s,random);stepCitizenCognition(s);stepWorldCurriculum(s);
+ // Investment explicitly consumes simulated credits; all other money movement must conserve them.
+ if(s.tick%24===0&&s.citizens.length){for(let i=0;i<Math.min(3,s.citizens.length);i++){const a=s.citizens[(Math.floor(s.tick/24)*3+i)%s.citizens.length];if(a.vehicle&&a.wallet<6)settleCitizenVehicle(s,a.id,a.generation,'sell');else if(!a.vehicle&&a.wallet>=24&&s.factions[a.faction].goods>=12)settleCitizenVehicle(s,a.id,a.generation,'buy');}}
+ lifeCheck(s.life,creditsBefore===creditTotal()+s.utilities.reduce((n,u)=>n+u.investmentCredits,0)-investmentBefore);
  s.stable=healthy?Math.min(100000,s.stable+1):0;const knowledge=s.factions.reduce((n,f)=>n+f.knowledge,0),homes=s.factions.reduce((n,f)=>n+f.homes,0);
  if(s.stage<3&&s.stable>=20*(s.stage+1)&&knowledge>=35*(s.stage+1)**2&&homes>=3*(s.stage+1)){s.stage++;s.stable=0;}
  const pressure=(s.factions.some((f,i)=>f.food<pops[i]*2)||s.life.people.some(p=>p.hunger>20)?1:0)|(s.utilities.some(u=>u.waterServed<u.waterDemand)?2:0)|(s.utilities.some(u=>u.served<u.demand)?4:0);if(pressure!==s.ecosystem.pressure){const added=pressure&~s.ecosystem.pressure,recovered=s.ecosystem.pressure&~pressure;if(added)ecoEvent(s,{tick:s.tick,kind:'shortage',faction:0,value:added});if(recovered)ecoEvent(s,{tick:s.tick,kind:'recovery',faction:0,value:recovered});s.ecosystem.pressure=pressure;}closeSocietyTick(s.society,s.tick,pressure,s.stage,s.event,s.citizens);
@@ -1208,6 +1547,7 @@ function restoreCivilization(v:any):CivilizationState|undefined{
  for(const f of v.factions)if(!f||!['food','wood','wealth','knowledge','ore','tools','goods'].every(k=>validRecord(f[k],10000))||!validRecord(f.homes,10000)||!validRecord(f.relations,100)||!validRecord(f.health,100)||!validRecord(f.security,100))return;
  for(let i=0;i<v.citizens.length;i++){const a=v.citizens[i];if(!a||!isCitizenId(a.id)||(i>0&&a.id<=v.citizens[i-1].id)||!validRecord(a.faction,2)||!validRecord(a.x,1000)||!validRecord(a.y,1000)||!validRecord(a.skill,100)||!validRecord(a.work,ROLE_COUNT-1)||!validRecords(a.reward,ROLE_COUNT,100)||!validRecords(a.visits,ROLE_COUNT,64)||!validRecords(a.skills,ROLE_COUNT,100)||!validRecord(a.wallet,10000)||!validRecord(a.generation,1e9)||!(a.parent===-1||isCitizenId(a.parent))||!validRecord(a.arenaRounds,1e9)||!validRecord(a.arenaWins,a.arenaRounds)||!validRecord(a.arenaFailures,3)||!validRecord(a.arenaFitness,100)||!validRecords(a.arenaPolicyScores,5,100)||!validRecords(a.arenaPolicyVisits,5,64)||!validRecord(a.xp,1e9)||!validRecords(a.courseRounds,CITIZEN_COURSES.length,1e9)||!validRecords(a.courseScores,COURSE_POLICIES,100)||!validRecords(a.courseVisits,COURSE_POLICIES,64))return;}
  if(v.life===undefined&&(v.tick>0&&v.citizens.length<6||v.citizens.some((a:CivCitizen,i:number)=>a.id!==(i>=48?i+1:i))))return;
+ if(v.life?.districts&&v.ecosystem?.zones&&v.life.districts.length!==v.ecosystem.zones.length)return; // reject mixed-version checkpoint
  const life=restoreLife(v.life,v.citizens,v.tick);if(!life)return;
  const known=(id:number,generation:number)=>isCitizenId(id)&&id<life.nextId&&((citizenById(v,id)?.generation??1e9)>=generation);
  const extension=restoreRegionalExtension(v.utilities,v.market),ecosystem=restoreEcosystem(v.ecosystem,v.tick);if(!extension||!ecosystem)return;
@@ -1228,16 +1568,19 @@ function restoreCivilization(v:any):CivilizationState|undefined{
   ledger.push({sequence,tick,id,generation,faction,work,rounds,wins,fitness,score,parent,parentGeneration});
  }
  const curriculum=restoreWorldCurriculum(v.curriculum,v.tick,life);if(!curriculum)return;
- return {...extension,curriculum,life,ecosystem,retirementLedger:ledger,worldMemory,society,seed:v.seed,tick:v.tick,stage:v.stage,stable:v.stable,trade:v.trade,disputes:v.disputes,event:v.event,retirements:v.retirements,births:v.births,factions:v.factions.map((f:CivFaction)=>({food:f.food,wood:f.wood,wealth:f.wealth,homes:f.homes,knowledge:f.knowledge,relations:f.relations,ore:f.ore,tools:f.tools,goods:f.goods,health:f.health,security:f.security})),citizens:v.citizens.map((a:CivCitizen)=>({id:a.id,faction:a.faction,x:a.x,y:a.y,skill:a.skill,work:a.work,reward:a.reward.slice(),visits:a.visits.slice(),skills:a.skills.slice(),wallet:a.wallet,generation:a.generation,parent:a.parent,arenaRounds:a.arenaRounds,arenaWins:a.arenaWins,arenaFailures:a.arenaFailures,arenaFitness:a.arenaFitness,arenaPolicyScores:a.arenaPolicyScores.slice(),arenaPolicyVisits:a.arenaPolicyVisits.slice(),xp:a.xp,courseRounds:a.courseRounds.slice(),courseScores:a.courseScores.slice(),courseVisits:a.courseVisits.slice()}))};
+ const cognition=restoreCitizenCognition(v.cognition,life,v.births,v.tick);if(!cognition)return;
+ return {...extension,cognition,curriculum,life,ecosystem,retirementLedger:ledger,worldMemory,society,seed:v.seed,tick:v.tick,stage:v.stage,stable:v.stable,trade:v.trade,disputes:v.disputes,event:v.event,retirements:v.retirements,births:v.births,factions:v.factions.map((f:CivFaction)=>({food:f.food,wood:f.wood,wealth:f.wealth,homes:f.homes,knowledge:f.knowledge,relations:f.relations,ore:f.ore,tools:f.tools,goods:f.goods,health:f.health,security:f.security})),citizens:v.citizens.map((a:CivCitizen)=>({id:a.id,faction:a.faction,x:a.x,y:a.y,skill:a.skill,work:a.work,reward:a.reward.slice(),visits:a.visits.slice(),skills:a.skills.slice(),wallet:a.wallet,vehicle:a.vehicle===1?1:0,generation:a.generation,parent:a.parent,arenaRounds:a.arenaRounds,arenaWins:a.arenaWins,arenaFailures:a.arenaFailures,arenaFitness:a.arenaFitness,arenaPolicyScores:a.arenaPolicyScores.slice(),arenaPolicyVisits:a.arenaPolicyVisits.slice(),xp:a.xp,courseRounds:a.courseRounds.slice(),courseScores:a.courseScores.slice(),courseVisits:a.courseVisits.slice()}))};
 }
-function packCivilization(s:CivilizationState){return {v:6,curriculum:s.curriculum,life:s.life,eco:s.ecosystem,rl:s.retirementLedger.map(a=>[a.sequence,a.tick,a.id,a.generation,a.faction,a.work,a.rounds,a.wins,a.fitness,a.score,a.parent,a.parentGeneration]),u:s.utilities,m:s.market,wm:packWorldMemory(s.worldMemory),sc:packSociety(s.society),cc:packCivic(s.society.civic),h:[s.seed,s.tick,s.stage,s.stable,s.trade,s.disputes,s.event,s.retirements,s.births],f:s.factions.map(a=>[a.food,a.wood,a.wealth,a.homes,a.knowledge,a.relations,a.ore,a.tools,a.goods,a.health,a.security]),a:s.citizens.map(a=>[a.id,a.faction,a.x,a.y,a.skill,a.work,...a.reward,...a.visits,...a.skills,a.wallet,a.generation,a.parent,a.arenaRounds,a.arenaWins,a.arenaFailures,a.arenaFitness,...a.arenaPolicyScores,...a.arenaPolicyVisits,a.xp,...a.courseRounds,...a.courseScores,...a.courseVisits])};}
+function packCivilization(s:CivilizationState){return {v:6,cg:s.cognition,cars:s.citizens.filter(a=>a.vehicle===1).map(a=>[a.id,a.generation]),curriculum:s.curriculum,life:s.life,eco:s.ecosystem,rl:s.retirementLedger.map(a=>[a.sequence,a.tick,a.id,a.generation,a.faction,a.work,a.rounds,a.wins,a.fitness,a.score,a.parent,a.parentGeneration]),u:s.utilities,m:s.market,wm:packWorldMemory(s.worldMemory),sc:packSociety(s.society),cc:packCivic(s.society.civic),h:[s.seed,s.tick,s.stage,s.stable,s.trade,s.disputes,s.event,s.retirements,s.births],f:s.factions.map(a=>[a.food,a.wood,a.wealth,a.homes,a.knowledge,a.relations,a.ore,a.tools,a.goods,a.health,a.security]),a:s.citizens.map(a=>[a.id,a.faction,a.x,a.y,a.skill,a.work,...a.reward,...a.visits,...a.skills,a.wallet,a.generation,a.parent,a.arenaRounds,a.arenaWins,a.arenaFailures,a.arenaFitness,...a.arenaPolicyScores,...a.arenaPolicyVisits,a.xp,...a.courseRounds,...a.courseScores,...a.courseVisits])};}
 function unpackCivilization(v:any):CivilizationState|undefined{
  if(!v||![1,2,3,4,5,6].includes(v.v)||!Array.isArray(v.h)||v.h.length!==(v.v>=3?9:7)||!Array.isArray(v.f)||v.f.length!==3||!v.f.every((a:any)=>Array.isArray(a)&&a.length===(v.v===1?6:11))||!Array.isArray(v.a)||!v.a.every((a:any)=>Array.isArray(a)&&a.length===(v.v===1?14:v.v===2?43:v.v===3?59:60+CITIZEN_COURSES.length+2*COURSE_POLICIES)))return;
  const [seed,tick,stage,stable,trade,disputes,event,retirements=0,births=v.a.length]=v.h;
  if(v.v===1&&v.a.some((a:any)=>!validRecord(a[5],3)||!validRecords(a.slice(6,10),4,100)||!validRecords(a.slice(10,14),4,64)))return;
  const pad=(a:number[])=>[...a,...Array(ROLE_COUNT-a.length).fill(0)];
+ const cars=new Set<string>();
+ if(v.cars!==undefined){if(!Array.isArray(v.cars)||v.cars.length>v.a.length)return;for(const row of v.cars){if(!Array.isArray(row)||row.length!==2||!Number.isInteger(row[0])||!Number.isInteger(row[1])||!v.a.some((a:number[])=>a[0]===row[0]&&(v.v>=3?a[43]:0)===row[1]))return;const key=row.join(':');if(cars.has(key))return;cars.add(key);}}
  if(v.v>=5&&v.life===undefined||v.v===6&&v.curriculum===undefined)return;
- return restoreCivilization({curriculum:v.v>=6?v.curriculum:undefined,life:v.life,ecosystem:v.eco,retirementLedger:v.rl,worldMemory:v.wm,society:v.sc,civic:v.cc,utilities:v.u,market:v.m,seed,tick,stage,stable,trade,disputes,event,retirements,births,factions:v.f.map(([food,wood,wealth,homes,knowledge,relations,ore,tools,goods,health,security]:number[])=>({food,wood,wealth,homes,knowledge,relations,...(v.v===1?economyDefaults():{ore,tools,goods,health,security})})),citizens:v.a.map((a:number[])=>({id:a[0],faction:a[1],x:a[2],y:a[3],skill:a[4],work:a[5],reward:v.v===1?pad(a.slice(6,10)):a.slice(6,18),visits:v.v===1?pad(a.slice(10,14)):a.slice(18,30),skills:v.v===1?Array.from({length:ROLE_COUNT},(_,i)=>i===a[5]?a[4]:0):a.slice(30,42),wallet:v.v===1?0:a[42],generation:v.v>=3?a[43]:0,parent:v.v>=3?a[44]:-1,arenaRounds:v.v>=3?a[45]:0,arenaWins:v.v>=3?a[46]:0,arenaFailures:v.v>=3?a[47]:0,arenaFitness:v.v>=3?a[48]:0,arenaPolicyScores:v.v>=3?a.slice(49,54):Array(5).fill(0),arenaPolicyVisits:v.v>=3?a.slice(54,59):Array(5).fill(0),...(v.v>=4?{xp:a[59],courseRounds:a.slice(60,60+CITIZEN_COURSES.length),courseScores:a.slice(60+CITIZEN_COURSES.length,60+CITIZEN_COURSES.length+COURSE_POLICIES),courseVisits:a.slice(60+CITIZEN_COURSES.length+COURSE_POLICIES)}:courseDefaults())}))});
+ return restoreCivilization({cognition:v.cg,curriculum:v.v>=6?v.curriculum:undefined,life:v.life,ecosystem:v.eco,retirementLedger:v.rl,worldMemory:v.wm,society:v.sc,civic:v.cc,utilities:v.u,market:v.m,seed,tick,stage,stable,trade,disputes,event,retirements,births,factions:v.f.map(([food,wood,wealth,homes,knowledge,relations,ore,tools,goods,health,security]:number[])=>({food,wood,wealth,homes,knowledge,relations,...(v.v===1?economyDefaults():{ore,tools,goods,health,security})})),citizens:v.a.map((a:number[])=>({id:a[0],faction:a[1],x:a[2],y:a[3],skill:a[4],work:a[5],reward:v.v===1?pad(a.slice(6,10)):a.slice(6,18),visits:v.v===1?pad(a.slice(10,14)):a.slice(18,30),skills:v.v===1?Array.from({length:ROLE_COUNT},(_,i)=>i===a[5]?a[4]:0):a.slice(30,42),wallet:v.v===1?0:a[42],vehicle:cars.has(a[0]+':'+(v.v>=3?a[43]:0))?1:0,generation:v.v>=3?a[43]:0,parent:v.v>=3?a[44]:-1,arenaRounds:v.v>=3?a[45]:0,arenaWins:v.v>=3?a[46]:0,arenaFailures:v.v>=3?a[47]:0,arenaFitness:v.v>=3?a[48]:0,arenaPolicyScores:v.v>=3?a.slice(49,54):Array(5).fill(0),arenaPolicyVisits:v.v>=3?a.slice(54,59):Array(5).fill(0),...(v.v>=4?{xp:a[59],courseRounds:a.slice(60,60+CITIZEN_COURSES.length),courseScores:a.slice(60+CITIZEN_COURSES.length,60+CITIZEN_COURSES.length+COURSE_POLICIES),courseVisits:a.slice(60+CITIZEN_COURSES.length+COURSE_POLICIES)}:courseDefaults())}))});
 }
 
 // Checkpoint ownership is document-local; compare-before-write detects observed
@@ -1436,7 +1779,7 @@ export function createBackgroundCurriculum(bank:ThemeLearningSession,seed:number
   const random=rng(seed), jobs:{name:string;run:()=>void}[]=[];
   const add=(name:string,make:()=>{step:(dt?:number)=>unknown})=>{let g:ReturnType<typeof make>|undefined;const referee=createSimulationReferee();jobs.push({name,run:()=>{referee.guard(()=>{g??=make();void g.step(.1);});}});};
   jobs.push({name:'TIC-TAC-TOE',run:()=>bank.ticTacToe.practice(random)});
-  add('LIGHTCYCLES',()=>createLightcycleArena(50,32,seed^1,6,bank,true,true));
+  add('LIGHTCYCLES',()=>{const arena=createLightcycleArena(50,32,seed^1,6,bank,true,true);worldArenaInstances.set(bank,arena);return {step:()=>{const end=performance.now()+1.25;for(let i=0;i<8&&performance.now()<end;i++)arena.step();}};});
   add('GRID BUGS',()=>createPacGame(seed^2,bank.pacman,bank.riders,undefined,bank.gridBugs));
   add('CHESS',()=>createChessGame(seed^3,bank.chess));
   add('CHECKERS',()=>createDraughtsGame(seed^4,bank.draughts));
@@ -1479,6 +1822,11 @@ export function themeLearningSummary(bank?: ThemeLearningSession) {
 }
 export type ThemeLearningSummary=ReturnType<typeof themeLearningSummary>;
 let latestLearning=themeLearningSummary();
+const worldArenaInstances=new WeakMap<ThemeLearningSession,ReturnType<typeof createLightcycleArena>>();
+export function getWorldArenaSnapshot(bank=latestLearningBank){
+ const a=bank&&worldArenaInstances.get(bank);if(!a)return null;
+ return {cols:a.cols,rows:a.rows,tick:a.ticks,round:a.round,winner:a.winner,cells:Array.from(a.cells),riders:a.riders.map(r=>({...r}))};
+}
 let latestLearningBank:ThemeLearningSession|undefined;
 let learningEraseEpoch=0;
 let retainedLearningBank:ThemeLearningSession|undefined;
@@ -1543,7 +1891,7 @@ export function citizenNavigationPractice(a:Pick<CivCitizen,'courseRounds'|'cour
  for(let i=0;i<n;i++){const k=offset+i,v=a.courseVisits[k]||0,r=a.courseScores[k]||0;if(v>=3&&(policy<0||r>score||(r===score&&v>visits))){policy=i;score=r;visits=v;}}
  return {rounds:a.courseRounds[1]||0,policy,score,visits};
 }
-export function getCivilizationVisualSnapshot(){const s=latestLearningBank?.civilization;return {society:societySnapshot(s?.society??createSociety(),s?.citizens??[]),curriculum:getWorldCurriculumSnapshot(),htp:getHtpSnapshot(),portal:getWorldTronTransfers(),tick:s?.tick??0,stage:s?.stage??0,homes:s?s.factions.map(f=>f.homes):[0,0,0],citizens:s?s.citizens.map(({id,faction,x,y,work,skills,wallet,generation,arenaRounds,arenaWins,arenaFitness,xp,courseRounds,courseScores,courseVisits},i)=>({id,faction,x,y,work,homeZone:s.life.people[i]?.zone??5,skill:skills[work],wallet,generation,arenaRounds,arenaWins,arenaFitness,xp,level:1+Math.min(99,Math.floor(Math.sqrt(xp/10))),courseRounds:courseRounds.slice(),navigationPractice:citizenNavigationPractice({courseRounds,courseScores,courseVisits})})):[],economy:s?s.factions.map(f=>({...f})):[],trade:s?.trade??0,disputes:s?.disputes??0,births:s?.births??0,retirements:s?.retirements??0,retirementLedger:s?.retirementLedger.map(a=>({...a}))??[],infrastructure:s?getRegionalInfrastructure(s):null,memory:getWorldMemorySummary(),ecosystem:s?getWorldEcosystem(s):null,civicLife:s?getCivicLifeSnapshot(s):null};}
+export function getCivilizationVisualSnapshot(){const s=latestLearningBank?.civilization;return {society:societySnapshot(s?.society??createSociety(),s?.citizens??[]),curriculum:getWorldCurriculumSnapshot(),htp:getHtpSnapshot(),portal:getWorldTronTransfers(),tick:s?.tick??0,stage:s?.stage??0,homes:s?s.factions.map(f=>f.homes):[0,0,0],citizens:s?s.citizens.map(({id,faction,x,y,work,skills,wallet,vehicle,generation,arenaRounds,arenaWins,arenaFitness,xp,courseRounds,courseScores,courseVisits},i)=>({id,faction,x,y,work,homeZone:s.life.people[i]?.zone??5,career:s.life.people[i]?.career??work,selfModel:citizenSelfView(s.life.people[i],s.cognition.minds[i]),cognitiveGoal:s.cognition.minds[i]?.id===id?s.cognition.minds[i].goal:undefined,cognitivePeer:s.cognition.minds[i]?.id===id?s.cognition.minds[i].peer:undefined,skill:skills[work],wallet,vehicle:vehicle===1?1:0,generation,arenaRounds,arenaWins,arenaFitness,xp,level:1+Math.min(99,Math.floor(Math.sqrt(xp/10))),courseRounds:courseRounds.slice(),navigationPractice:citizenNavigationPractice({courseRounds,courseScores,courseVisits})})):[],economy:s?s.factions.map(f=>({...f})):[],trade:s?.trade??0,disputes:s?.disputes??0,births:s?.births??0,retirements:s?.retirements??0,retirementLedger:s?.retirementLedger.map(a=>({...a}))??[],infrastructure:s?getRegionalInfrastructure(s):null,memory:getWorldMemorySummary(),ecosystem:s?getWorldEcosystem(s):null,civicLife:s?getCivicLifeSnapshot(s):null};}
 
 export function getThemePracticeWords(storage?:SceneStorage){const bank=latestLearningBank??(storage?loadThemeLearning(storage):undefined);return WORD_FIXTURES.flatMap(([word,clue],i)=>bank?.vocabulary[i]?[{word,clue,observations:bank.vocabulary[i]}]:[]);}
 export function buildSimulationOcrCandidate(storage?:SceneStorage){const bank=latestLearningBank??(storage?loadThemeLearning(storage):undefined);if(!bank)return;const weights=bank.ocr.checkpoint(),rec=bank.languageRecords[3];if(weights.c.some(n=>n<4)||rec.rounds<1)return;return {summary:{game:'OCR / LETTER LAB',rounds:rec.rounds,clears:rec.clears,best:rec.best,level:Math.min(100,1+Math.floor(rec.clears/3))},weights,consent:true};}
@@ -1564,7 +1912,27 @@ export function readMaintenanceWitness(raw:unknown):MaintenanceWitness|undefined
  poison:p&&n(p.checked)&&n(p.suspects)&&p.suspects<=p.checked&&n(p.errors)&&b(p.ok)&&stamp(p.completedAt)?{checked:p.checked,suspects:p.suspects,errors:p.errors,ok:p.ok,completedAt:p.completedAt}:null,
  audit:a&&n(a.attempts)&&n(a.failures)&&a.failures<=a.attempts&&b(a.ok)?{attempts:a.attempts,failures:a.failures,ok:a.ok}:null};
 }
-export interface CognitiveActivity { maintenance?:MaintenanceWitness; coreEntries?:Record<string,{calls:number;lastAt:number}>; diagnostics?:CognitiveDiagnostics; activityEpoch?:string; circuits?:Record<string,CircuitMetric>; memoryOps?:Record<string,number>; sampleCommits?:number|null; organs: Record<string,boolean>; neuronRunning: boolean|null; neuronQueue:number|null; neuronInFlight:number|null; synapesRunning:boolean|null; memory?:Record<string,boolean>; synapesCache?:number|null; mathProfile?:{activity:number|null;exploration:number[]}; receivedAt:number; }
+
+export const THEME_WORKLOAD_NAMES=['Local models','Model downloads','Image generation','World materials','Reference study','Visual library','Avatar evolution','3D meshes','Video generation','Video editing','Vision analysis','World SOBJE','SelfAware','System indexing','System learning','Media study'] as const;
+export const THEME_LEASE_NAMES={study:'Study lease',dl:'DL lease',rem:'REM lease',application:'Application lease'} as const;
+export type ThemeWorkloadMetric={calls:number;active:number;finished:number};
+export type ThemeResourceActivity={lane:keyof typeof THEME_LEASE_NAMES|null;foreground:boolean;foreground_grace:boolean;leases:Record<string,{calls:number;active:number}>};
+export function readThemeWorkloads(raw:unknown):Record<string,ThemeWorkloadMetric>|undefined {
+ if(!raw||typeof raw!=='object')return;
+ const out:Record<string,ThemeWorkloadMetric>={},n=(v:unknown)=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0;
+ for(const k of THEME_WORKLOAD_NAMES){const v=(raw as Record<string,ThemeWorkloadMetric>)[k];if(v&&n(v.calls)&&n(v.active)&&n(v.finished)&&v.finished<=v.calls&&v.active<=v.calls&&v.calls-v.finished===v.active)out[k]={calls:v.calls,active:v.active,finished:v.finished};}
+ return Object.keys(out).length?out:undefined;
+}
+export function readThemeResources(raw:unknown):ThemeResourceActivity|undefined {
+ if(!raw||typeof raw!=='object')return;
+ const v=raw as ThemeResourceActivity,n=(x:unknown)=>typeof x==='number'&&Number.isSafeInteger(x)&&x>=0;
+ if(!(v.lane===null||Object.prototype.hasOwnProperty.call(THEME_LEASE_NAMES,v.lane))||typeof v.foreground!=='boolean'||typeof v.foreground_grace!=='boolean')return;
+ const leases:ThemeResourceActivity['leases']={};
+ for(const k of Object.keys(THEME_LEASE_NAMES)){const r=v.leases?.[k];if(!r||!n(r.calls)||!n(r.active)||r.active>r.calls||(r.active>0)!==(v.lane===k))return;leases[k]={calls:r.calls,active:r.active};}
+ return {lane:v.lane,foreground:v.foreground,foreground_grace:v.foreground_grace,leases};
+}
+
+export interface CognitiveActivity { workloads?:Record<string,ThemeWorkloadMetric>; resources?:ThemeResourceActivity; maintenance?:MaintenanceWitness; coreEntries?:Record<string,{calls:number;lastAt:number}>; diagnostics?:CognitiveDiagnostics; activityEpoch?:string; circuits?:Record<string,CircuitMetric>; memoryOps?:Record<string,number>; sampleCommits?:number|null; organs: Record<string,boolean>; neuronRunning: boolean|null; neuronQueue:number|null; neuronInFlight:number|null; synapesRunning:boolean|null; memory?:Record<string,boolean>; synapesCache?:number|null; mathProfile?:{activity:number|null;exploration:number[]}; receivedAt:number; }
 /** C03: separate transport freshness from the age of a completed diagnostic. No probe execution. */
 export function assessMaintenanceWitness(activity:CognitiveActivity|undefined,now=Date.now()){
  const transport=!!activity&&Number.isFinite(activity.receivedAt)&&now-activity.receivedAt>=-60000&&now-activity.receivedAt<25000;
@@ -1590,7 +1958,31 @@ export function measuredActivity(previous:CognitiveActivity|undefined,current:Co
   for(const [name,metric] of Object.entries(current.circuits??{}))add(name,metric.calls,previous?.circuits?.[name]?.calls,metric.active);
   for(const [name,value] of Object.entries(current.memoryOps??{}))add(name,value,previous?.memoryOps?.[name]);
   if(typeof current.sampleCommits==='number')add('Synapes',current.sampleCommits,previous?.sampleCommits??undefined);
+  for(const [name,metric] of Object.entries(current.workloads??{}))add(name,metric.calls,previous?.workloads?.[name]?.calls,metric.active);
+  for(const [key,metric] of Object.entries(current.resources?.leases??{}))if(key in THEME_LEASE_NAMES)add(THEME_LEASE_NAMES[key as keyof typeof THEME_LEASE_NAMES],metric.calls,previous?.resources?.leases[key]?.calls,metric.active);
+  if(current.coreEntries&&Object.keys(current.coreEntries).length){
+    let count=0;
+    if(comparable&&previous?.coreEntries)for(const [key,v] of Object.entries(current.coreEntries)){const old=previous.coreEntries[key]?.calls;if(typeof old==='number'&&v.calls>=old)count+=v.calls-old;}
+    out.push({name:'CORE entries',count,rate:count/seconds,active:0});
+  }
   return out;
+}
+type WorldWitness=ReturnType<typeof worldObservationChannel.activityWitness>;
+export function measuredWorldActivity(previous:WorldWitness,current:WorldWitness):ActivityPulse[]{
+ if(!current||current.observation.worldPaused)return [];
+ const v=current.observation,p=previous?.observation;
+ const comparable=!!previous&&!!p&&previous.epoch===current.epoch&&!p.worldPaused&&current.receivedAt>previous.receivedAt&&v.tick>=p.tick&&v.activeSeconds>=p.activeSeconds;
+ const seconds=comparable?Math.max(.001,(current.receivedAt-previous!.receivedAt)/1000):1;
+ const out:ActivityPulse[]=[];
+ const add=(name:string,value:number|undefined,old:number|undefined,active=0)=>{if(value===undefined)return;const count=comparable&&typeof old==='number'&&value>=old?value-old:0;out.push({name,count,rate:count/seconds,active});};
+ add('World tick',v.tick,p?.tick);
+ // Moving/traveling are snapshot gauges, not cumulative event counts.
+ for(const [name,active] of [['Citizens moving',v.moving],['Traveling',v.traveling],['Meetings',v.meetings]] as const)out.push({name,count:0,rate:0,active:comparable&&v.tick>p!.tick?active:0});
+ add('Work tasks',v.occupationalTasks,p?.occupationalTasks);
+ add('Research jobs',v.researchJobs,p?.researchJobs);
+ add('Construction',v.ecosystem?.construction,p?.ecosystem?.construction);
+ add('Quests',v.questsCompleted,p?.questsCompleted);
+ return out;
 }
 let liveActivity:CognitiveActivity|undefined;
 export function setThemeCognitiveActivity(value?:CognitiveActivity){liveActivity=value;}
@@ -1655,7 +2047,7 @@ function decodeThemeLearning(text:string):ThemeLearningSession|undefined {
     return session;
   }catch{return undefined;}
 }
-export function forgetThemeLearning(storage:SceneStorage):boolean {try{storage.removeItem(THEME_LEARNING_KEY);checkpointEraseEpoch++;learningEraseEpoch++;clearVerifiedMatrixOcr();htpRetainedKeys.clear();checkpointStatus="not_saved";if(latestLearningBank){latestLearningBank.htp=createHtpState();latestLearningBank.portal=createPortalState();}const s=latestLearningBank?.civilization;if(s){s.worldMemory=emptyWorldMemory();s.society=createSociety();curriculumLeases.delete(s);s.curriculum={...curriculumEmpty(),projects:s.curriculum.projects};worldMemoryContexts.delete(s);}return true;}catch{return false;}}
+export function forgetThemeLearning(storage:SceneStorage):boolean {try{storage.removeItem(THEME_LEARNING_KEY);checkpointEraseEpoch++;learningEraseEpoch++;clearVerifiedMatrixOcr();htpRetainedKeys.clear();checkpointStatus="not_saved";if(latestLearningBank){latestLearningBank.htp=createHtpState();latestLearningBank.portal=createPortalState();}const s=latestLearningBank?.civilization;if(s){s.worldMemory=emptyWorldMemory();s.society=createSociety();for(const mind of s.cognition.minds)delete mind.self;curriculumLeases.delete(s);s.curriculum={...curriculumEmpty(),projects:s.curriculum.projects};worldMemoryContexts.delete(s);}return true;}catch{return false;}}
 
 
 // Scene-only tactical controllers. No agent passport, API, filesystem or logging.
@@ -1891,7 +2283,7 @@ export function createScene(c: Ctx, id: ThemeSceneId, w: number, h: number, seed
       else for(let k=0;k<5;k++)dot(c,x+wind+Math.cos(k*2.4)*r*.53,y-r*1.7+Math.sin(k*2.4)*r*.42,r*(.52+k*.03),palette[k%3]);
     }
     const hill=(base:number,amp:number,color:string,offset:number)=>{c.fillStyle=color;c.beginPath();c.moveTo(0,h);c.lineTo(0,base);for(let i=0;i<=48;i++){const x=i*w/48;c.lineTo(x,base+Math.sin(i*.15+offset)*amp+Math.sin(i*.29+offset)*amp*.27);}c.lineTo(w,h);c.closePath();c.fill();};
-    return(t,dt)=>{if(!observer&&civilization&&dt>0&&t>=nextCivilization){nextCivilization=t+2;stepCivilization(civilization);}growthAge=Math.min(3600,growthAge+Math.max(0,dt));const stage=ecosystemStage(learning?.weather),season=civilization?Math.floor(civilization.tick/480)%4:Math.floor(t/85)%4,day=civilization?Math.max(0,Math.sin(Math.PI*((civilization.tick%48)-8)/32))*(civilization.tick%48>=8&&civilization.tick%48<=40?1:0):.5+.5*Math.sin(t*.027+1);if(t>=nextWeather&&dt>0){const policy=learning?.weather.choose(random)??0;const predicted=[weather,(weather+1)%4,lastWeather,0][policy];const old=weather;weather=civilization?sampleRegionalWeather(civilization.tick).kind:sampleRegionalWeather(Math.floor(t/2)).kind;lastWeather=old;weatherTrials++;if(predicted===weather)weatherCorrect++;if(!observer)learning?.weather.observe(policy,predicted===weather?1:-1);nextWeather=t+5;}if(civilization)weather=sampleRegionalWeather(civilization.tick).kind;if(t>=nextChime){nextChime=t+range(20,38);audio?.('pulse');}sky(c,w,h,weather===3?'#253549':weather===2?'#637b8a':weather===1?'#a6b9cd':'#91c9f0',weather===3?'#566b7d':weather===2?'#a6b5b7':'#f7f4d6');const sunY=h*(.17+.035*Math.sin(t*.035+phase));glow(c,sunX,sunY,h*.38,'rgba(255,245,170,.54)','rgba(255,245,170,0)');dot(c,sunX,sunY,h*.045,'#fff5cb');
+    return(t,dt)=>{if(!observer&&civilization&&dt>0&&t>=nextCivilization){nextCivilization=t+1;stepCivilization(civilization);}growthAge=Math.min(3600,growthAge+Math.max(0,dt));const stage=ecosystemStage(learning?.weather),season=civilization?Math.floor(civilization.tick/600)%4:Math.floor(t/85)%4,day=civilization?Math.max(0,Math.sin(Math.PI*((civilization.tick%300)*48/300-12)/24))*((civilization.tick%300)>=75&&(civilization.tick%300)<=225?1:0):.5+.5*Math.sin(t*.027+1);if(t>=nextWeather&&dt>0){const policy=learning?.weather.choose(random)??0;const predicted=[weather,(weather+1)%4,lastWeather,0][policy];const old=weather;weather=civilization?sampleRegionalWeather(civilization.tick).kind:sampleRegionalWeather(Math.floor(t/2)).kind;lastWeather=old;weatherTrials++;if(predicted===weather)weatherCorrect++;if(!observer)learning?.weather.observe(policy,predicted===weather?1:-1);nextWeather=t+5;}if(civilization)weather=sampleRegionalWeather(civilization.tick).kind;if(t>=nextChime){nextChime=t+range(20,38);audio?.('pulse');}sky(c,w,h,weather===3?'#253549':weather===2?'#637b8a':weather===1?'#a6b9cd':'#91c9f0',weather===3?'#566b7d':weather===2?'#a6b5b7':'#f7f4d6');const sunY=h*(.17+.035*Math.sin(t*.035+phase));glow(c,sunX,sunY,h*.38,'rgba(255,245,170,.54)','rgba(255,245,170,0)');dot(c,sunX,sunY,h*.045,'#fff5cb');
       clouds.forEach(o=>{const x=((o.x+t*o.s+w*.3)%(w*1.6))-w*.3;for(let i=0;i<4;i++)glow(c,x+i*o.r*.58,o.y+Math.sin(i)*o.r*.24,o.r,'rgba(255,255,255,.69)','rgba(255,255,255,0)');});
       // Regional landscape shares named destinations and the live avatar marker with the 3D viewport.
       if(regionProjection){c.fillStyle='#899aa5';for(let j=0;j<5;j++){const mx=w*(.64+j*.09),my=h*(.28+(j%3)*.04);c.beginPath();c.moveTo(mx-w*.13,h*.60);c.lineTo(mx,my);c.lineTo(mx+w*.15,h*.60);c.closePath();c.fill();c.fillStyle='#d4e0e2';c.beginPath();c.moveTo(mx-w*.034,my+h*.09);c.lineTo(mx,my);c.lineTo(mx+w*.035,my+h*.09);c.closePath();c.fill();c.fillStyle='#899aa5';}}
@@ -1920,54 +2312,94 @@ export function createScene(c: Ctx, id: ThemeSceneId, w: number, h: number, seed
   }
   if(id==='skynet') {
     let previous:CognitiveActivity|undefined, seen:CognitiveActivity|undefined, pulses:ActivityPulse[]=[], arrived=0;
-    const names=['Research','Compare','API','Vision','AdvCU','Governance','Thought','QA reads','QA writes','History writes','Synapes'];
-    const groups=['CORE CIRCUITS','MEMORY OPERATIONS','SYNAPES'];
-    const groupOf=(i:number)=>i<7?0:i<10?1:2;
-    const groupCenters=[{x:.29,y:.46},{x:.77,y:.40},{x:.71,y:.77}];
+    let worldSeen:WorldWitness,worldPulses:ActivityPulse[]=[],worldArrived=0;
+    const coreNames=['Research','Compare','API','Vision','AdvCU','Governance','Thought','CORE entries'];
+    const memoryNames=['QA reads','QA writes','History writes','Synapes'];
+    const workGroups:ReadonlyArray<readonly [string,readonly string[]]>=[
+      ['Models',['Local models','Model downloads']],['Image / mesh',['Image generation','World materials','Avatar evolution','3D meshes']],
+      ['Video',['Video generation','Video editing']],['Visual library',['Reference study','Visual library','Media study']],
+      ['SOBJE / vision',['Vision analysis','World SOBJE']],['SelfAware',['SelfAware','System indexing','System learning']],
+      ['DL / REM',['DL lease','REM lease']],['Admission',['Study lease','Application lease']]
+    ];
+    const worldNames=['World tick','Citizens moving','Traveling','Meetings','Work tasks','Research jobs','Construction','Quests'];
+    const clusters=[{title:'CORE CIRCUITS',names:coreNames,x:.25,y:.42},{title:'MEMORY OPERATIONS',names:memoryNames,x:.25,y:.78},
+      {title:'BACKGROUND WORK',names:workGroups.map(v=>v[0]),x:.75,y:.42},{title:'WORLD MATRIX / SIMULATION',names:worldNames,x:.75,y:.78}];
     const maxNodes=intensity==='low'?68:intensity==='high'?160:112;
-    const nodes=Array.from({length:maxNodes},(_,i)=>{const g=i%3,center=groupCenters[g],a=range(0,TAU),radius=Math.sqrt(random());return {g,x:center.x+Math.cos(a)*radius*(g===0?.24:.19),y:center.y+Math.sin(a)*radius*(g===0?.30:.18),phase:range(0,TAU),speed:range(.18,.48),radius:range(1.1,2.7)};});
-    // Fixed-size decorative topology, separate from measured operation paths. No fabricated telemetry.
+    const nodes=Array.from({length:maxNodes},(_,i)=>{const g=i%4,center=clusters[g],a=range(0,TAU),radius=Math.sqrt(random());return {g,x:center.x+Math.cos(a)*radius*.22,y:center.y+Math.sin(a)*radius*.16,phase:range(0,TAU),speed:range(.18,.48),radius:range(1.1,2.7)};});
     const links=nodes.flatMap((_,i)=>[1,3,9].map(k=>[i,(i+k)%maxNodes] as const));
-    return(t)=>{sky(c,w,h,'#09050d','#21070f');const stats=themeLearningSummary(learning),activity=getThemeCognitiveActivity();
+    let stats=themeLearningSummary(learning),lastStats=-Infinity;
+    return(t)=>{
+      sky(c,w,h,'#09050d','#21070f');const activity=getThemeCognitiveActivity(),world=worldObservationChannel.activityWitness();
+      if(t-lastStats>=1||t<lastStats){stats=themeLearningSummary(learning);lastStats=t;}
       if(activity!==seen){pulses=measuredActivity(previous,activity);previous=activity;seen=activity;arrived=t;if(pulses.some(p=>p.count>0))audio?.('pulse');}
-      const age=Math.max(0,t-arrived),stage=Math.min(1,Math.log10(1+stats.total)/6),visible=Math.min(maxNodes,Math.max(36,Math.round(maxNodes*(.55+.45*stage))));
-      const cx=w*.50,cy=h*.52,scale=Math.min(w,h),font=Math.max(9,Math.min(13,w/75));
+      if(world?.observation!==worldSeen?.observation||world?.epoch!==worldSeen?.epoch){worldPulses=measuredWorldActivity(worldSeen,world);worldSeen=world;worldArrived=t;}
+      const age=Math.max(0,t-arrived),worldAge=Math.max(0,t-worldArrived),stage=Math.min(1,Math.log10(1+stats.total)/6),visible=Math.min(maxNodes,Math.max(36,Math.round(maxNodes*(.55+.45*stage))));
+      const cx=w*.50,cy=h*.59,scale=Math.min(w,h),font=Math.max(8,Math.min(13,w/89)),header=Math.max(9,Math.min(13,w/85)),row=header+3;
+      const topH=row*9+14,footerH=row*2+8,top=topH+10,usable=Math.max(25,h-top-footerH-12);
+      const py=(y:number)=>top+usable*(y-.25)/.84;
       glow(c,cx,cy,scale*.62,'rgba(145,17,48,.16)','rgba(145,17,48,0)');
-      for(let i=0;i<3;i++){const g=groupCenters[i];glow(c,w*g.x,h*g.y,scale*.25,'rgba(185,23,55,.13)','rgba(185,23,55,0)');}
-      const positions=nodes.slice(0,visible).map(n=>({x:w*n.x+Math.cos(t*n.speed+n.phase)*scale*.023,y:h*n.y+Math.sin(t*n.speed*.73+n.phase)*scale*.025}));
-      // Slowly changing dendrites and waves remain visibly red; only measured activity is gold/white.
+      const positions=nodes.slice(0,visible).map(n=>({x:w*n.x+Math.cos(t*n.speed+n.phase)*scale*.023,y:py(n.y)+Math.sin(t*n.speed*.73+n.phase)*scale*.025}));
       c.lineWidth=.7;
-      for(const [i,j] of links){if(i>=visible||j>=visible)continue;const a=positions[i],b=positions[j],wave=.5+.5*Math.sin(t*.65+nodes[i].phase+nodes[j].phase);const distance=Math.hypot(a.x-b.x,a.y-b.y);if(distance>scale*.48)continue;c.strokeStyle=`rgba(223,48,76,${.08+wave*.24})`;line(c,a.x,a.y,b.x,b.y);if((i+j)%8===0){const q=(t*.13+nodes[i].phase/TAU)%1;dot(c,a.x+(b.x-a.x)*q,a.y+(b.y-a.y)*q,1.4,'#c63456');}}
+      for(const [i,j] of links){if(i>=visible||j>=visible)continue;const a=positions[i],b=positions[j],wave=.5+.5*Math.sin(t*.65+nodes[i].phase+nodes[j].phase);if(Math.hypot(a.x-b.x,a.y-b.y)>scale*.48)continue;c.strokeStyle=`rgba(223,48,76,${.08+wave*.24})`;line(c,a.x,a.y,b.x,b.y);if((i+j)%8===0){const q=(t*.13+nodes[i].phase/TAU)%1;dot(c,a.x+(b.x-a.x)*q,a.y+(b.y-a.y)*q,1.4,'#c63456');}}
       positions.forEach((p,i)=>{const n=nodes[i],wave=.5+.5*Math.sin(t*1.25+n.phase);if(i%6===0)glow(c,p.x,p.y,12,`rgba(232,32,68,${.14+wave*.16})`,'rgba(232,32,68,0)');dot(c,p.x,p.y,n.radius*(.75+wave*.4),`rgba(240,68,93,${.28+wave*.5})`);});
-      // Three orbiting contours indicate ambient scene motion, not actual neural events.
-      c.strokeStyle='#a02c4655';c.lineWidth=1;for(let i=0;i<3;i++){c.beginPath();c.ellipse(cx,cy,scale*(.18+i*.075),scale*(.09+i*.04),t*.10+i*.75,0,TAU);c.stroke();}
-      const positionsCore=names.map((_,i)=>{const g=groupOf(i),k=g===0?i:g===1?i-7:0,n=g===0?7:g===1?3:1,center=groupCenters[g],angle=-Math.PI/2+k*TAU/n;return {x:w*(center.x+(g===2?0:Math.cos(angle)*(g===0?.19:.12)))+Math.sin(t*.31+i)*scale*.010,y:h*(center.y+(g===2?0:Math.sin(angle)*(g===0?.23:.115)))+Math.cos(t*.27+i)*scale*.012};});
-      c.font=`${font}px monospace`;
-      names.forEach((name,i)=>{const {x,y}=positionsCore[i],metric=pulses.find(p=>p.name===name),active=metric?.active??0,delta=metric?.count??0;
-        const firing=!!activity&&(active>0||(delta>0&&age<2.5));c.lineWidth=firing?2:1;c.strokeStyle=firing?'#ffbc80':'#81404e';line(c,cx,cy,x,y);
-        if(firing){c.lineWidth=7;c.strokeStyle='#ff925233';line(c,cx,cy,x,y);glow(c,x,y,32,'rgba(255,171,95,.48)','rgba(255,171,95,0)');const count=Math.max(1,Math.min(8,delta||active));for(let k=0;k<count;k++){const q=(age*.7+k/count)%1;dot(c,cx+(x-cx)*q,cy+(y-cy)*q,3.5,'#fff1b5');}}
-        dot(c,x,y,firing?8:5,firing?'#ffcf91':'#b34a5d');c.fillStyle=firing?'#fff1c9':'#e5a3ac';c.textAlign='center';c.fillText(name,x,y-13,Math.max(55,w*.16));c.fillText(metric?`${metric.rate.toFixed(1)}/s${active?' · '+active+' active':''}`:'UNMEASURED',x,y+20,Math.max(55,w*.16));c.textAlign='left';});
-      const firing=!!activity&&pulses.some(p=>p.active>0||(p.count>0&&age<2.5));glow(c,cx,cy,55,firing?'rgba(255,185,100,.38)':'rgba(219,35,66,.22)','rgba(219,35,66,0)');dot(c,cx,cy,22,firing?'#bf673b':'#733044');c.strokeStyle=firing?'#ffdb9c':'#c95770';c.lineWidth=1.5;c.beginPath();c.arc(cx,cy,29,t*.5,t*.5+Math.PI*1.55);c.stroke();c.fillStyle='#ffd0bf';c.textAlign='center';c.fillText('NEURON',cx,cy+4);c.textAlign='left';
-      c.fillStyle='#100609dd';c.fillRect(8,8,Math.min(w-16,Math.max(320,w*.55)),200);c.fillStyle='#ffb3ac';c.fillText('SKYNET / MEASURED CORE CIRCUIT ACTIVITY',14,24,w-28);
-      c.fillText(activity?'LOCAL BACKEND / LIVE COUNTERS':'BACKEND TELEMETRY UNAVAILABLE',14,42,w-28);
-      const rate=pulses.filter(p=>names.indexOf(p.name)<7&&names.indexOf(p.name)>=0).reduce((n,p)=>n+p.rate,0),latencies=Object.values(activity?.circuits??{}).flatMap(v=>v.lastMs===null?[]:[v.lastMs]);
-      c.fillText(`CALLS/S ${activity?.circuits?rate.toFixed(1):'—'}  QUEUE ${activity?.neuronQueue??'—'}  ACTIVE ${activity?.neuronInFlight??'—'}`,14,60,w-28);
-      c.fillText(`LAST CIRCUIT MAX ${latencies.length?Math.max(...latencies).toFixed(1)+' ms':'—'} / SYNAPES INSERTS ${activity?.sampleCommits??'—'}`,14,78,w-28);
-      c.fillText(`SIM POLICY UPDATES ${stats.total} (NOT CORE TRAINING) / AGENT X ${activity?.organs.AgentX===true?'LOADED':'UNVERIFIED'}`,14,96,w-28);
-      const diag=activity?.diagnostics,chat=diag?.stages.chat,model=diag?.stages.model,research=diag?.stages.research,recovery=diag?.stages.recovery,compare=diag?.stages.compare,mcp=diag?.mcp;
+      const groupMetric=(name:string):ActivityPulse|undefined=>{const keys=workGroups.find(g=>g[0]===name)?.[1];if(!keys)return;const measured=pulses.filter(p=>keys.includes(p.name));if(!measured.length)return;return {name,count:measured.reduce((a,p)=>a+p.count,0),rate:measured.reduce((a,p)=>a+p.rate,0),active:measured.reduce((a,p)=>a+p.active,0)};};
+      const backendFiring=!!activity&&pulses.some(p=>p.active>0||(p.count>0&&age<2.5)),worldFiring=!!world&&!world.observation.worldPaused&&worldPulses.some(p=>p.active>0||(p.count>0&&worldAge<2.5));
+      c.font=`${font}px monospace`;c.textAlign='center';
+      clusters.forEach((g,i)=>{
+        const isWorld=i===3,centerY=py(g.y),rx=w*(i===1?.17:.20),ry=Math.min(usable*.15,scale*.115);
+        c.fillStyle=isWorld?'#83c4cf':'#e78b97';c.fillText(g.title,w*g.x,centerY-ry-19,w*.43);
+        g.names.forEach((name,j)=>{
+          const angle=-Math.PI/2+(j+.5)*TAU/g.names.length,x=w*g.x+Math.cos(angle)*rx,y=centerY+Math.sin(angle)*ry;
+          const metric=isWorld?worldPulses.find(p=>p.name===name):i===2?groupMetric(name):pulses.find(p=>p.name===name);
+          const active=metric?.active??0,delta=metric?.count??0,elapsed=isWorld?worldAge:age;
+          const firing=(isWorld?!!world&&!world.observation.worldPaused:!!activity)&&(active>0||(delta>0&&elapsed<2.5));
+          const light=isWorld?'#82f6ff':'#ffcf91',packet=isWorld?'#8ffaff':'#fff1b5';
+          c.lineWidth=firing?2:1;c.strokeStyle=firing?(isWorld?'#339ead':'#ffbc80'):'#81404e';line(c,cx,cy,x,y);
+          if(firing){glow(c,x,y,26,isWorld?'rgba(75,226,255,.38)':'rgba(255,171,95,.48)',isWorld?'rgba(75,226,255,0)':'rgba(255,171,95,0)');const count=Math.max(1,Math.min(7,delta||active));for(let k=0;k<count;k++){const q=(elapsed*.7+k/count)%1;dot(c,cx+(x-cx)*q,cy+(y-cy)*q,3,packet);}}
+          dot(c,x,y,firing?7:4,firing?light:'#b34a5d');c.fillStyle=firing?light:'#e5a3ac';
+          c.fillText(name,x,y-9,w*.135);
+          const gauge=isWorld&&['Citizens moving','Traveling','Meetings'].includes(name);
+          c.fillText(metric?(gauge?`${active} observed`:`${metric.rate.toFixed(1)}/s${active?' · '+active+' active':''}`):(isWorld&&world?.observation.worldPaused?'PAUSED':'—'),x,y+15,w*.135);
+        });
+      });
+      glow(c,cx,cy,45,backendFiring?'rgba(255,185,100,.38)':worldFiring?'rgba(75,226,255,.38)':'rgba(219,35,66,.22)','rgba(219,35,66,0)');dot(c,cx,cy,20,backendFiring?'#bf673b':worldFiring?'#276e80':'#733044');c.fillStyle='#ffd0bf';c.fillText('GCAIOS',cx,cy+4);c.textAlign='left';
+      const panelW=(w-24)/2,diag=activity?.diagnostics,chat=diag?.stages.chat,model=diag?.stages.model,research=diag?.stages.research,recovery=diag?.stages.recovery,compare=diag?.stages.compare,mcp=diag?.mcp;
       const metric=(m:CognitiveStageMetric|undefined,key:string)=>m?String(m.outcomes[key]??0):'—';
-      c.fillStyle='#ffd0bf';c.fillText(`CHAT RELEASES ${metric(chat,'answered')}/${chat?.count??'—'}  GAPS ${metric(chat,'gap')}  HELD ${metric(chat,'held')}`,14,114,w-28);
-      c.fillText(`MODEL OUTPUT ${metric(model,'hit')}/${model?.count??'—'}  LAST ${model?.last??'—'}  ${model?.lastMs??'—'} ms`,14,132,w-28);
-      c.fillText(`RESEARCH ${research?.last??'—'}  COMPARE ${compare?.last??'—'}  RECOVERY ${recovery?.last??'—'}`,14,150,w-28);
-      c.fillText(`MCP ${mcp?(mcp.ok?'LAST PASS':'LAST FAIL')+' / '+mcp.steps+' STEPS / '+mcp.elapsedMs+' ms':'NOT OBSERVED'}  |  15 MIN WINDOW`,14,168,w-28);
-      const modelDetails=Object.entries(diag?.modelDetails??{});c.fillText(modelDetails.length?'LOCAL MODEL: '+modelDetails.map(([provider,v])=>provider+' '+v.reason).join(' / '):'LOCAL MODEL: NO PROVIDER RESULT OBSERVED',14,186,w-28);
-      const entries=Object.entries(activity?.coreEntries??{}).sort((a,b)=>b[1].lastAt-a[1].lastAt).slice(0,5);
-      const panelW=Math.min(w-16,Math.max(310,w*.48)),panelX=w-panelW-8,panelY=Math.max(190,h-158);
-      c.fillStyle='#100609ee';c.fillRect(panelX,panelY,panelW,108);c.fillStyle='#ffb3ac';c.fillText('RECENT CORE FUNCTION ENTRIES / LOCAL TIME',panelX+6,panelY+14,panelW-12);
-      if(!entries.length)c.fillText('NO INSTRUMENTED ENTRY OBSERVED',panelX+6,panelY+30,panelW-12);
-      entries.forEach(([file,v],i)=>{const recent=Date.now()-v.lastAt<5000;c.fillStyle=recent?'#fff1c9':'#c99190';c.fillText(`${new Date(v.lastAt).toLocaleTimeString()}  ${file}  ×${v.calls}`,panelX+6,panelY+30+i*15,panelW-12);});
-      c.font=`bold ${font}px monospace`;c.fillStyle='#e78b97';groupCenters.forEach((g,i)=>{c.textAlign='center';c.fillText(groups[i],g.x*w,(g.y+(i===0?.29:i===1?.17:.095))*h,w*.3);});c.textAlign='left';
-      c.font=`${font}px monospace`;c.fillStyle='#100609ee';c.fillRect(8,h-45,w-16,37);c.fillStyle='#c99190';c.fillText(`CORE LOADED ${activity?Object.values(activity.organs).filter(Boolean).length:'—'} / MEMORY FILES PRESENT ${activity?Object.values(activity.memory??{}).filter(Boolean).length:'—'} / SYNAPES CACHE ${activity?.synapesCache??'—'}`,14,h-28,w-28);c.fillText('RED = AMBIENT NETWORK / GOLD = MEASURED OPERATIONS (NOT TENSOR ACTIVATIONS)',14,h-12,w-28);
+      const rate=pulses.filter(p=>coreNames.slice(0,7).includes(p.name)).reduce((n,p)=>n+p.rate,0);
+      const entries=Object.entries(activity?.coreEntries??{}).sort((a,b)=>b[1].lastAt-a[1].lastAt);
+      const latencies=Object.values(activity?.circuits??{}).flatMap(v=>v.lastMs===null?[]:[v.lastMs]),modelDetails=Object.entries(diag?.modelDetails??{});
+      const entryText=(v:[string,{calls:number;lastAt:number}])=>new Date(v[1].lastAt).toLocaleTimeString()+' '+v[0].replace('SarahMemory','').replace('.py','')+' ×'+v[1].calls;
+      const resource=activity?.resources,activeNames=pulses.filter(p=>p.active>0&&((activity?.workloads&&p.name in activity.workloads)||Object.values(THEME_LEASE_NAMES).some(v=>v===p.name)));
+      const recent=pulses.filter(p=>p.count>0&&activity?.workloads&&p.name in activity.workloads);
+      c.font=`${header}px monospace`;
+      c.fillStyle='#100609ee';c.fillRect(8,8,panelW,topH);c.fillRect(panelW+16,8,panelW,topH);
+      const left=[
+        'SKYNET / LIVE ORGANISM TELEMETRY',
+        activity?`LOCAL CORE · ${rate.toFixed(1)}/s CIRCUITS · Q ${activity.neuronQueue??'—'} · IN FLIGHT ${activity.neuronInFlight??'—'}`:'BACKEND TELEMETRY NOT OBSERVED',
+        `CHAT ${metric(chat,'answered')}/${chat?.count??'—'} · MODELS ${metric(model,'hit')}/${model?.count??'—'} · ${model?.last??'—'}`,
+        `RESEARCH ${research?.last??'—'} · COMPARE ${compare?.last??'—'} · RECOVERY ${recovery?.last??'—'}`,
+        `MCP ${mcp?(mcp.ok?'PASS':'FAIL')+' / '+mcp.steps+' STEPS':'NOT OBSERVED'} · SYNAPES ${activity?.sampleCommits??'—'}`,
+        `LAST CIRCUIT MAX ${latencies.length?Math.max(...latencies).toFixed(1)+' ms':'—'} · AGENT X ${activity?.organs.AgentX===true?'LOADED':'UNVERIFIED'}`,
+        modelDetails.length?'LOCAL MODEL: '+modelDetails.map(([provider,v])=>provider+' '+v.reason).join(' / '):'LOCAL MODEL: NO PROVIDER RESULT OBSERVED',
+        `MODEL LAST ${model?.lastMs??'—'} ms · SYNAPES CACHE ${activity?.synapesCache??'—'}`,
+        'DIAGNOSTICS: 15 MIN WINDOW · CACHE ONLY'
+      ];
+      const v=world?.observation;
+      const right=[
+        'BACKGROUND & WORLD MATRIX',
+        resource?`RESOURCE OWNER ${resource.lane?.toUpperCase()??'IDLE'} · FOREGROUND ${resource.foreground?'ACTIVE':resource.foreground_grace?'GRACE':'CLEAR'}`:'RESOURCE OWNER NOT OBSERVED',
+        activity?.workloads?(activeNames.length?'ACTIVE: '+activeNames.map(p=>p.name+' ×'+p.active).join(' / '):'ACTIVE: NONE IN OBSERVED WORKERS'):'WORKER TELEMETRY NOT OBSERVED',
+        recent.length?'RECENT STARTS: '+recent.map(p=>p.name+' +'+p.count).join(' / '):'RECENT WORKER STARTS: —',
+        v?`WORLD ${v.worldPaused?'PAUSED':'ACTIVE SCENE'} · TICK ${v.tick} · CITIZENS ${v.observed}/${v.citizens}`:'WORLD SCENE NOT OBSERVED',
+        v?`MOVING ${v.moving} · TRAVELING ${v.traveling} · MEETINGS ${v.meetings} · TASKS ${v.occupationalTasks??'—'}`:'NO FRESH WORLD WITNESS',
+        entries.length?'RECENT CORE / '+entries.slice(0,2).map(entryText).join(' / '):'NO INSTRUMENTED CORE ENTRY OBSERVED',
+        entries.slice(2,4).map(entryText).join(' / '),
+        entries.slice(4,5).map(entryText).join(' / ')
+      ];
+      for(const [col,lines] of [[8,left],[panelW+16,right]] as const)lines.forEach((str,i)=>{c.fillStyle=i===0?'#ffb3ac':col!==8&&(i===4||i===5)?'#8ffaff':'#ffd0bf';c.fillText(str,col+6,8+row*(i+1),panelW-12);});
+      c.fillStyle='#100609ee';c.fillRect(8,h-footerH,w-16,footerH);c.fillStyle='#c99190';
+      c.fillText(`CORE LOADED ${activity?Object.values(activity.organs).filter(Boolean).length:'—'} · MEMORY FILES ${activity?Object.values(activity.memory??{}).filter(Boolean).length:'—'} · SIM POLICY UPDATES ${stats.total} (NOT TRAINING)`,14,h-footerH+row,w-28);
+      c.fillText('RED = AMBIENT / GOLD = MEASURED BACKEND / CYAN = WORLD SIMULATION (NOT TENSOR ACTIVATIONS)',14,h-footerH+row*2,w-28);
     };
   }
   if(id==='hal2000') {

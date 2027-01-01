@@ -15,7 +15,7 @@ export function parseVMHex(input:string):Uint8Array {
   const hex=s.replace(/\s+/g,'');if(hex.length%2||hex.length/2>VM_ROM_LIMIT)throw new RangeError('Invalid ROM size');
   const bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(i*2,i*2+2),16);return bytes;
 }
-export function vmHex(bytes:Uint8Array):string{return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(' ');}
+export function vmHex(bytes:Uint8Array):string{if(!(bytes instanceof Uint8Array)||bytes.byteLength>VM_RAM[64])throw new RangeError('Guest byte range');return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(' ');}
 export function demoVM(bits:VMBits, terms=10):Uint8Array {
   if(!VM_BITS.includes(bits))throw new RangeError('Unsupported word size');
   if(!Number.isSafeInteger(terms)||terms<1||terms>4096||BigInt(terms)*(BigInt(terms)+1n)/2n>((1n<<BigInt(bits))-1n))throw new RangeError("Demo range exceeds guest word or workload budget");
@@ -98,7 +98,7 @@ export async function exportVMCheckpoint(cpu:WorldVirtualCPU):Promise<string>{co
 export async function restoreVMCheckpoint(text:string):Promise<WorldVirtualCPU>{
  if(typeof text!=='string'||text.length>VM_CHECKPOINT_TEXT_LIMIT)throw RangeError('Guest checkpoint size');
  const data=JSON.parse(text);const v=data?.payload;
- if(!data||typeof data!=='object'||Object.keys(data).length!==2||!v||Object.keys(v).length!==4||v.schema!=='SMWORLD_GUEST_REPLAY_V1'||!VM_BITS.includes(v.bits)||!Number.isSafeInteger(v.steps)||v.steps<0||v.steps>VM_TOTAL_LIMIT||typeof v.rom!=='string'||typeof data.sha256!=='string'||!(/^[a-f0-9]{64}$/).test(data.sha256))throw Error('Invalid guest checkpoint');
+ if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).length!==2||!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==4||v.schema!=='SMWORLD_GUEST_REPLAY_V1'||!VM_BITS.includes(v.bits)||!Number.isSafeInteger(v.steps)||v.steps<0||v.steps>VM_TOTAL_LIMIT||typeof v.rom!=='string'||typeof data.sha256!=='string'||!(/^[a-f0-9]{64}$/).test(data.sha256))throw Error('Invalid guest checkpoint');
  const program=parseVMHex(v.rom),canonical:VMCheckpointPayload={schema:'SMWORLD_GUEST_REPLAY_V1',bits:v.bits,rom:vmHex(program),steps:v.steps};
  if(v.rom!==canonical.rom||await checkpointDigest(canonical)!==data.sha256)throw Error('Guest checkpoint SHA-256 mismatch');
  const cpu=new WorldVirtualCPU(canonical.bits,program);while(cpu.instructionCount()<canonical.steps&&cpu.executionStatus()==='ready')cpu.run(Math.min(VM_SLICE_LIMIT,canonical.steps-cpu.instructionCount()));
@@ -179,7 +179,10 @@ export class WorldResearchComputer {
   if(!Number.isSafeInteger(activeSecond)||activeSecond<0||activeSecond>1e9||!Number.isSafeInteger(tick)||tick<0||tick>1e9||!Number.isSafeInteger(citizen)||citizen<0||citizen>=1e9||citizen===48||!Number.isSafeInteger(generation)||generation<0||generation>1e9||!['food','water','power'].includes(metric))return false;
   if(activeSecond<=this.second){this.deferred=Math.min(1e9,this.deferred+1);return false;}
   try{const sample=createWorldSumProgram(values),cpu=new WorldVirtualCPU(sample.bits,sample.program);this.second=activeSecond;
-   if(cpu.run(16)!=='halted')return false;const state=cpu.snapshot(),result=BigInt('0x'+state.registers[0]).toString();if(result!==sample.sum)return false;
+   if(cpu.run(16)!=='halted')return false;const state=cpu.snapshot(),result=BigInt('0x'+state.registers[0]).toString();
+   const bytes=parseVMHex(cpu.inspectMemory(0,sample.bits/8));let stored=0n;for(let i=0;i<bytes.length;i++)stored|=BigInt(bytes[i])<<BigInt(i*8);
+   // Accept the research receipt only if both the register and guest RAM agree with the deterministic reference.
+   if(result!==sample.sum||stored.toString()!==sample.sum)return false;
    this.completed=Math.min(1e9,this.completed+1);this.last={citizen,generation,tick,metric,bits:sample.bits,result,instructions:state.steps};return true;
   }catch{return false;}
  }

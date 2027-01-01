@@ -11,7 +11,7 @@ export const WORLD_SPAWN:GridCell={x:1,z:1};
 export const WORLD_GUEST:GridCell={x:2,z:1};
 export const cellKey=(p:GridCell)=>p.z*WORLD_WIDTH+p.x;
 export function validCell(p:GridCell){return Number.isInteger(p.x)&&Number.isInteger(p.z)&&p.x>=0&&p.x<WORLD_WIDTH&&p.z>=0&&p.z<WORLD_DEPTH;}
-export type CivilizationSnapshot={tick:number;stage:number;homes:number[];citizens:{id:number;faction:number;x:number;y:number;work:number;generation?:number;homeZone?:number;skill?:number;wallet?:number;arenaFitness?:number;xp?:number;courseRounds?:number[];navigationPractice?:NavigationPractice}[]};
+export type CivilizationSnapshot={tick:number;stage:number;homes:number[];citizens:{id:number;faction:number;x:number;y:number;work:number;generation?:number;homeZone?:number;career?:number;cognitiveGoal?:number;cognitivePeer?:number;skill?:number;wallet?:number;vehicle?:number;arenaFitness?:number;xp?:number;courseRounds?:number[];navigationPractice?:NavigationPractice}[]};
 export function isRiver(cell:GridCell){return cell.x===WORLD_RIVER_X&&!WORLD_BRIDGES.some(z=>z===cell.z);}
 export function isStreet(cell:GridCell){return [1,6,10,12,17,22].includes(cell.x)||[1,4,7,10,13,16,19].includes(cell.z);}
 export const WORLD_WORK_LABELS=['Farming','Forestry','Construction','Research','Clinic','Craft workshop','Forge','Hunting','Gathering','Fishery','Civil defense','Market'] as const;
@@ -93,9 +93,311 @@ export function trainMotorTracking(){let gain=1,best=Infinity;for(let g=1;g<=20;
 /** R32: presentation-only embodiment policy. No filesystem, network, or agent authority. */
 export type StyleContext = 'work'|'social'|'rest'|'exploration';
 export type TextileDesign = { id:string; context:StyleContext; rgb:[number,number,number]; accent:[number,number,number]; weave:number; contrast:number };
-export type SelfInspection = { status:string; body?:{vertices:number; joints:number; clips:string[]; morphs:string[]; height:number; parts:string[]}; image?:string; atlasUrl?:string; design?:string; reason?:string; learnedPreference?:number; candidates?:{id:string;score:number;visibleChange:number}[]; recipe?:TextileDesign };
-export type AvatarAppearance = {hair?:string; skin?:string};
-export type AvatarSelfStudio = { appearance?:AvatarAppearance; enabled:boolean; context:StyleContext; request:number; preference:number; onInspection:(value:SelfInspection)=>void; motion?:string; motionRequest:number; wardrobeProfile?:WardrobeProfile; automaticProfile?:boolean; savedRecipe?:TextileDesign };
+export type SelfInspection = { status:string; dimensions?:BodyDimensions; reportedHair?:string; reportedGarment?:string; body?:{vertices:number; joints:number; clips:string[]; morphs:string[]; height:number; parts:string[]}; image?:string; atlasUrl?:string; design?:string; reason?:string; learnedPreference?:number; candidates?:{id:string;score:number;visibleChange:number}[]; recipe?:TextileDesign };
+export type AvatarAppearance = {hair?:string; skin?:string; figureWidth?:number; figureDepth?:number};
+export type AvatarSelfStudio = { personal?:PersonalPresentation; onPersonalInspection?:(value:PersonalInspection)=>void; onPersonalActivity?:(status:PersonalObserved)=>void; onPersonalRoom?:(room:HomeRoom|null)=>void; appearance?:AvatarAppearance; enabled:boolean; context:StyleContext; request:number; preference:number; onInspection:(value:SelfInspection)=>void; motion?:string; motionRequest:number; gestureRequest?:number; onGestureComplete?:(request:number)=>void; wardrobeProfile?:WardrobeProfile; automaticProfile?:boolean; savedRecipe?:TextileDesign };
+// Personal scene and garment preferences are deliberately bounded local presentation data.
+export const PERSONAL_OUTFITS=['default','dress','business','beach','bikini','swimsuit','undergarments'] as const;
+export const PERSONAL_SCENES=['portrait','home','office','beach','cinema','kitchen','bedroom','bathroom'] as const;
+export type PersonalOutfit=typeof PERSONAL_OUTFITS[number];
+export type PersonalScene=typeof PERSONAL_SCENES[number];
+export const PERSONAL_ACTIVITIES=['idle','walk','sit','cook','read','work','watch','fridge','stove','nap','window','close_window','plants','eat','pasta','light_on','light_off','close_fridge','tv_off'] as const;
+export type PersonalActivity=typeof PERSONAL_ACTIVITIES[number];
+export type PersonalObserved='idle'|'walking'|'sitting'|'cooking'|'reading'|'working'|'watching'|'paused'|'refrigerator'|'checking_stove'|'resting'|'opening_window'|'arranging_plants'|'eating'|'gathering_ingredients'|'sleeping'|'closing_window'|'closing_refrigerator'|'adjusting_lighting';
+// Authorized 20261229 wardrobe reference catalogue. IDs are stable; no arbitrary asset paths.
+export const APPROVED_LOOKS = [
+  {"id": "look-01", "label": "Purple off-shoulder gown", "category": "Evening", "cut": "gown", "primary": "#673b83", "secondary": "#8362aa", "pattern": "satin", "hem": 0.15, "flare": 0.13},
+  {"id": "look-02", "label": "Black sequin mini dress", "category": "Evening", "cut": "dress", "primary": "#24212b", "secondary": "#68616e", "pattern": "sparkle", "hem": 0.77, "flare": 0.045},
+  {"id": "look-03", "label": "Cyber cargo jumpsuit", "category": "Utility", "cut": "jumpsuit", "primary": "#202b3b", "secondary": "#32c7d6", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-05", "label": "Emerald evening gown", "category": "Evening", "cut": "gown", "primary": "#17604c", "secondary": "#2b9080", "pattern": "satin", "hem": 0.14, "flare": 0.12},
+  {"id": "look-06", "label": "Western blouse and shorts", "category": "Casual", "cut": "shorts", "primary": "#eee8dc", "secondary": "#3b332e", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-08", "label": "Rose-gold pleated midi", "category": "Evening", "cut": "dress", "primary": "#a46d58", "secondary": "#e5b49b", "pattern": "pleat", "hem": 0.49, "flare": 0.13},
+  {"id": "look-09", "label": "Red one-shoulder ruffle dress", "category": "Evening", "cut": "dress", "primary": "#a31f3c", "secondary": "#d7485b", "pattern": "pleat", "hem": 0.67, "flare": 0.11},
+  {"id": "look-10", "label": "Teal jacket and black shorts", "category": "Casual", "cut": "shorts", "primary": "#398c8a", "secondary": "#242733", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-11", "label": "Coral romper", "category": "Casual", "cut": "shorts", "primary": "#d27767", "secondary": "#b6534e", "pattern": "plain", "hem": 0, "flare": 0},
+  {"id": "look-12", "label": "Navy skirt suit", "category": "Work", "cut": "skirt", "primary": "#252f4d", "secondary": "#444d68", "pattern": "panel", "hem": 0.64, "flare": 0.04},
+  {"id": "look-13", "label": "Ice-blue gown", "category": "Evening", "cut": "gown", "primary": "#a6c6db", "secondary": "#e0eef4", "pattern": "satin", "hem": 0.13, "flare": 0.16},
+  {"id": "look-14", "label": "Teal medical scrubs", "category": "Work", "cut": "trousers", "primary": "#397e83", "secondary": "#296269", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-15", "label": "Cobalt draped gown", "category": "Evening", "cut": "gown", "primary": "#244b9c", "secondary": "#607cce", "pattern": "satin", "hem": 0.13, "flare": 0.11},
+  {"id": "look-16", "label": "Khaki field uniform", "category": "Utility", "cut": "trousers", "primary": "#a08d66", "secondary": "#716448", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-17", "label": "Royal-blue strapless gown", "category": "Evening", "cut": "gown", "primary": "#2449ae", "secondary": "#476bdf", "pattern": "satin", "hem": 0.14, "flare": 0.17},
+  {"id": "look-18", "label": "White blouse and brown shorts", "category": "Casual", "cut": "shorts", "primary": "#f0e7d7", "secondary": "#8d6847", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-19", "label": "Ivory trouser suit", "category": "Work", "cut": "trousers", "primary": "#e4dacb", "secondary": "#b9aa95", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-20", "label": "Black and burgundy mini", "category": "Evening", "cut": "dress", "primary": "#24212b", "secondary": "#74283f", "pattern": "plain", "hem": 0.75, "flare": 0.045},
+  {"id": "look-21", "label": "Striped tee and denim shorts", "category": "Casual", "cut": "shorts", "primary": "#e2e6e5", "secondary": "#5076a3", "pattern": "stripe", "hem": 0, "flare": 0},
+  {"id": "look-22", "label": "Striped tee and wide-leg trousers", "category": "Casual", "cut": "trousers", "primary": "#ece3d4", "secondary": "#293a51", "pattern": "stripe", "hem": 0, "flare": 0},
+  {"id": "look-23", "label": "Burgundy vest suit", "category": "Work", "cut": "trousers", "primary": "#75364b", "secondary": "#3f2536", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-24", "label": "Turquoise floral short set", "category": "Casual", "cut": "shorts", "primary": "#2d8e91", "secondary": "#e0b2a0", "pattern": "floral", "hem": 0, "flare": 0},
+  {"id": "look-25", "label": "Navy flowing gown", "category": "Evening", "cut": "gown", "primary": "#253b68", "secondary": "#536b9d", "pattern": "satin", "hem": 0.16, "flare": 0.16},
+  {"id": "look-26", "label": "Blue draped gown", "category": "Evening", "cut": "gown", "primary": "#4775a9", "secondary": "#8aaed1", "pattern": "pleat", "hem": 0.15, "flare": 0.13},
+  {"id": "look-27", "label": "Olive cardigan and tan trousers", "category": "Casual", "cut": "trousers", "primary": "#72795a", "secondary": "#ab976e", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-28", "label": "Lavender hoodie and joggers", "category": "Rest", "cut": "trousers", "primary": "#a193c2", "secondary": "#393944", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-29", "label": "Coral tee and denim shorts", "category": "Casual", "cut": "shorts", "primary": "#d27669", "secondary": "#5684aa", "pattern": "plain", "hem": 0, "flare": 0},
+  {"id": "look-30", "label": "White floral sundress", "category": "Casual", "cut": "dress", "primary": "#edddd2", "secondary": "#ce8292", "pattern": "floral", "hem": 0.62, "flare": 0.14},
+  {"id": "look-31", "label": "Champagne blouse and floral midi", "category": "Work", "cut": "skirt", "primary": "#d6c4aa", "secondary": "#344b6d", "pattern": "floral", "hem": 0.43, "flare": 0.13},
+  {"id": "look-32", "label": "White lab coat", "category": "Work", "cut": "coat", "primary": "#e9e8e2", "secondary": "#668198", "pattern": "panel", "hem": 0.56, "flare": 0.07},
+  {"id": "look-33", "label": "Ivory top and sage pleated mini", "category": "Casual", "cut": "skirt", "primary": "#efdfca", "secondary": "#829b79", "pattern": "pleat", "hem": 0.76, "flare": 0.12},
+  {"id": "look-34", "label": "Rose blouse and floral shorts", "category": "Casual", "cut": "shorts", "primary": "#c48494", "secondary": "#754b78", "pattern": "floral", "hem": 0, "flare": 0},
+  {"id": "look-35", "label": "Blue lace maxi", "category": "Evening", "cut": "gown", "primary": "#486d9f", "secondary": "#83a0c7", "pattern": "floral", "hem": 0.15, "flare": 0.14},
+  {"id": "look-36", "label": "Ivory blouse and teal pleated midi", "category": "Work", "cut": "skirt", "primary": "#e4dcd0", "secondary": "#397c80", "pattern": "pleat", "hem": 0.45, "flare": 0.13},
+  {"id": "look-37", "label": "Charcoal trouser suit", "category": "Work", "cut": "trousers", "primary": "#3b3c42", "secondary": "#777781", "pattern": "panel", "hem": 0, "flare": 0},
+  {"id": "look-38", "label": "Coral off-shoulder mini dress", "category": "Evening", "cut": "dress", "primary": "#cd796f", "secondary": "#e9a69c", "pattern": "plain", "hem": 0.76, "flare": 0.085},
+  {"id": "look-39", "label": "White tee and blue jeans", "category": "Casual", "cut": "trousers", "primary": "#e8e6e0", "secondary": "#486891", "pattern": "plain", "hem": 0, "flare": 0},
+  {"id": "look-40", "label": "Cream satin blouse and black skirt", "category": "Work", "cut": "skirt", "primary": "#e8d5b6", "secondary": "#282830", "pattern": "satin", "hem": 0.64, "flare": 0.065},
+] as const;
+export type LookId=typeof APPROVED_LOOKS[number]['id'];
+export type CatalogueLook=typeof APPROVED_LOOKS[number];
+export const APPROVED_HAIR = [
+  {"id": "hair-01", "label": "Sleek high ponytail"},
+  {"id": "hair-02", "label": "Twin space buns"},
+  {"id": "hair-03", "label": "Braided crown / low bun"},
+  {"id": "hair-04", "label": "Polished low chignon"},
+  {"id": "hair-05", "label": "Loose side braid"},
+  {"id": "hair-06", "label": "Elegant French twist"},
+  {"id": "hair-07", "label": "Shoulder-length waves"},
+  {"id": "hair-08", "label": "Twin long braids"},
+  {"id": "hair-09", "label": "Chin-length bob"},
+  {"id": "hair-10", "label": "Soft shoulder-length curls"},
+  {"id": "hair-11", "label": "Tousled layered pixie"},
+  {"id": "hair-12", "label": "Long half-up waves"},
+] as const;
+export type HairId=typeof APPROVED_HAIR[number]['id'];
+export const APPROVED_ACCESSORIES = [
+  {"id": "accessory-01", "label": "Silver hoop earrings", "slot": "earrings"},
+  {"id": "accessory-02", "label": "Crystal drop earrings", "slot": "earrings"},
+  {"id": "accessory-03", "label": "Turquoise drop earrings", "slot": "earrings"},
+  {"id": "accessory-04", "label": "Pearl necklace", "slot": "necklace"},
+  {"id": "accessory-05", "label": "Silver cuff bracelet", "slot": "wrist"},
+  {"id": "accessory-06", "label": "Cyan and magenta bracelets", "slot": "wrist"},
+  {"id": "accessory-07", "label": "Festival bead bracelets", "slot": "wrist"},
+  {"id": "accessory-08", "label": "Gold leaf hair comb", "slot": "hair"},
+  {"id": "accessory-09", "label": "Silver crystal hairpins", "slot": "hair"},
+  {"id": "accessory-10", "label": "Black chain shoulder bag", "slot": "bag"},
+  {"id": "accessory-11", "label": "Silver evening clutch", "slot": "bag"},
+  {"id": "accessory-12", "label": "Teal crossbody bag", "slot": "bag"},
+  {"id": "accessory-13", "label": "Round black sunglasses", "slot": "eyewear"},
+  {"id": "accessory-14", "label": "Tan western hat", "slot": "hat"},
+  {"id": "accessory-15", "label": "Brown leather belt", "slot": "belt"},
+  {"id": "accessory-16", "label": "Black fingerless gloves", "slot": "gloves"},
+] as const;
+export type AccessoryId=typeof APPROVED_ACCESSORIES[number]['id'];
+export const getLook=(id:unknown)=>APPROVED_LOOKS.find(x=>x.id===id);
+export const getHair=(id:unknown)=>APPROVED_HAIR.find(x=>x.id===id);
+export const getAccessory=(id:unknown)=>APPROVED_ACCESSORIES.find(x=>x.id===id);
+export function normalizeAccessories(v:unknown):AccessoryId[]{
+ if(!Array.isArray(v))return [];const slots=new Set<string>(),out:AccessoryId[]=[];
+ for(const id of v.slice(0,16)){const a=getAccessory(id);if(a&&!slots.has(a.slot)){slots.add(a.slot);out.push(a.id);}}
+ return out;
+}
+export function chooseCatalogueLook(current:PersonalPreferences):LookId|undefined{
+ const available=APPROVED_LOOKS.filter(x=>current.approvedLooks.includes(x.id));
+ const category=current.scene==='office'?'Work':current.scene==='bedroom'?'Rest':current.scene==='cinema'?'Evening':current.scene==='kitchen'?'Casual':current.scene==='beach'?'Utility':'Casual';
+ const local=available.filter(x=>x.category===category),pool=local.length>1?local:available;
+ const index=pool.findIndex(x=>x.id===current.catalogue);return pool[(index+1)%pool.length]?.id;
+}
+export function catalogueProfile(q:string):LookId|HairId|AccessoryId|'hair_default'|'accessories_clear'|undefined{
+ const command=q.replace(/^(?:(?:can you|could you|would you|please) )?/,'');
+ if(command==='restore original hair')return 'hair_default';
+ if(command==='remove all accessories')return 'accessories_clear';
+ const name=command.replace(/^(?:wear|use) (?:the )?/,'');
+ if(name===command)return undefined;
+ const normalized=name.replace(/^outfit /,'look ').replace(/^hairstyle[- ]/,'hair ').replace(/^(look|hair|accessory) (\d{1,2})$/,(_,kind,n)=>kind+'-'+n.padStart(2,'0'));
+ return [...APPROVED_LOOKS,...APPROVED_HAIR,...APPROVED_ACCESSORIES].find(x=>x.id===normalized||x.label.toLowerCase()===normalized)?.id;
+}
+
+export type PersonalPresentation={outfit:PersonalOutfit;scene:PersonalScene;glasses:boolean;shoes?:'default'|'contrast';activity?:PersonalActivity;ambient?:boolean;motionRequest?:number;catalogue?:LookId;hairstyle?:HairId;accessories?:AccessoryId[]};
+
+export type PersonalPreferences=PersonalPresentation&{auto:boolean;wardrobeAuto?:boolean;allowed:PersonalOutfit[];approvedLooks:LookId[];wakeHour?:number};
+export type BodyDimensions={height:number;width:number;depth:number;vertices:number};
+export type PersonalInspection={outfit:PersonalOutfit;glasses:boolean;shoes?:"default"|"contrast";status:string;dimensions?:BodyDimensions;ready:boolean;catalogue?:LookId;hairstyle?:HairId;accessories?:AccessoryId[]};
+export const PERSONAL_KEY='sarah.avatar.personal.v1';
+export const DEFAULT_PERSONAL:PersonalPreferences={outfit:'default',scene:'home',glasses:false,auto:false,shoes:"default",activity:"idle",ambient:true,allowed:[...PERSONAL_OUTFITS],approvedLooks:APPROVED_LOOKS.map(x=>x.id)};
+export function restorePersonal(raw:string|null):PersonalPreferences {
+ try{if(!raw||raw.length>4096)return {...DEFAULT_PERSONAL,allowed:[...PERSONAL_OUTFITS]};const v=JSON.parse(raw);
+  if(!v||typeof v!=='object')throw Error('invalid');
+  const approvedLooks=Array.isArray(v.approvedLooks)?APPROVED_LOOKS.filter(x=>v.approvedLooks.includes(x.id)).map(x=>x.id):APPROVED_LOOKS.map(x=>x.id);
+  const allowed=Array.isArray(v.allowed)?PERSONAL_OUTFITS.filter(o=>o==='default'||v.allowed.includes(o)):[...PERSONAL_OUTFITS];
+  return {approvedLooks,catalogue:approvedLooks.includes(v.catalogue)?v.catalogue:undefined,hairstyle:getHair(v.hairstyle)?.id,accessories:normalizeAccessories(v.accessories),outfit:allowed.includes(v.outfit)?v.outfit:'default',scene:PERSONAL_SCENES.includes(v.scene)?v.scene:'portrait',glasses:v.glasses===true,auto:v.auto===true,wardrobeAuto:v.wardrobeAuto===true,shoes:v.shoes==="contrast"?"contrast":"default",activity:PERSONAL_ACTIVITIES.includes(v.activity)?v.activity:"idle",ambient:v.ambient!==false,wakeHour:Number.isInteger(v.wakeHour)&&v.wakeHour>=5&&v.wakeHour<=9?v.wakeHour:6,motionRequest:Number.isSafeInteger(v.motionRequest)?v.motionRequest:0,allowed};
+ }catch{return {...DEFAULT_PERSONAL,allowed:[...PERSONAL_OUTFITS]};}
+}
+export function choosePersonalPresentation(profile:string,current:PersonalPreferences):PersonalPreferences|null{
+ if(profile==='hair_default')return {...current,hairstyle:undefined};
+ if(profile==='accessories_clear')return {...current,accessories:[]};
+ const hair=getHair(profile);if(hair)return {...current,hairstyle:hair.id};
+ const accessory=getAccessory(profile);if(accessory)return {...current,accessories:[...(current.accessories??[]).filter(x=>getAccessory(x)?.slot!==accessory.slot),accessory.id]};
+ const selected=getLook(profile);if(selected)return current.approvedLooks.includes(selected.id)?{...current,catalogue:selected.id,outfit:'default'}:null;
+ if(profile==='auto_outfit'){const catalogue=chooseCatalogueLook(current);if(catalogue){const category=getLook(catalogue)?.category;
+   const hairstyle:HairId=category==='Evening'?'hair-06':category==='Work'?'hair-04':category==='Utility'?'hair-01':category==='Rest'?'hair-12':'hair-07';
+   const accessories:AccessoryId[]=category==='Evening'?['accessory-02','accessory-04','accessory-11']:category==='Work'?['accessory-01','accessory-05']:category==='Utility'?['accessory-15','accessory-16']:category==='Rest'?[]:['accessory-03','accessory-12'];
+   return {...current,catalogue,outfit:'default',hairstyle,accessories};}}
+ const plans:Record<string,Partial<PersonalPresentation>>={
+   dress:{outfit:'dress',glasses:false},business:{outfit:'business',scene:'office',glasses:false},jacket:{outfit:'business'},bikini:{outfit:'bikini'},swimsuit:{outfit:'swimsuit'},undergarments:{outfit:'undergarments'},bedroom:{scene:'bedroom'},bathroom:{scene:'bathroom'},
+   beach:{outfit:'beach',scene:'home',glasses:false},default:{outfit:'default',glasses:false},
+   home:{scene:'home',activity:'idle'},reading:{glasses:true},office:{scene:'office',activity:'idle'},cinema:{scene:'cinema',activity:'watch'},kitchen:{scene:'kitchen',activity:'idle'},
+   shoes:{shoes:current.shoes==='contrast'?'default':'contrast'},shoes_default:{shoes:'default'},glasses_off:{glasses:false},
+   walk:{scene:current.scene==='portrait'?'home':current.scene,activity:'walk'},sit:{scene:current.scene==='cinema'?'cinema':'home',activity:'sit'},
+   stand:{activity:'idle',ambient:false},stir:{scene:'kitchen',activity:'cook'},read:{scene:'home',activity:'read',glasses:true},desk:{scene:'office',activity:'work'},fridge:{scene:'kitchen',activity:'fridge'},stove:{scene:'kitchen',activity:'stove'},nap:{scene:'bedroom',activity:'nap'},tv:{scene:'cinema',activity:'watch'},window:{scene:'home',activity:'window'},close_window:{scene:'home',activity:'close_window'},close_fridge:{scene:'kitchen',activity:'close_fridge'},pasta:{scene:'kitchen',activity:'pasta'},light_on:{scene:current.scene==='portrait'?'home':current.scene,activity:'light_on'},light_off:{scene:current.scene==='portrait'?'home':current.scene,activity:'light_off'},tv_off:{scene:'cinema',activity:'tv_off'},auto_outfit:{outfit:current.allowed.find(o=>o!=='default'&&o!==current.outfit&&['dress','business','beach'].includes(o))??'default'},plants:{scene:'home',activity:'plants'},eat:{scene:'home',activity:'eat'}
+ };
+ if(!Object.prototype.hasOwnProperty.call(plans,profile))return null;
+ const plan=plans[profile];if(plan.outfit&&!current.allowed.includes(plan.outfit))return null;
+ return {...current,...(plan.scene&&plan.scene!==current.scene?{activity:"idle" as const}:{}),...plan,...(plan.outfit?{catalogue:undefined}:{}),...(profile==='default'?{hairstyle:undefined,accessories:[],shoes:'default' as const}:{}),motionRequest:plan.scene!==undefined||plan.activity!==undefined?(current.motionRequest??0)+1:current.motionRequest};
+}
+// Stable home graph. A hall connects actual door apertures. Interior navigation is bounded;
+// the regional simulation remains the only exterior population/economy owner.
+export type HomeRoom='home'|'kitchen'|'office'|'bedroom'|'bathroom'|'cinema';
+export const HOME_ROOMS:readonly HomeRoom[]=['home','kitchen','office','bedroom','bathroom','cinema'];
+export const HOME_CENTERS:Record<HomeRoom,readonly [number,number]>={home:[-12,-5],kitchen:[0,-5],office:[12,-5],bedroom:[-12,5],bathroom:[0,5],cinema:[12,5]};
+export const HOME_FRONT:readonly [number,number]=[18.5,0];
+export const HOME_WORLD_CELL={x:6,z:10}; // pre-existing Central regional site, not a new plot or economy entity
+export const COAST_PORTAL_CELL={x:6,z:114}; // dry road immediately north of mapped ocean
+export function homeRoom(scene:PersonalScene):HomeRoom{return HOME_ROOMS.includes(scene as HomeRoom)?scene as HomeRoom:'home';}
+export function homeDoor(room:HomeRoom):[number,number]{const [x,z]=HOME_CENTERS[room];return [x,z+(z<0?3.35:-3.35)];}
+export function homeRoomAt(x:number,z:number):HomeRoom|null{
+ return HOME_ROOMS.find(r=>{const [rx,rz]=HOME_CENTERS[r];return Math.abs(x-rx)<5.9&&Math.abs(z-rz)<3.35;})??null;
+}
+export function homeRoute(from:readonly [number,number],to:HomeRoom|'outside',final?:readonly [number,number]):[number,number][]{
+ const src=homeRoomAt(...from),result:[number,number][]=[];
+ if(src&&src!==to){const [x,z]=homeDoor(src);result.push([x,z],[x,0]);}else if(!src&&Math.abs(from[1])>.04)result.push([from[0],0]);
+ if(to==='outside'){result.push([HOME_FRONT[0],0]);return result;}
+ const center=HOME_CENTERS[to],door=homeDoor(to);
+ if(src!==to)result.push([center[0],0],door,[center[0],center[1]]);
+ result.push(final?[...final]:[...center]);return result;
+}
+// Single destination, not circular patrol. Idle activities only change with
+// consent and a meaningful, infrequent time-of-day goal.
+export const HOME_RECIPE="vegetable soup";
+export type HomeWitness={capturedAtMs:number;room:HomeRoom|null;window:boolean;fridge:boolean;heat:boolean;meal:boolean;recipe:"vegetable soup"|"pasta";lights:boolean;tv:boolean;objects:string[];media?:{capturedAtMs:number;title:string;status:"playing"|"paused"|"ended";position:number|null}};
+export const HOME_FIXTURE_LABELS:Record<HomeRoom,readonly string[]>={home:["sofa","dining table","window","cup","plant"],kitchen:["refrigerator","cooktop","sink","cabinet"],office:["desk","desk chair","keyboard","monitor"],bedroom:["bed","wardrobe"],bathroom:["sink","shower","mirror"],cinema:["sofa","television frame","window"]};
+
+export function homeRoutine(hour:number,wakeHour=6):{room:HomeRoom;activity:PersonalActivity}{
+ if(hour>=wakeHour&&hour<9||hour>=12&&hour<13||hour>=18&&hour<19)return {room:'kitchen',activity:'cook'};
+ if(hour>=9&&hour<17)return {room:'office',activity:'work'};
+ if(hour>=21||hour<wakeHour)return {room:'bedroom',activity:'nap'};
+ if(hour>=19&&hour<21)return {room:'cinema',activity:'watch'};
+ return {room:'home',activity:'read'};
+}
+// Study only metadata already explicitly loaded through the audited Media Player.
+type MediaStudyEntry={name:string;group:string;kind:"audio"|"video"|"hls"};
+let homeMediaCatalog:MediaStudyEntry[]=[],mediaCursor=0,lastMediaStudy=0,latestMediaStudy:MediaStudyEntry|null=null;
+export function publishHomeMediaCatalog(rows:readonly MediaStudyEntry[]){
+ // Store metadata only, never stream URLs, frames, credentials or a network task.
+ homeMediaCatalog=[];mediaCursor=0;lastMediaStudy=0;latestMediaStudy=null;
+ const stride=Math.max(1,Math.ceil(rows.length/256)),seen=new Set<string>();
+ for(let i=0;i<rows.length&&homeMediaCatalog.length<256;i+=stride){
+  const row=rows[i],name=row.name.replace(/[\x00-\x1f\x7f]/g," ").trim().slice(0,100),group=row.group.replace(/[\x00-\x1f\x7f]/g," ").trim().slice(0,60);
+  const key=name.toLowerCase()+"|"+group.toLowerCase();
+  if(name&&group&&!seen.has(key)&&["audio","video","hls"].includes(row.kind)){seen.add(key);homeMediaCatalog.push({name,group,kind:row.kind});}
+ }
+}
+export function readHomeMediaStudy(){return latestMediaStudy?{...latestMediaStudy,reviewed:mediaCursor,total:homeMediaCatalog.length}:null;}
+// One bounded in-memory plan, not a claim that a nonexistent renderer moved.
+type RoutineWitness={capturedAtMs:number;room:HomeRoom;activity:PersonalActivity};
+let routineWitness:RoutineWitness|null=null;
+export function updateHomeRoutineWitness(permitted:boolean,now=Date.now()){
+ if(!permitted){routineWitness=null;return;}
+ try{
+  const prefs=restorePersonal(localStorage.getItem(PERSONAL_KEY));
+  if(!prefs.ambient||prefs.scene==="beach"){routineWitness=null;return;}
+  const goal=homeRoutine(new Date(now).getHours(),prefs.wakeHour??6);
+  if(["read","watch","work"].includes(goal.activity)&&mediaCursor<homeMediaCatalog.length&&now-lastMediaStudy>=900000){latestMediaStudy=homeMediaCatalog[mediaCursor++];lastMediaStudy=now;}
+  routineWitness={capturedAtMs:now,...goal};
+ }catch{routineWitness=null;}
+}
+export function readHomeRoutineWitness(now=Date.now()):RoutineWitness|null{
+ return routineWitness&&now-routineWitness.capturedAtMs>=0&&now-routineWitness.capturedAtMs<=15000?{...routineWitness}:null;
+}
+export function homeWalkable(x:number,z:number,from:readonly [number,number]):boolean{
+ if(!Number.isFinite(x)||!Number.isFinite(z)||Math.abs(x)>18.50||Math.abs(z)>8.12)return false;
+ const before=homeRoomAt(...from),after=homeRoomAt(x,z);
+ if(before!==after){const r=before??after;if(r&&Math.abs(x-HOME_CENTERS[r][0])>1.02)return false;}
+ if(before&&after&&before!==after)return false;
+ if(after){const [cx,cz]=HOME_CENTERS[after],sign=cz<0?1:-1,lx=(x-cx)*sign,lz=(z-cz)*sign;
+  if(Math.abs(lx)>5.58||lz< -2.95)return false;
+  const inside=(a:number,b:number,w:number,d:number)=>{
+   if(Math.abs(lx-a)>=w/2+.16||Math.abs(lz-b)>=d/2+.16)return false;
+   const fx=(from[0]-cx)*sign,fz=(from[1]-cz)*sign;
+   const wasInside=Math.abs(fx-a)<w/2+.16&&Math.abs(fz-b)<d/2+.16;
+   // Permit a seated/docked actor to leave furniture; never enter it manually.
+   return !(wasInside&&Math.hypot(lx-a,lz-b)>Math.hypot(fx-a,fz-b)+1e-6);
+  };
+  if(after==='home'||after==='cinema')return !inside(-1.78,-1.61,3.1,1.03)&&!inside(-3.45,.36,1.34,.76)&&!(after==='home'&&(inside(2.75,.22,2.12,1.24)||inside(2.75,1.53,.83,.82)));
+  if(after==='kitchen'||after==='office')return !inside(1.55,-2.15,4.53,1.43)&&!(after==='kitchen'&&inside(-3.86,-2.53,1.21,1.10))&&!(after==='office'&&inside(1.55,-.55,.88,.87));
+  if(after==='bedroom')return !inside(-1.885,-1.45,2.68,3.19)&&!inside(2.61,-2.32,1.71,.96);
+  if(after==='bathroom')return !inside(-2.25,-2.32,2,.99)&&!inside(2.39,-2.03,1.91,1.89)&&!inside(1.60,1.04,.95,1.09);
+ }
+ return true;
+}
+/** Bounded local floor-plan routing. The final short docking step is reserved
+ * for seated/bed poses; the transit path avoids furniture and wall apertures. */
+export function homeNavigationRoute(from:readonly [number,number],to:HomeRoom|'outside',final?:readonly [number,number]):[number,number][]|null{
+ const base=homeRoute(from,to,final),out:[number,number][]=[];let start:[number,number]=[...from];
+ const clear=(a:readonly [number,number],b:readonly [number,number])=>{
+  const d=Math.hypot(b[0]-a[0],b[1]-a[1]);let prev=a;
+  for(let i=1;i<=Math.max(1,Math.ceil(d/.15));i++){const t=i/Math.max(1,Math.ceil(d/.15)),p:[number,number]=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];if(!homeWalkable(...p,prev))return false;prev=p;}return true;
+ };
+ const valid=(p:readonly [number,number])=>homeWalkable(p[0],p[1],p);
+ // Pick a clear stand point by a bounded search around a furniture contact.
+ const approach=(p:readonly [number,number],other:readonly [number,number]):[number,number]|null=>{
+  if(valid(p))return [...p];const choices:[number,number][]=[];
+  for(const d of [.3,.45,.6,.75,1,1.3])for(let i=0;i<16;i++){const a=i*Math.PI/8,q:[number,number]=[p[0]+Math.sin(a)*d,p[1]+Math.cos(a)*d];if(valid(q)&&homeRoomAt(...p)===homeRoomAt(...q))choices.push(q);}
+  return choices.sort((a,b)=>Math.hypot(a[0]-p[0],a[1]-p[1])+.12*Math.hypot(a[0]-other[0],a[1]-other[1])-Math.hypot(b[0]-p[0],b[1]-p[1])-.12*Math.hypot(b[0]-other[0],b[1]-other[1]))[0]??null;
+ };
+ for(let j=0;j<base.length;j++){
+  const goal=base[j],a=approach(start,goal),b=approach(goal,start);if(!a||!b)return null;
+  if(Math.hypot(a[0]-start[0],a[1]-start[1])>.01)out.push(a);
+  if(clear(a,b))out.push(b);
+  else{
+   const q:[number,number][]=[a],parents:number[]=[-1],seen=new Set<string>(),key=(p:readonly [number,number])=>Math.round(p[0]*2)+":"+Math.round(p[1]*2);seen.add(key(a));let found=-1;
+   for(let i=0;i<q.length&&q.length<3000;i++){const p=q[i];if(Math.hypot(p[0]-b[0],p[1]-b[1])<1.1&&clear(p,b)){found=i;break;}
+    for(const [x,z] of [[.5,0],[-.5,0],[0,.5],[0,-.5]]){const n:[number,number]=[p[0]+x,p[1]+z],k=key(n);if(seen.has(k)||!clear(p,n))continue;seen.add(k);parents.push(i);q.push(n);}
+   }
+   if(found<0)return null;const path:[number,number][]=[];for(let i=found;i>0;i=parents[i])path.push(q[i]);out.push(...path.reverse(),b);
+  }
+  if(Math.hypot(b[0]-goal[0],b[1]-goal[1])>.01){if(j!==base.length-1)return null;out.push(goal);}start=goal;
+ }
+ return out.filter((p,i)=>!i||Math.hypot(p[0]-out[i-1][0],p[1]-out[i-1][1])>.025);
+}
+// Mask channels are the existing R32 authored garment coverage, normalized Y and anatomical X.
+// Opaque coverage is intentionally conservative (full torso bands and shorts); no mesh removal.
+export type NanoStyle='bikini'|'swimsuit'|'undergarments';
+export function isNanoStyle(o:PersonalOutfit):o is NanoStyle{return o==='bikini'||o==='swimsuit'||o==='undergarments';}
+export function nanoSuitPixels(base:Uint8ClampedArray,mask:Uint8ClampedArray,style:NanoStyle,appearance:AvatarAppearance,color=style==='undergarments'?'#51405e':style==='bikini'?'#276d75':'#28566b'){
+ if(base.length!==2048*2048*4||mask.length!==base.length||!isNanoStyle(style))throw Error('Incompatible nano-suit atlas');
+ const hex=(s:string)=>/^#[0-9a-f]{6}$/i.test(s)?[1,3,5].map(i=>parseInt(s.slice(i,i+2),16)):[217,170,144];
+ const skin=hex(appearance.skin??'#d9aa96'),cloth=hex(color),result=new Uint8ClampedArray(base);let changed=0,covered=0;
+ for(let i=0;i<base.length;i+=4){
+  const r=base[i],g=base[i+1],b=base[i+2],m=mask[i]/255,y=mask[i+1]/255,x=mask[i+2]/255;
+  if(m===0||g<r-6||b<r-6||g+b<r*2-5||base[i+3]<250)continue;
+  // Coverage includes full chest/back and upper thighs, independent of pose. Preserve skin/hair from original atlas.
+  const tank=y>=(style==='undergarments'?.66:.65)&&y<=.87&&x<.53,shorts=y>=.41&&y<=(style==='undergarments'?.625:.64)&&x<.53;
+  const opaque=style==='swimsuit'?y>=.41&&y<=.87&&x<.53:tank||shorts;
+  const target=opaque?cloth:skin,shade=.86+.25*((r+g+b)/765);
+  for(let k=0;k<3;k++)result[i+k]=Math.round(base[i+k]*(1-m)+target[k]*shade*m);
+  changed++;if(opaque)covered++;
+ }
+ if(changed<1000||covered<1000)throw Error('Nano-material coverage not established');return result;
+}
+// Fit cross-sections to the actual authored mesh in bind coordinates.
+// Width includes arms; values are not anthropometric tailoring measurements.
+export function measurePersonalBody(p:{count:number;getX:(i:number)=>number;getY:(i:number)=>number;getZ:(i:number)=>number}):BodyDimensions{
+ if(p.count!==148419)throw Error('Incompatible body vertex count');
+ const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+ for(let i=0;i<p.count;i++){const v=[p.getX(i),p.getY(i),p.getZ(i)];for(let k=0;k<3;k++){if(!Number.isFinite(v[k]))throw Error('Invalid body vertex');lo[k]=Math.min(lo[k],v[k]);hi[k]=Math.max(hi[k],v[k]);}}
+ const [width,height,depth]=hi.map((v,i)=>v-lo[i]);
+ if(height<1.69||height>1.71||width<1.3||width>1.5||depth<.3||depth>.45)throw Error('Incompatible authored bounds');
+ return {height,width,depth,vertices:p.count};
+}
+export function personalSkirtRings(p:{count:number;getX:(i:number)=>number;getY:(i:number)=>number;getZ:(i:number)=>number},outfit:PersonalOutfit,look?:CatalogueLook){
+ if(!look&&outfit!=='dress'&&outfit!=='beach')return [];
+ const top=1.12,end=look?.hem??(outfit==='dress'?.57:.76),n=12,rings=[];
+ for(let j=0;j<=n;j++){const t=j/n,y=top+(end-top)*t;let rx=0,zlo=Infinity,zhi=-Infinity;
+  for(let i=0;i<p.count;i++)if(Math.abs(p.getY(i)-y)<.026&&Math.abs(p.getX(i))<.25){rx=Math.max(rx,Math.abs(p.getX(i)));zlo=Math.min(zlo,p.getZ(i));zhi=Math.max(zhi,p.getZ(i));}
+  if(!rx||!Number.isFinite(zlo)||!Number.isFinite(zhi))throw Error('Body cross-section unavailable');
+  const flare=(look?.flare??(outfit==='dress'?.17:.105))*t;
+  rings.push({y,rx:rx*1.16+.018+flare,rz:(zhi-zlo)*.68+.018+flare*.78,zc:(zhi+zlo)/2});
+ }
+ return rings;
+}
 export function inferStyleContext(action:string, background:string):StyleContext {
   const a=action.toLowerCase().replace(/[_-]+/g," ");
   if(/\b(rest|resting|sleep|sleeping|relax|relaxing|idle)\b/.test(a))return 'rest';
@@ -175,7 +477,7 @@ export function makeTextilePixels(base:Uint8ClampedArray,mask:Uint8ClampedArray,
 }
 /** Conservative color-derived masks for the exact marked R32 atlas; not semantic segmentation. */
 export function restoreAvatarAppearance(raw:string|null):AvatarAppearance {
- try{if(!raw||raw.length>256)return {};const v=JSON.parse(raw);if(!v||typeof v!=="object")return {};const out:AvatarAppearance={};for(const k of ['hair','skin'] as const)if(typeof v[k]==='string'&&/^#[0-9a-f]{6}$/i.test(v[k]))out[k]=v[k];return out;}catch{return {};}
+ try{if(!raw||raw.length>256)return {};const v=JSON.parse(raw);if(!v||typeof v!=="object")return {};const out:AvatarAppearance={};for(const k of ['hair','skin'] as const)if(typeof v[k]==='string'&&/^#[0-9a-f]{6}$/i.test(v[k]))out[k]=v[k];for(const k of ['figureWidth','figureDepth'] as const)if(typeof v[k]==='number'&&Number.isFinite(v[k])&&v[k]>=.88&&v[k]<=1.12&&v[k]!==1)out[k]=v[k];return out;}catch{return {};}
 }
 // C03: one bounded local presentation preference; preserve the C02 storage key.
 export const AVATAR_APPEARANCE_KEY='sarah.avatar.appearance.v1';
@@ -191,7 +493,7 @@ export function writeAvatarAppearancePreference(value:AvatarAppearance,storage?:
  appearanceSessionOnly=!persisted;return {value:{...clean},persisted};
 }
 export function avatarAppearanceNeedsHigh(appearance:AvatarAppearance,quality:'auto'|'low'|'high'){
- return quality!=='low'&&!!(appearance.hair||appearance.skin);
+ return quality!=='low'&&!!(appearance.hair||appearance.skin||appearance.figureWidth||appearance.figureDepth);
 }
 export function makeAvatarAppearancePixels(base:Uint8ClampedArray,garment:Uint8ClampedArray,styled:Uint8ClampedArray,appearance:AvatarAppearance){
  if(base.length!==2048*2048*4||garment.length!==base.length||styled.length!==base.length)throw Error('Appearance atlas contract mismatch');
@@ -242,16 +544,19 @@ export const BODY_MOTION_CLIPS=['Walking','Running','Agree_Gesture','Big_Wave_He
 /** R33: bounded regional extension. Original town coordinates and checkpoint remain unchanged. */
 export const LEGACY_REGION={minX:-30,maxX:53,minZ:-30,maxZ:49} as const;
 // Equal 84x80 tiles; old cells remain in their original coordinate system.
-export const REGION={minX:-198,maxX:221,minZ:-190,maxZ:209} as const;
-export const WORLD_ZONES=[{"id": 1, "key": "hotzone", "name": "Hotzone", "biome": "volcanic", "cell": {"x": -78, "z": -70}, "color": "#78564a", "resources": ["obsidian", "basalt", "sulfur", "geothermal heat"], "discoveries": ["buried settlements", "volcanic artifacts"], "roles": [2, 3, 6]}, {"id": 2, "key": "desert", "name": "Desert Plains", "biome": "arid", "cell": {"x": 6, "z": -70}, "color": "#c6ae70", "resources": ["silica", "sandstone", "gypsum", "solar energy"], "discoveries": ["fossils", "ancient tablets", "trade routes"], "roles": [2, 3, 8]}, {"id": 3, "key": "winter", "name": "Winter City", "biome": "alpine", "cell": {"x": 90, "z": -70}, "color": "#d9e5ec", "resources": ["ice", "freshwater", "cold air"], "discoveries": ["glacial artifacts", "ice cores"], "roles": [3, 5, 6]}, {"id": 4, "key": "wilderness", "name": "Wilderness", "biome": "forest", "cell": {"x": -78, "z": 10}, "color": "#416b3b", "resources": ["timber", "rubber", "botanical compounds"], "discoveries": ["hidden ruins", "simulated organisms"], "roles": [1, 3, 7, 8]}, {"id": 5, "key": "metro", "name": "Megacybertropolis", "biome": "temperate", "cell": {"x": 6, "z": 10}, "color": "#759343", "resources": ["manufactured goods", "knowledge"], "discoveries": ["archives", "museums"], "roles": [3, 4, 10, 11]}, {"id": 6, "key": "highlands", "name": "Highlands", "biome": "mountain", "cell": {"x": 90, "z": 10}, "color": "#878478", "resources": ["iron ore", "copper", "rare-earth-bearing ore", "quartz"], "discoveries": ["ancient mines", "geological samples"], "roles": [2, 3, 6]}, {"id": 7, "key": "agriculture", "name": "Agriculture", "biome": "farmland", "cell": {"x": -78, "z": 90}, "color": "#93a453", "resources": ["fertile soil", "crops", "livestock"], "discoveries": ["irrigation ruins", "ancient farming tools"], "roles": [0, 8, 11]}, {"id": 8, "key": "maritime", "name": "Maritime", "biome": "coast", "cell": {"x": 6, "z": 90}, "color": "#a8a77d", "resources": ["salt", "marine resources", "imported cargo"], "discoveries": ["shipwrecks", "navigation artifacts"], "roles": [5, 9, 11]}, {"id": 9, "key": "space_industry", "name": "Space & Industry", "biome": "industrial", "cell": {"x": 90, "z": 90}, "color": "#819099", "resources": ["refined metals", "silicon", "composites"], "discoveries": ["historical machinery", "aviation artifacts"], "roles": [2, 3, 5, 6, 11]}, {"id": 10, "key": "volcanic_frontier", "name": "Volcanic Wasteland", "biome": "volcanic", "cell": {"x": -162, "z": -150}, "color": "#70534b", "resources": ["basalt", "geothermal heat"], "discoveries": ["lava fields", "mineral samples"], "roles": [2, 3, 6]}, {"id": 11, "key": "ancient_civilizations", "name": "Ancient Civilizations", "biome": "arid", "cell": {"x": -78, "z": -150}, "color": "#ba9966", "resources": ["sandstone", "clay"], "discoveries": ["buried settlements", "artifacts"], "roles": [2, 3, 8]}, {"id": 12, "key": "savanna", "name": "Savanna & Wildlife", "biome": "farmland", "cell": {"x": 6, "z": -150}, "color": "#a3a65c", "resources": ["grassland", "wildlife"], "discoveries": ["habitat surveys"], "roles": [0, 3, 7]}, {"id": 13, "key": "arctic_glaciers", "name": "Arctic Glaciers", "biome": "alpine", "cell": {"x": 90, "z": -150}, "color": "#c6dce7", "resources": ["ice", "freshwater"], "discoveries": ["ice cores"], "roles": [3, 5]}, {"id": 14, "key": "frozen_frontier", "name": "Frozen Frontier", "biome": "alpine", "cell": {"x": 174, "z": -150}, "color": "#dce8ed", "resources": ["freshwater", "minerals"], "discoveries": ["historic expeditions"], "roles": [2, 3, 6]}, {"id": 15, "key": "geothermal_industries", "name": "Geothermal Industries", "biome": "industrial", "cell": {"x": -162, "z": -70}, "color": "#887164", "resources": ["geothermal heat", "minerals"], "discoveries": ["thermal engineering trials"], "roles": [2, 3, 5, 6]}, {"id": 16, "key": "alpine_wilderness", "name": "Alpine Wilderness", "biome": "mountain", "cell": {"x": 174, "z": -70}, "color": "#a2a8a2", "resources": ["stone", "alpine timber"], "discoveries": ["geological samples"], "roles": [1, 3, 8]}, {"id": 17, "key": "rainforest_preserve", "name": "Rainforest Preserve", "biome": "forest", "cell": {"x": -162, "z": 10}, "color": "#315f43", "resources": ["timber", "botanical compounds"], "discoveries": ["ecosystem discoveries"], "roles": [1, 3, 7, 8]}, {"id": 18, "key": "mining_refineries", "name": "Mining & Refineries", "biome": "industrial", "cell": {"x": 174, "z": 10}, "color": "#80838d", "resources": ["ore", "refined metals"], "discoveries": ["mineral surveys"], "roles": [2, 3, 5, 6, 8]}, {"id": 19, "key": "freshwater_lakes", "name": "Freshwater Lakes", "biome": "coast", "cell": {"x": -162, "z": 90}, "color": "#73978c", "resources": ["freshwater", "fish"], "discoveries": ["freshwater ecology"], "roles": [3, 8, 9]}, {"id": 20, "key": "advanced_research", "name": "Advanced Research", "biome": "industrial", "cell": {"x": 174, "z": 90}, "color": "#758b99", "resources": ["laboratory materials"], "discoveries": ["experimental prototypes"], "roles": [3, 5, 6]}, {"id": 21, "key": "rural_frontier", "name": "Rural Frontier", "biome": "farmland", "cell": {"x": -162, "z": 170}, "color": "#9ca762", "resources": ["fertile soil", "crops"], "discoveries": ["early settlement remains"], "roles": [0, 2, 8]}, {"id": 22, "key": "coastal_communities", "name": "Coastal Communities", "biome": "coast", "cell": {"x": -78, "z": 170}, "color": "#8ca497", "resources": ["fish", "salt"], "discoveries": ["coastal history"], "roles": [2, 5, 9, 11]}, {"id": 23, "key": "deep_ocean", "name": "Deep Ocean", "biome": "coast", "cell": {"x": 6, "z": 170}, "color": "#316b84", "resources": ["marine resources"], "discoveries": ["deep-water surveys"], "roles": [3, 9]}, {"id": 24, "key": "island_archipelago", "name": "Island Archipelago", "biome": "coast", "cell": {"x": 90, "z": 170}, "color": "#7a9e8d", "resources": ["fish", "botanical samples"], "discoveries": ["maritime archaeology"], "roles": [3, 8, 9]}, {"id": 25, "key": "aerospace_range", "name": "Aerospace Test Range", "biome": "industrial", "cell": {"x": 174, "z": 170}, "color": "#8c959f", "resources": ["silica", "metals"], "discoveries": ["flight test results"], "roles": [2, 3, 5, 6]}] as const;
-const WORLD_ZONE_GRID=[[10,11,12,13,14],[15,1,2,3,16],[17,4,5,6,18],[19,7,8,9,20],[21,22,23,24,25]] as const;
-export function worldZoneId(x:number,z:number){return WORLD_ZONE_GRID[Math.max(0,Math.min(4,Math.floor((z-REGION.minZ)/80)))][Math.max(0,Math.min(4,Math.floor((x-REGION.minX)/84)))];}
+export const REGION={minX:-282,maxX:305,minZ:-190,maxZ:369} as const;
+export const WORLD_ZONES=[{"id": 1, "key": "hotzone", "name": "Hotzone", "biome": "volcanic", "cell": {"x": -78, "z": -70}, "color": "#78564a", "resources": ["obsidian", "basalt", "sulfur", "geothermal heat"], "discoveries": ["buried settlements", "volcanic artifacts"], "roles": [2, 3, 6]}, {"id": 2, "key": "desert", "name": "Desert Plains", "biome": "arid", "cell": {"x": 6, "z": -70}, "color": "#c6ae70", "resources": ["silica", "sandstone", "gypsum", "solar energy"], "discoveries": ["fossils", "ancient tablets", "trade routes"], "roles": [2, 3, 8]}, {"id": 3, "key": "winter", "name": "Winter City", "biome": "alpine", "cell": {"x": 90, "z": -70}, "color": "#d9e5ec", "resources": ["ice", "freshwater", "cold air"], "discoveries": ["glacial artifacts", "ice cores"], "roles": [3, 5, 6]}, {"id": 4, "key": "wilderness", "name": "Wilderness", "biome": "forest", "cell": {"x": -78, "z": 10}, "color": "#416b3b", "resources": ["timber", "rubber", "botanical compounds"], "discoveries": ["hidden ruins", "simulated organisms"], "roles": [1, 3, 7, 8]}, {"id": 5, "key": "metro", "name": "Megacybertropolis", "biome": "temperate", "cell": {"x": 6, "z": 10}, "color": "#759343", "resources": ["manufactured goods", "knowledge"], "discoveries": ["archives", "museums"], "roles": [3, 4, 10, 11]}, {"id": 6, "key": "highlands", "name": "Highlands", "biome": "mountain", "cell": {"x": 90, "z": 10}, "color": "#878478", "resources": ["iron ore", "copper", "rare-earth-bearing ore", "quartz"], "discoveries": ["ancient mines", "geological samples"], "roles": [2, 3, 6]}, {"id": 7, "key": "agriculture", "name": "Agriculture", "biome": "farmland", "cell": {"x": -78, "z": 90}, "color": "#93a453", "resources": ["fertile soil", "crops", "livestock"], "discoveries": ["irrigation ruins", "ancient farming tools"], "roles": [0, 8, 11]}, {"id": 8, "key": "maritime", "name": "Maritime", "biome": "coast", "cell": {"x": 6, "z": 90}, "color": "#a8a77d", "resources": ["salt", "marine resources", "imported cargo"], "discoveries": ["shipwrecks", "navigation artifacts"], "roles": [5, 9, 11]}, {"id": 9, "key": "space_industry", "name": "Space & Industry", "biome": "industrial", "cell": {"x": 90, "z": 90}, "color": "#819099", "resources": ["refined metals", "silicon", "composites"], "discoveries": ["historical machinery", "aviation artifacts"], "roles": [2, 3, 5, 6, 11]}, {"id": 10, "key": "volcanic_frontier", "name": "Volcanic Wasteland", "biome": "volcanic", "cell": {"x": -162, "z": -150}, "color": "#70534b", "resources": ["basalt", "geothermal heat"], "discoveries": ["lava fields", "mineral samples"], "roles": [2, 3, 6]}, {"id": 11, "key": "ancient_civilizations", "name": "Ancient Civilizations", "biome": "arid", "cell": {"x": -78, "z": -150}, "color": "#ba9966", "resources": ["sandstone", "clay"], "discoveries": ["buried settlements", "artifacts"], "roles": [2, 3, 8]}, {"id": 12, "key": "savanna", "name": "Savanna & Wildlife", "biome": "farmland", "cell": {"x": 6, "z": -150}, "color": "#a3a65c", "resources": ["grassland", "wildlife"], "discoveries": ["habitat surveys"], "roles": [0, 3, 7]}, {"id": 13, "key": "arctic_glaciers", "name": "Arctic Glaciers", "biome": "alpine", "cell": {"x": 90, "z": -150}, "color": "#c6dce7", "resources": ["ice", "freshwater"], "discoveries": ["ice cores"], "roles": [3, 5]}, {"id": 14, "key": "frozen_frontier", "name": "Frozen Frontier", "biome": "alpine", "cell": {"x": 174, "z": -150}, "color": "#dce8ed", "resources": ["freshwater", "minerals"], "discoveries": ["historic expeditions"], "roles": [2, 3, 6]}, {"id": 15, "key": "geothermal_industries", "name": "Geothermal Industries", "biome": "industrial", "cell": {"x": -162, "z": -70}, "color": "#887164", "resources": ["geothermal heat", "minerals"], "discoveries": ["thermal engineering trials"], "roles": [2, 3, 5, 6]}, {"id": 16, "key": "alpine_wilderness", "name": "Alpine Wilderness", "biome": "mountain", "cell": {"x": 174, "z": -70}, "color": "#a2a8a2", "resources": ["stone", "alpine timber"], "discoveries": ["geological samples"], "roles": [1, 3, 8]}, {"id": 17, "key": "rainforest_preserve", "name": "Rainforest Preserve", "biome": "forest", "cell": {"x": -162, "z": 10}, "color": "#315f43", "resources": ["timber", "botanical compounds"], "discoveries": ["ecosystem discoveries"], "roles": [1, 3, 7, 8]}, {"id": 18, "key": "mining_refineries", "name": "Mining & Refineries", "biome": "industrial", "cell": {"x": 174, "z": 10}, "color": "#80838d", "resources": ["ore", "refined metals"], "discoveries": ["mineral surveys"], "roles": [2, 3, 5, 6, 8]}, {"id": 19, "key": "freshwater_lakes", "name": "Freshwater Lakes", "biome": "coast", "cell": {"x": -162, "z": 90}, "color": "#73978c", "resources": ["freshwater", "fish"], "discoveries": ["freshwater ecology"], "roles": [3, 8, 9]}, {"id": 20, "key": "advanced_research", "name": "Advanced Research", "biome": "industrial", "cell": {"x": 174, "z": 90}, "color": "#758b99", "resources": ["laboratory materials"], "discoveries": ["experimental prototypes"], "roles": [3, 5, 6]}, {"id": 21, "key": "rural_frontier", "name": "Rural Frontier", "biome": "farmland", "cell": {"x": -162, "z": 170}, "color": "#9ca762", "resources": ["fertile soil", "crops"], "discoveries": ["early settlement remains"], "roles": [0, 2, 8]}, {"id": 22, "key": "coastal_communities", "name": "Coastal Communities", "biome": "coast", "cell": {"x": -78, "z": 170}, "color": "#8ca497", "resources": ["fish", "salt"], "discoveries": ["coastal history"], "roles": [2, 5, 9, 11]}, {"id": 23, "key": "deep_ocean", "name": "Deep Ocean", "biome": "coast", "cell": {"x": 6, "z": 170}, "color": "#316b84", "resources": ["marine resources"], "discoveries": ["deep-water surveys"], "roles": [3, 9]}, {"id": 24, "key": "island_archipelago", "name": "Island Archipelago", "biome": "coast", "cell": {"x": 90, "z": 170}, "color": "#7a9e8d", "resources": ["fish", "botanical samples"], "discoveries": ["maritime archaeology"], "roles": [3, 8, 9]}, {"id": 25, "key": "aerospace_range", "name": "Aerospace Test Range", "biome": "industrial", "cell": {"x": 174, "z": 170}, "color": "#8c959f", "resources": ["silica", "metals"], "discoveries": ["flight test results"], "roles": [2, 3, 5, 6]}, {"id": 26, "key": "coral_reefs", "name": "Coral Reefs", "biome": "coast", "cell": {"x": -162, "z": 250}, "color": "#478c8d", "resources": ["reef fish"], "discoveries": ["coral ecology"], "roles": [3, 9]}, {"id": 27, "key": "tropical_islands", "name": "Tropical Islands", "biome": "coast", "cell": {"x": -78, "z": 250}, "color": "#9eb888", "resources": ["fruit and fish"], "discoveries": ["island ecology"], "roles": [2, 5, 9, 11]}, {"id": 28, "key": "open_ocean", "name": "Open Ocean", "biome": "coast", "cell": {"x": 6, "z": 250}, "color": "#326e8b", "resources": ["marine resources"], "discoveries": ["ocean currents"], "roles": [3, 9]}, {"id": 29, "key": "marine_sanctuary", "name": "Marine Sanctuary", "biome": "coast", "cell": {"x": 90, "z": 250}, "color": "#3c8887", "resources": ["protected habitat"], "discoveries": ["marine biodiversity"], "roles": [3, 9]}, {"id": 30, "key": "offshore_energy", "name": "Offshore Energy", "biome": "coast", "cell": {"x": 174, "z": 250}, "color": "#5a8491", "resources": ["wind energy"], "discoveries": ["offshore engineering"], "roles": [2, 5, 9, 11]}, {"id": 31, "key": "fishing_grounds", "name": "Fishing Grounds", "biome": "coast", "cell": {"x": -162, "z": 330}, "color": "#4487a0", "resources": ["fish"], "discoveries": ["fishery surveys"], "roles": [3, 9]}, {"id": 32, "key": "oceanic_trade_routes", "name": "Oceanic Trade Routes", "biome": "coast", "cell": {"x": -78, "z": 330}, "color": "#386981", "resources": ["cargo"], "discoveries": ["navigation survey"], "roles": [2, 5, 9, 11]}, {"id": 33, "key": "abyssal_trench", "name": "Abyssal Trench", "biome": "coast", "cell": {"x": 6, "z": 330}, "color": "#264b70", "resources": ["deep-water samples"], "discoveries": ["depth survey"], "roles": [3, 9]}, {"id": 34, "key": "underwater_research", "name": "Underwater Research", "biome": "coast", "cell": {"x": 90, "z": 330}, "color": "#386e87", "resources": ["scientific samples"], "discoveries": ["marine research"], "roles": [3, 9]}, {"id": 35, "key": "oceanic_frontier", "name": "Oceanic Frontier", "biome": "coast", "cell": {"x": 174, "z": 330}, "color": "#32758b", "resources": ["marine resources"], "discoveries": ["frontier surveys"], "roles": [3, 9]}, {"id": 36, "key": "lightcycle_stadium", "name": "Lightcycle Stadium", "biome": "industrial", "cell": {"x": -246, "z": -150}, "color": "#566578", "resources": ["spectator services", "competition data"], "discoveries": ["strategy and navigation trials"], "roles": [2, 3, 5, 10, 11]}, {"id": 37, "key": "robotics_park", "name": "Robotics Engineering Park", "biome": "industrial", "cell": {"x": -246, "z": -70}, "color": "#788b93", "resources": ["robot components", "engineering knowledge"], "discoveries": ["grip and load trials"], "roles": [2, 3, 5, 6]}, {"id": 38, "key": "science_district", "name": "Experimental Science District", "biome": "industrial", "cell": {"x": -246, "z": 10}, "color": "#82969b", "resources": ["laboratory supplies", "knowledge"], "discoveries": ["controlled experiments"], "roles": [3, 4, 5, 6]}, {"id": 39, "key": "theme_parks", "name": "Theme Parks", "biome": "farmland", "cell": {"x": -246, "z": 90}, "color": "#92a867", "resources": ["hospitality", "recreation"], "discoveries": ["visitor activity"], "roles": [2, 5, 8, 10, 11]}, {"id": 40, "key": "swamp", "name": "Swampland", "biome": "forest", "cell": {"x": -246, "z": 170}, "color": "#526c47", "resources": ["wetland plants", "freshwater"], "discoveries": ["wetland ecology"], "roles": [0, 1, 3, 7, 9]}, {"id": 41, "key": "western_ocean", "name": "Western Ocean", "biome": "coast", "cell": {"x": -246, "z": 250}, "color": "#286b82", "resources": ["marine resources"], "discoveries": ["navigation surveys"], "roles": [3, 9, 11]}, {"id": 42, "key": "ocean_frontier_west", "name": "Ocean Frontier West", "biome": "coast", "cell": {"x": -246, "z": 330}, "color": "#24566e", "resources": ["marine resources"], "discoveries": ["ocean ecology"], "roles": [3, 9]}, {"id": 43, "key": "northern_airport", "name": "Northern Airport", "biome": "industrial", "cell": {"x": 258, "z": -150}, "color": "#82949d", "resources": ["air transport", "cargo"], "discoveries": ["flight navigation"], "roles": [2, 5, 6, 11]}, {"id": 44, "key": "emergency_city", "name": "Emergency Response Training City", "biome": "industrial", "cell": {"x": 258, "z": -70}, "color": "#8b827c", "resources": ["medical supplies", "response equipment"], "discoveries": ["response and logistics trials"], "roles": [2, 3, 4, 6, 10]}, {"id": 45, "key": "international_airport", "name": "International Airport", "biome": "industrial", "cell": {"x": 258, "z": 10}, "color": "#82949d", "resources": ["air transport", "cargo"], "discoveries": ["aviation logistics"], "roles": [2, 3, 5, 6, 11]}, {"id": 46, "key": "rural_frontier_east", "name": "Rural Frontier East", "biome": "farmland", "cell": {"x": 258, "z": 90}, "color": "#9bab73", "resources": ["fertile soil", "timber"], "discoveries": ["settlement planning"], "roles": [0, 1, 2, 8, 11]}, {"id": 47, "key": "coastal_airport", "name": "Coastal Airport", "biome": "industrial", "cell": {"x": 258, "z": 170}, "color": "#879b9a", "resources": ["air and sea cargo"], "discoveries": ["intermodal transport"], "roles": [2, 5, 6, 9, 11]}, {"id": 48, "key": "eastern_ocean", "name": "Eastern Ocean", "biome": "coast", "cell": {"x": 258, "z": 250}, "color": "#286b82", "resources": ["marine resources"], "discoveries": ["navigation surveys"], "roles": [3, 9, 11]}, {"id": 49, "key": "ocean_frontier_east", "name": "Ocean Frontier East", "biome": "coast", "cell": {"x": 258, "z": 330}, "color": "#24566e", "resources": ["marine resources"], "discoveries": ["ocean ecology"], "roles": [3, 9]}] as const;
+export const WORLD_ZONE_GRID=[[36,10,11,12,13,14,43],[37,15,1,2,3,16,44],[38,17,4,5,6,18,45],[39,19,7,8,9,20,46],[40,21,22,23,24,25,47],[41,26,27,28,29,30,48],[42,31,32,33,34,35,49]] as const;
+export function worldZoneId(x:number,z:number){return WORLD_ZONE_GRID[Math.max(0,Math.min(WORLD_ZONE_GRID.length-1,Math.floor((z-REGION.minZ)/80)))][Math.max(0,Math.min(6,Math.floor((x-REGION.minX)/84)))];}
 export function worldZone(cell:GridCell){return WORLD_ZONES[worldZoneId(cell.x,cell.z)-1]!;}
 export function inLegacyRegion(x:number,z:number){return x>=LEGACY_REGION.minX-.5&&x<=LEGACY_REGION.maxX+.5&&z>=LEGACY_REGION.minZ-.5&&z<=LEGACY_REGION.maxZ+.5;}
+export const isWaterZone=(zone:number)=>(zone>=26&&zone<=35)||[41,42,48,49].includes(zone);
+export const R11_AIRPORT_ZONES=[43,45,47] as const;
+export function r11VenueFootprint(c:GridCell){const zone=worldZoneId(c.x,c.z),p=WORLD_ZONES[zone-1].cell,dx=c.x-p.x,dz=c.z-p.z;return zone===36?Math.abs(dx)<=15&&dz>=5&&dz<=25&&!(Math.abs(dx)<=1&&dz<=6):R11_AIRPORT_ZONES.some(v=>v===zone)?dx>=6&&dx<=28&&Math.abs(dz-14)<=6:zone===39?Math.abs(dx-12)<=7&&Math.abs(dz-13)<=7:false;}
 export function regionalOcean(c:GridCell){if(c.z>=116&&c.z<=129&&c.x>=-30&&c.x<=137)return true;
- const zone=worldZoneId(c.x,c.z);return zone===23&&Math.abs(c.z-170)>3&&Math.abs(c.x-6)>3||zone===24&&Math.abs(c.z-170)>8&&Math.abs(c.x-90)>8;}
+ const zone=worldZoneId(c.x,c.z);if(zone===40){const dx=c.x+246,dz=c.z-170;return Math.abs(dx)>5&&Math.abs(dz)>5&&Math.sin(dx*.19)+Math.cos(dz*.16)>.45;}if(isWaterZone(zone)){const p=WORLD_ZONES[zone-1].cell,dx=Math.abs(c.x-p.x),dz=Math.abs(c.z-p.z);/* navigable causeways and bounded dock/island footprints */return dx>2&&dz>2&&!(zone===27?dx<18&&dz<16:zone===26||zone===30?dx<9&&dz<8:dx<4&&dz<4);}return zone===23&&Math.abs(c.z-170)>3&&Math.abs(c.x-6)>3||zone===24&&Math.abs(c.z-170)>8&&Math.abs(c.x-90)>8;}
 // Main interregional axes connect the original road at (6,10). Roads terminate on the coast.
-export function expansionRoad(c:GridCell){return !regionalOcean(c)&&([-162,-78,6,90,174].includes(c.x)||[-150,-70,10,90,170].includes(c.z));}
+export function expansionRoad(c:GridCell){return !regionalOcean(c)&&([-246,-162,-78,6,90,174,258].includes(c.x)||[-150,-70,10,90,170,250,330].includes(c.z));}
 export function worldZoneTerrainColor(c:GridCell){if(regionalOcean(c))return '#286b82';if(regionRoad(c))return '#62676a';return worldZone(c).color;}
 
 export type RegionSite={id:string;name:string;kind:'town'|'market'|'clinic'|'forest'|'lake'|'mountain'|'farm'|'research';cell:GridCell};
@@ -292,10 +597,10 @@ export const REGION_SITES:readonly RegionSite[]=[
  {id:'observatory',name:'North Observatory',kind:'research',cell:{x:12,z:-15}},
  {id:'cryptology',name:'Hack the Planet Research Lab',kind:'research',cell:{x:24,z:-15}},
  {id:'volcano',name:'Volcano Portal Lookout',kind:'mountain',cell:{x:-18,z:-17}},
- ...WORLD_ZONES.filter(z=>z.id!==5&&z.id<=9).map(z=>({id:`zone-${z.key}`,name:z.name,kind:({volcanic:'research',arid:'research',alpine:'research',forest:'forest',mountain:'mountain',farmland:'farm',coast:'lake',industrial:'market'} as const)[z.biome as Exclude<typeof z.biome,'temperate'>],cell:{...z.cell}})),
+ ...WORLD_ZONES.filter(z=>z.id!==5&&z.id<=9).map(z=>({id:`zone-${z.key}`,name:z.name,kind:([37,38,44].includes(z.id)?'research':({volcanic:'research',arid:'research',alpine:'research',forest:'forest',mountain:'mountain',farmland:'farm',coast:'lake',industrial:'market'} as const)[z.biome as Exclude<typeof z.biome,'temperate'>]),cell:{...z.cell}})),
  {id:'regional-airport',name:'Regional airport & spaceport',kind:'research',cell:{x:90,z:98}},
  {id:'maritime-port',name:'Maritime cargo terminal',kind:'market',cell:{x:6,z:112}},
- ...WORLD_ZONES.filter(z=>z.id>9).map(z=>({id:`zone-${z.key}`,name:z.name,kind:({volcanic:'research',arid:'research',alpine:'research',forest:'forest',mountain:'mountain',farmland:'farm',coast:'lake',industrial:'market'} as const)[z.biome as Exclude<typeof z.biome,'temperate'>],cell:{...z.cell}})),
+ ...WORLD_ZONES.filter(z=>z.id>9).map(z=>({id:`zone-${z.key}`,name:z.name,kind:([37,38,44].includes(z.id)?'research':({volcanic:'research',arid:'research',alpine:'research',forest:'forest',mountain:'mountain',farmland:'farm',coast:'lake',industrial:'market'} as const)[z.biome as Exclude<typeof z.biome,'temperate'>]),cell:{...z.cell}})),
 ];
 /** Existing terrain keys and the original forest mask are preserved for S21 checkpoints. */
 const LEGACY_REGIONAL_FACILITIES = [
@@ -401,7 +706,8 @@ export function regionHeight(x:number,z:number){
  const zone=worldZoneId(x,z),edgeDistance=Math.max(0,LEGACY_REGION.minX-.5-x,x-LEGACY_REGION.maxX-.5,LEGACY_REGION.minZ-.5-z,z-LEGACY_REGION.maxZ-.5),mix=Math.min(1,edgeDistance/12);
  const ridge=18*Math.exp(-((x-111)**2+(z+3)**2)/390)+11*Math.exp(-((x-119)**2+(z+49)**2)/490);
  const volcano=12*Math.exp(-((x+93)**2+(z+86)**2)/220);
- const roadDistance=Math.min(...[-162,-78,6,90,174].map(v=>Math.abs(x-v)),...[-150,-70,10,90,170].map(v=>Math.abs(z-v)));
+ if(r11VenueFootprint({x:Math.round(x),z:Math.round(z)}))return 0;
+ const roadDistance=Math.min(...[-246,-162,-78,6,90,174,258].map(v=>Math.abs(x-v)),...[-150,-70,10,90,170].map(v=>Math.abs(z-v)));
  const roadFade=Math.min(1,roadDistance/9);
  const waves=.6+.25*Math.sin(x*.13+z*.09)+.15*Math.cos(z*.16-x*.08);
  const elevation=zone===1?waves+volcano:zone===2?waves*1.7:zone===3?waves+ridge*.6:zone===6?waves+ridge:zone===4?waves*1.8:zone===7?waves*.4:zone===8||zone===9?waves*.25:waves;
@@ -540,19 +846,58 @@ export class CrowdNavigationLearning {
 }
 
 export function regionPosition(c:GridCell):[number,number,number]{const [x,,z]=gridToWorld(c);return [x,regionHeight(c.x,c.z),z];}
+/** R11 scheduled visual aircraft: local simulated runway positions, not physical aviation authority. */
+export const R11_AIRPORTS=R11_AIRPORT_ZONES.map(zone=>({zone,cell:{x:WORLD_ZONES[zone-1].cell.x+17,z:WORLD_ZONES[zone-1].cell.z+14}}));
+export function sampleR11Aircraft(seconds:number,index:number){
+ const i=((index%3)+3)%3,cycle=96,t=Math.max(0,seconds+i*32),u=(t%cycle)/cycle,leg=Math.floor(t/cycle)%2,sign=leg?-1:1;
+ const origin=R11_AIRPORTS[(i+leg)%3],dest=R11_AIRPORTS[(i+1-leg+3)%3],a=regionPosition(origin.cell),b=regionPosition(dest.cell);
+ const smooth=(v:number)=>v*v*(3-2*v),clamp=(v:number)=>Math.max(0,Math.min(1,v));
+ const progress=clamp((u-.12)/.76),height=.42+(24+i*9)*Math.sin(Math.PI*smooth(progress));
+ const z=a[2]+(b[2]-a[2])*progress;
+ const taxiX=sign*(u<.12?-10+20*u/.12:u>.88?-10+20*(u-.88)/.12:10*Math.cos(Math.PI*progress));
+ const x=a[0]+(b[0]-a[0])*progress+taxiX+Math.sin(Math.PI*progress)*(i-1)*7;
+ const yaw=u<.12||u>.88?sign*Math.PI/2:Math.atan2(b[0]-a[0]-10*sign*Math.PI*Math.sin(Math.PI*progress)+(i-1)*7*Math.PI*Math.cos(Math.PI*progress),b[2]-a[2]);
+ return {x,y:Math.max(a[1],b[1])+height,z,yaw,phase:u<.12?'takeoff':u>.88?'landing':progress<.2?'climb':progress>.8?'approach':'cruise',origin:origin.zone,destination:dest.zone};
+}
 export function regionSurfaceHeight(x:number,z:number){return regionHeight(x/WORLD_CELL+(WORLD_WIDTH-1)/2,z/WORLD_CELL+(WORLD_DEPTH-1)/2);}
 export function regionHash(c:GridCell){return (Math.imul(c.x+103,73856093)^Math.imul(c.z+107,19349663))>>>0;}
-export function regionTree(c:GridCell){if(!inLegacyRegion(c.x,c.z)){const zone=worldZoneId(c.x,c.z);return !regionRoad(c)&&!regionRiver(c)&&!regionalOcean(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>7)&&regionHash(c)%(zone===4||zone===17?14:zone===3||zone===6||zone===16?100:zone===7||zone===21?140:10000)===0;}return !inVolcanoZone(c.x,c.z)&&!regionTown(c)&&!regionRoad(c)&&!regionRiver(c)&&!regionLake(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.slice(0,10).every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>5)&&(regionHash(c)%((c.x<0&&c.z<4)?6:23)===0);}
+export function regionTree(c:GridCell){if(!inLegacyRegion(c.x,c.z)){const zone=worldZoneId(c.x,c.z);return !r11VenueFootprint(c)&&!regionRoad(c)&&!regionRiver(c)&&!regionalOcean(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>7)&&regionHash(c)%(zone===40?8:zone===4||zone===17?14:zone===3||zone===6||zone===16?100:zone===7||zone===21?140:10000)===0;}return !inVolcanoZone(c.x,c.z)&&!regionTown(c)&&!regionRoad(c)&&!regionRiver(c)&&!regionLake(c)&&regionHeight(c.x,c.z)<4&&REGION_SITES.slice(0,10).every(s=>Math.hypot(c.x-s.cell.x,c.z-s.cell.z)>5)&&(regionHash(c)%((c.x<0&&c.z<4)?6:23)===0);}
 // Dedicated roadside lots: odd offsets avoid the legacy even-offset housing allocator.
 const districtPlotCache=new Map<number,GridCell[]>();
+export const WORLD_LEISURE_KINDS=['school','university','cinema','arena','sports_field','zoo','fairground','mall','food_court','club','tavern','games_hall','hotel','resort','beach_park'] as const;
+export type WorldLeisureKind=typeof WORLD_LEISURE_KINDS[number];
+export const worldLeisureName=(kind:string)=>kind.replace(/_/g,' ');
+export const isWorldLeisure=(kind:string):kind is WorldLeisureKind=>(WORLD_LEISURE_KINDS as readonly string[]).includes(kind);
+/** R9 contact model. SI gravity; scene units per metre are explicit. No physical hardware authority. */
+/** Bed docking profile: supported cover top and conservative supplied GLB back depth. */
+export function homeRestTransform(blend:number,floor:number){
+ if(!Number.isFinite(blend)||!Number.isFinite(floor))throw new RangeError('Invalid rest pose');
+ const t=Math.max(0,Math.min(1,blend)),cover=(.68+.09)*1.45;
+ // Furniture and actor use the same authored floor reference; measure actual rig at docking.
+ return {rotation:-Math.PI/2*t,y:(floor+cover+.08)*Math.sin(t*Math.PI/2),z:-.48*t};
+}
+/** Synthetic local visitors only. No imported model, code, data, credentials or network access.
+ * A one-world-day visitor cohort is removed at the 300-tick expiry; no permanent roster entry. */
+export function worldVisitorWindow(tick:number){if(!Number.isSafeInteger(tick)||tick<0)throw new RangeError('Invalid visitor clock');const arrival=Math.floor(tick/900)*900;return {active:tick-arrival<300,arrival,expires:arrival+300};}
+export function virtualSupportStep(y:number,velocity:number,support:number,seconds:number,unitsPerMetre=1){
+ if(![y,velocity,support,seconds,unitsPerMetre].every(Number.isFinite)||seconds<0||unitsPerMetre<=0)throw new RangeError('Invalid simulated contact');
+ const dt=Math.min(.08,seconds),v=velocity-9.80665*unitsPerMetre*dt,next=y+v*dt;
+ return next<=support?{y:support,velocity:0,contact:true}:{y:next,velocity:v,contact:false};
+}
+/** Two opposed friction contacts, bounded by a synthetic object's crush limit. */
+export function virtualGrip(mass:number,friction:number,crushLimit:number){
+ if(![mass,friction,crushLimit].every(Number.isFinite)||mass<=0||friction<=0||crushLimit<=0)throw new RangeError('Invalid simulated grip');
+ const required=mass*9.80665/(2*friction)*1.2;
+ return {force:Math.min(required,crushLimit),stable:required<=crushLimit,required};
+}
 export function districtPlots(zone:number):readonly GridCell[]{
- if(zone===5||zone===23||!WORLD_ZONES[zone-1])return [];
+ if(zone===23||[28,29,31,32,33,34,35,41,42,48,49].includes(zone)||!WORLD_ZONES[zone-1])return [];
  const existing=districtPlotCache.get(zone);if(existing)return existing;
  const {cell:center}=WORLD_ZONES[zone-1],plots:GridCell[]=[];
  const reserved=new Set(regionBuildings(3,[]).map(b=>regionKey(b.cell)));
  for(let distance=7;distance<=35;distance+=2)for(const side of [-1,1])for(const axis of [0,1])for(const sign of [-1,1]){
   const c={x:center.x+(axis?sign*distance:side),z:center.z+(axis?side:sign*distance)};
-  if(!regionValid(c)||worldZoneId(c.x,c.z)!==zone||regionRoad(c)||regionRiver(c)||regionalOcean(c)||regionTree(c)||regionHeight(c.x,c.z)>3||reserved.has(regionKey(c))||REGION_SITES.some(s=>s.cell.x===c.x&&s.cell.z===c.z))continue;
+  if(!regionValid(c)||worldZoneId(c.x,c.z)!==zone||regionTown(c)||regionRoad(c)||regionRiver(c)||regionalOcean(c)||r11VenueFootprint(c)||regionTree(c)||regionHeight(c.x,c.z)>3||reserved.has(regionKey(c))||REGION_SITES.some(s=>s.cell.x===c.x&&s.cell.z===c.z))continue;
   const road={x:center.x+(axis?sign*distance:0),z:center.z+(axis?0:sign*distance)};
   if(!regionRoad(road)||regionalOcean(road)||regionHeight(road.x,road.z)>5.5)continue;
   if(!plots.some(p=>p.x===c.x&&p.z===c.z))plots.push(c);
@@ -564,12 +909,25 @@ export function regionBuildings(stage:number,homes:readonly number[]=[],district
  for(let f=0;f<3;f++){let remaining=Math.max(0,Math.floor(homes[f]??0)-16);const areas=f===0?[7,17,19,21]:f===1?[6,16,18,20,25]:[2,12,3,22,24];for(const area of areas){if(!remaining)break;const zone=WORLD_ZONES[area-1];for(let r=4;r<=30&&remaining;r+=2)for(let dz=-r;dz<=r&&remaining;dz+=2)for(let dx=-r;dx<=r&&remaining;dx+=2){if(Math.max(Math.abs(dx),Math.abs(dz))!==r)continue;const cell={x:zone.cell.x+dx,z:zone.cell.z+dz};if(worldZoneId(cell.x,cell.z)!==area||!regionValid(cell)||regionRoad(cell)||regionRiver(cell)||regionTree(cell)||regionalOcean(cell)||regionHeight(cell.x,cell.z)>3||occupied.has(regionKey(cell)))continue;occupied.add(regionKey(cell));out.push({cell,faction:f,kind:'house'});remaining--;}}}
  for(const b of districts){const key=regionKey(b.cell);if(!occupied.has(key)){occupied.add(key);out.push({cell:b.cell,faction:b.faction,kind:b.kind});}}
  return out;}
-export function regionObstacles(town:ReadonlySet<number>,stage:number,homes:readonly number[]=[],districts:readonly {cell:GridCell;faction:number;kind:string}[]=[]){const blocked=new Set<number>();for(let k=0;k<rw*(REGION.maxZ-REGION.minZ+1);k++){const c=regionCell(k);if(inVolcanoZone(c.x,c.z)||(regionTown(c)&&town.has(cellKey(c)))||(regionRiver(c)&&!regionBridge(c))||regionLake(c)||regionalOcean(c)||regionTree(c)||regionHeight(c.x,c.z)>5.5)blocked.add(k);}for(const b of regionBuildings(stage,homes,districts))blocked.add(regionKey(b.cell));return blocked;}
+export function regionObstacles(town:ReadonlySet<number>,stage:number,homes:readonly number[]=[],districts:readonly {cell:GridCell;faction:number;kind:string}[]=[]){const blocked=new Set<number>();for(let k=0;k<rw*(REGION.maxZ-REGION.minZ+1);k++){const c=regionCell(k);if(inVolcanoZone(c.x,c.z)||(regionTown(c)&&town.has(cellKey(c)))||(regionRiver(c)&&!regionBridge(c))||regionLake(c)||regionalOcean(c)||r11VenueFootprint(c)||regionTree(c)||regionHeight(c.x,c.z)>5.5)blocked.add(k);}for(const b of regionBuildings(stage,homes,districts))blocked.add(regionKey(b.cell));return blocked;}
 export function planRegionRoute(start:GridCell,goal:GridCell,blocked:ReadonlySet<number>):GridCell[]|null{
  if(!regionValid(start)||!regionValid(goal)||blocked.has(regionKey(goal)))return null;
- const heights=crowdCellHeights(),n=heights.length,a=regionKey(start),b=regionKey(goal),parents=new Int32Array(n);parents.fill(-2);parents[a]=-1;const q=new Int32Array(n);q[0]=a;let count=1;
- for(let i=0;i<count;i++){const k=q[i];if(k===b)break;const c=regionCell(k);for(const p of [{x:c.x+1,z:c.z},{x:c.x-1,z:c.z},{x:c.x,z:c.z+1},{x:c.x,z:c.z-1}]){if(!regionValid(p))continue;const v=regionKey(p);if(parents[v]!==-2||blocked.has(v)||Math.abs(heights[k]-heights[v])>.9)continue;parents[v]=k;q[count++]=v;}}
- if(parents[b]===-2)return null;const out:GridCell[]=[];for(let k=b;k!==a;k=parents[k])out.push(regionCell(k));return out.reverse();
+ const heights=crowdCellHeights(),a=regionKey(start),b=regionKey(goal);
+ if(a===b)return [];
+ // Manhattan distance is consistent for the existing four-neighbor unit-cost terrain.
+ // Sparse maps avoid clearing 168,000 grid cells for each short journey.
+ type Node={key:number;g:number;h:number};const heap:Node[]=[],parents=new Map<number,number>(),cost=new Map<number,number>([[a,0]]);
+ const less=(x:Node,y:Node)=>x.g+x.h<y.g+y.h||x.g+x.h===y.g+y.h&&(x.h<y.h||x.h===y.h&&x.key<y.key);
+ const push=(v:Node)=>{let i=heap.length;heap.push(v);while(i){const k=(i-1)>>>1;if(!less(v,heap[k]))break;heap[i]=heap[k];i=k;}heap[i]=v;};
+ const pop=()=>{const root=heap[0],v=heap.pop()!;if(heap.length){let i=0;while(2*i+1<heap.length){let k=2*i+1;if(k+1<heap.length&&less(heap[k+1],heap[k]))k++;if(!less(heap[k],v))break;heap[i]=heap[k];i=k;}heap[i]=v;}return root;};
+ const h=(c:GridCell)=>Math.abs(c.x-goal.x)+Math.abs(c.z-goal.z);push({key:a,g:0,h:h(start)});
+ while(heap.length){const {key:k,g}=pop();if(cost.get(k)!==g)continue;if(k===b){const out:GridCell[]=[];for(let x=b;x!==a;x=parents.get(x)!)out.push(regionCell(x));return out.reverse();}
+  const c=regionCell(k);for(const p of [{x:c.x+1,z:c.z},{x:c.x-1,z:c.z},{x:c.x,z:c.z+1},{x:c.x,z:c.z-1}]){
+   if(!regionValid(p))continue;const v=regionKey(p);if(blocked.has(v)||Math.abs(heights[k]-heights[v])>.9||g+1>=(cost.get(v)??Infinity))continue;
+   cost.set(v,g+1);parents.set(v,k);push({key:v,g:g+1,h:h(p)});
+  }
+ }
+ return null;
 }
 export const regionSiteNear=(c:GridCell)=>REGION_SITES.reduce((a,b)=>Math.hypot(c.x-b.cell.x,c.z-b.cell.z)<Math.hypot(c.x-a.cell.x,c.z-a.cell.z)?b:a);
 export type RegionalPresence={cell:GridCell;mode:'manual'|'auto';visits:Record<string,number>;encounters:number;last:string};
@@ -658,8 +1016,8 @@ export function setDragonGround(c:GridCell){if(regionValid(c))dragonGround={...c
 
 
 /** S19: bounded CORE visual policy, no authority or new simulation owner. */
-export type WorldEnvironmentProfile={schema:'SMWORLD_ENVIRONMENT_V1';day_ticks:48;season_ticks:480;seasons:readonly string[];forest_seed:number;broadleaf_percent:number;maximum_tree_parts:4;maximum_forest_batches:3;maximum_tree_footprint:1.08;rain_reference:16;source:'existing_theme_civilization_tick_and_normalized_utility_rain';geography:'synthetic_local_region';physical_model_validated:false;execution_authority:false;physical_action_authority:false};
-export const localWorldEnvironment:WorldEnvironmentProfile={schema:'SMWORLD_ENVIRONMENT_V1',day_ticks:48,season_ticks:480,seasons:['spring','summer','autumn','winter'],forest_seed:314159,broadleaf_percent:42,maximum_tree_parts:4,maximum_forest_batches:3,maximum_tree_footprint:1.08,rain_reference:16,source:'existing_theme_civilization_tick_and_normalized_utility_rain',geography:'synthetic_local_region',physical_model_validated:false,execution_authority:false,physical_action_authority:false};
+export type WorldEnvironmentProfile={schema:'SMWORLD_ENVIRONMENT_V1';day_ticks:300;season_ticks:600;seasons:readonly string[];forest_seed:number;broadleaf_percent:number;maximum_tree_parts:4;maximum_forest_batches:3;maximum_tree_footprint:1.08;rain_reference:16;source:'existing_theme_civilization_tick_and_normalized_utility_rain';geography:'synthetic_local_region';physical_model_validated:false;execution_authority:false;physical_action_authority:false};
+export const localWorldEnvironment:WorldEnvironmentProfile={schema:'SMWORLD_ENVIRONMENT_V1',day_ticks:300,season_ticks:600,seasons:['spring','summer','autumn','winter'],forest_seed:314159,broadleaf_percent:42,maximum_tree_parts:4,maximum_forest_batches:3,maximum_tree_footprint:1.08,rain_reference:16,source:'existing_theme_civilization_tick_and_normalized_utility_rain',geography:'synthetic_local_region',physical_model_validated:false,execution_authority:false,physical_action_authority:false};
 export function readWorldEnvironment(value:unknown):WorldEnvironmentProfile|null{
  if(!value||typeof value!=='object')return null;
  const v=value as Partial<WorldEnvironmentProfile>,b=localWorldEnvironment;
@@ -667,10 +1025,12 @@ export function readWorldEnvironment(value:unknown):WorldEnvironmentProfile|null
  if(!Array.isArray(v.seasons)||v.seasons.length!==4||b.seasons.some((x,i)=>x!==v.seasons![i])||!Number.isInteger(v.forest_seed)||v.forest_seed!<0||v.forest_seed!>0xffffffff||!Number.isInteger(v.broadleaf_percent)||v.broadleaf_percent!<0||v.broadleaf_percent!>100)return null;
  return {...b,seasons:[...b.seasons],forest_seed:v.forest_seed!,broadleaf_percent:v.broadleaf_percent!};
 }
+/** 300 one-second civilization ticks per synthetic day; pauses do not advance time. */
+export function worldClock(tick:number){const t=Math.max(0,Math.floor(tick)),minute=Math.floor(t%300*1440/300);return {day:Math.floor(t/300)+1,hour:Math.floor(minute/60),minute:minute%60,text:String(Math.floor(minute/60)).padStart(2,'0')+':'+String(minute%60).padStart(2,'0')};}
 export function sampleWorldEnvironment(tick:number,rain:number|null,policy=localWorldEnvironment,zone?:number){
  if(!Number.isInteger(tick)||tick<0||tick>1e9||rain!==null&&(!Number.isInteger(rain)||rain<0||rain>100000))throw new RangeError('Invalid visual environment sample');
- const day=tick%policy.day_ticks,season=Math.floor(tick/policy.season_ticks)%4;
- return {weather:zone===undefined?sampleRegionalWeather(tick):sampleZoneWeather(tick,zone),day,season,daylight:day>=8&&day<=40?Math.max(0,Math.sin(Math.PI*(day-8)/32)):0,rain,cloud:rain===null?null:Math.min(1,rain/policy.rain_reference)};
+ const day=(tick%policy.day_ticks)*48/policy.day_ticks,season=Math.floor(tick/policy.season_ticks)%4;
+ return {weather:zone===undefined?sampleRegionalWeather(tick):sampleZoneWeather(tick,zone),day,clock:worldClock(tick),season,daylight:day>=12&&day<=36?Math.max(0,Math.sin(Math.PI*(day-12)/24)):0,rain,cloud:rain===null?null:Math.min(1,rain/policy.rain_reference)};
 }
 export function designWorldTree(cell:GridCell,policy=localWorldEnvironment){
  if(!Number.isInteger(cell.x)||!Number.isInteger(cell.z)||Math.abs(cell.x)>4096||Math.abs(cell.z)>4096)throw new RangeError('Invalid local tree cell');
@@ -836,7 +1196,7 @@ export class WorldIntentMind {
 }
 export type WorldLocalEconomy={food:number;goods:number;wealth:number;knowledge:number;health:number;tools?:number;wood?:number;security?:number};
 function exploreCells(mind:WorldIntentMind,at:GridCell,blocked:ReadonlySet<number>,radius:number):WorldIntentCandidate[]{const out:WorldIntentCandidate[]=[];for(let i=0;i<6;i++){const c={x:at.x+Math.floor(mind.random()*(radius*2+1))-radius,z:at.z+Math.floor(mind.random()*(radius*2+1))-radius};if(!regionValid(c)||blocked.has(regionKey(c))||Math.hypot(c.x-at.x,c.z-at.z)<2)continue;out.push({key:`explore:${inLegacyRegion(c.x,c.z)?(c.z+30)*84+c.x+30:6720+regionKey(c)}`,kind:'travel',cell:c,label:'Explore '+regionSiteNear(c).name+' surroundings',dwell:3+mind.random()*5,context:.1});}return out;}
-export function decideCitizenActivity(a:CivilizationSnapshot['citizens'][number],mind:WorldIntentMind,at:GridCell,home:GridCell,blocked:ReadonlySet<number>,neighbors:ReadonlyMap<number,GridCell>,economy?:WorldLocalEconomy,peerContext?:(id:number)=>{generation:number;affinity:number}|undefined,personalQuest?:{phase:number;lastSite:number}):WorldIntentDecision|undefined{
+export function decideCitizenActivity(a:CivilizationSnapshot['citizens'][number],mind:WorldIntentMind,at:GridCell,home:GridCell,blocked:ReadonlySet<number>,neighbors:ReadonlyMap<number,GridCell>,economy?:WorldLocalEconomy,peerContext?:(id:number)=>{generation:number;affinity:number}|undefined,personalQuest?:{phase:number;lastSite:number},leisure:readonly {cell:GridCell;kind:string;zone:number}[]=[]):WorldIntentDecision|undefined{
  const local=a.homeZone&&a.homeZone!==5?WORLD_ZONES[a.homeZone-1]:undefined;const work=local?.cell??citizenDestination(a),market=REGION_SITES.find(s=>s.id==='market')!,research=REGION_SITES.find(s=>s.id==='research')!;
  const choices:WorldIntentCandidate[]=[
   {key:`work:${a.work}`,kind:'work',cell:work,label:WORLD_WORK_LABELS[a.work]||'Work',dwell:4+mind.random()*6,context:(a.skill??0)/180+(economy&&economy.food<32&&[0,7,8,9].includes(a.work)?.65:0)},
@@ -852,10 +1212,16 @@ export function decideCitizenActivity(a:CivilizationSnapshot['citizens'][number]
  for(const s of outside){const regional= WORLD_ZONES.find(z=>`zone-${z.key}`===s.id),preferred=matching[a.work]===s.id||!!regional&&(regional.roles as readonly number[]).includes(a.work),facility=REGIONAL_FACILITIES.find(f=>f.id===s.id),qualified=!!facility&&(facility.roles as readonly number[]).includes(a.work);choices.push({key:`regional:${s.id}`,kind:qualified?'work':'travel',cell:s.cell,label:qualified?facility!.activity+' · '+s.name:`${preferred?'Explore occupational resources at':'Visit'} ${s.name}`,dwell:qualified?6+mind.random()*6:5+mind.random()*7,context:qualified?1.12:preferred?.94:.48});}
  // Nearby qualified work is also possible; no minimum travel distance for a returning worker.
  for(const facility of REGIONAL_FACILITIES){const site=REGION_SITES.find(s=>s.id===facility.id)!;if((facility.roles as readonly number[]).includes(a.work)&&Math.hypot(site.cell.x-at.x,site.cell.z-at.z)<5)choices.push({key:`regional:${site.id}`,kind:'work',cell:site.cell,label:facility.activity+' · '+site.name,dwell:6+mind.random()*6,context:.65});}
+ for(const venue of leisure.filter(v=>v.zone===(a.homeZone??5)&&isWorldLeisure(v.kind)).slice(0,15)){
+  const cell=[{x:venue.cell.x+1,z:venue.cell.z},{x:venue.cell.x-1,z:venue.cell.z},{x:venue.cell.x,z:venue.cell.z+1},{x:venue.cell.x,z:venue.cell.z-1}].find(c=>regionValid(c)&&!blocked.has(regionKey(c))&&regionRoad(c));
+  if(cell)choices.push({key:'leisure:'+regionKey(venue.cell),kind:'travel',cell,label:'Visit '+worldLeisureName(venue.kind),dwell:10+mind.random()*18,context:.65});
+ }
  choices.push(...exploreCells(mind,at,blocked,16));
  // A personal quest is a bounded preference, not a forced itinerary; needs,
  // available destinations, evidence and collision-safe route still govern.
  if(personalQuest)for(const choice of choices){const siteIndex=REGION_SITES.findIndex(s=>s.cell.x===choice.cell.x&&s.cell.z===choice.cell.z);const eligible=personalQuest.phase===0?siteIndex>=0&&siteIndex!==personalQuest.lastSite&&['travel','market','research'].includes(choice.kind):personalQuest.phase===1?choice.kind==='research'||choice.kind==='work'&&REGIONAL_FACILITIES.some(f=>f.id===REGION_SITES[siteIndex]?.id&&(f.roles as readonly number[]).includes(a.work)):choice.kind==='social';if(eligible)choice.context=Math.min(1.75,(choice.context??0)+.55);}
+ // Census cognition creates a preference, never a forced path or teleport.
+ for(const choice of choices){const goal=a.cognitiveGoal;const matches=goal===1?choice.kind==='market':goal===2?choice.kind==='rest'||choice.key==='regional:clinic':goal===3?choice.kind==='research':goal===4?choice.kind==='social':goal===5?choice.key.startsWith('leisure:'):goal===6?choice.kind==='research'||choice.kind==='work':goal===7||goal===8?choice.kind==='research':false;if(matches){choice.context=Math.min(1.75,(choice.context??0)+(goal===4&&choice.citizen===a.cognitivePeer?1.1:.75));choice.dwell=Math.min(45,choice.dwell+8);}}
  return mind.choose(choices.filter(c=>regionValid(c.cell)&&!blocked.has(regionKey(c.cell))),at);
 }
 export function decideAvatarActivity(p:RegionalPresence,mind:WorldIntentMind,health:number,blocked:ReadonlySet<number>,canRide:boolean,neighbors:readonly {id:number;generation:number;cell:GridCell;affinity?:number}[],questTargets:readonly string[]=[]):AvatarActivityPlan|undefined{
@@ -892,7 +1258,7 @@ export type WorldBuildingDesign={style:string;roof:string;kind:string;floors:num
 export function designWorldBuilding(cell:GridCell,faction:number,era:number,kind='house',policy=localWorldConstruction):WorldBuildingDesign {
  if(!regionValid(cell)||!Number.isInteger(faction)||faction<0||faction>2||!Number.isInteger(era)||era<2||era>5)throw new RangeError('Invalid building plot');
  const h=(Math.imul(cell.x+4096,73856093)^Math.imul(cell.z+4096,19349663)^Math.imul(faction+1,83492791))>>>0;
- const variant=h%6,publicUse=kind==='market'||kind==='clinic'||kind==='observatory',industrial=['workshop','warehouse','fishery'].includes(kind),rural=!regionTown(cell);
+ const variant=h%6,publicUse=kind==='market'||kind==='clinic'||kind==='observatory'||isWorldLeisure(kind),industrial=['workshop','warehouse','fishery'].includes(kind),rural=!regionTown(cell);
  const eligible=policy.styles.filter(x=>x.minimum_era<=era&&(publicUse?x.id==='arcade'||x.id==='civic':x.id!=='civic'));
  const styles=eligible.length?eligible:localWorldConstruction.styles.filter(x=>x.minimum_era===2&&x.id==='courtyard');
  const style=styles[(h>>>3)%styles.length];
@@ -991,6 +1357,7 @@ export class WorldCivicCouncil{
   if(!questInteger(second,1e9-60)||second<this.last||!Array.isArray(roster)||!['none','food','water','power'].includes(pressure))return false;
   const ids=new Set<number>();for(const a of roster){if(!isCitizenId(a.id)||ids.has(a.id)||!questInteger(a.generation??0)||!questInteger(a.faction,2)||!questInteger(a.work,11)||!Number.isFinite(a.skill??0)||(a.generation??0)<(this.generations.get(a.id)??0))return false;ids.add(a.id);}
   for(const a of roster){const generation=a.generation??0,prior=this.generations.get(a.id);if(prior!==undefined&&generation>prior)this.service.delete(questActorKey(a.id,prior));this.generations.set(a.id,generation);}
+  for(const [id,generation] of this.generations){if(!ids.has(id)){this.service.delete(questActorKey(id,generation));this.generations.delete(id);}}
   this.last=second;const priority:CivicPriority=pressure==='none'?'community':pressure;
   for(let f=0;f<3;f++){const people=roster.filter(a=>a.faction===f).sort((a,b)=>a.id-b.id),old=this.offices.get(f);
    if(old&&second<old.until&&(old.holder===null?!people.some(a=>(this.service.get(questActorKey(a.id,a.generation??0))??0)<WORLD_CIVIC_POLICY.term_limit):people.some(a=>a.id===old.holder&&(a.generation??0)===old.generation))){old.priority=priority;continue;}
@@ -1043,8 +1410,11 @@ export function avatarPortraitFrame(height:number,width:number,depth:number,bott
 /** World road experiment. Dedicated synthetic driver identities are not existing
  * pedestrian citizens, and have no CORE/physical execution authority. One cell
  * per vehicle plus its reserved destination; pedestrian observations stop motion. */
-export type WorldTrafficDriver={id:number;route:GridCell[];index:number;progress:number;moving:boolean;wait:number;reason:string;retry:number};
+export type WorldVehicleKind="compact"|"utility"|"van";
+export type WorldTrafficDriver={kind?:WorldVehicleKind;id:number;route:GridCell[];index:number;progress:number;moving:boolean;wait:number;reason:string;retry:number;operator?:boolean;parked?:boolean;heading?:number};
 export type WorldTrafficSignal={cell:GridCell;green:number;clock:number};
+/** All approaches stop entering during the clearance interval; vehicles in an intersection continue. */
+export function worldTrafficAspect(signal:WorldTrafficSignal,approach:number): "red"|"yellow"|"green" {return signal.green!==approach?"red":signal.clock>=2?"yellow":"green";}
 const roadSteps=[{x:0,z:-1},{x:1,z:0},{x:0,z:1},{x:-1,z:0}];
 const roadSafe=(c:GridCell,blocked:ReadonlySet<number>)=>regionValid(c)&&regionRoad(c)&&!regionalOcean(c)&&!regionLake(c)&&!blocked.has(regionKey(c))&&(!regionRiver(c)||regionBridge(c));
 const roadEdge=(a:GridCell,b:GridCell,blocked:ReadonlySet<number>)=>roadSafe(b,blocked)&&Math.abs(regionHeight(a.x,a.z)-regionHeight(b.x,b.z))<=.9;
@@ -1055,7 +1425,7 @@ export function worldTrafficRoutes(blocked:ReadonlySet<number>):GridCell[][]{
   if(ring.every((c,i)=>roadEdge(ring[(i+ring.length-1)%ring.length],c,blocked)))out.push(ring);
  };
  for(const [x0,x1,z0,z1] of [[1,6,1,4],[6,10,4,7],[12,17,7,10],[17,22,10,13]])rectangle(x0,x1,z0,z1);
- const xs=[-162,-78,6,90,174],zs=[-150,-70,10,90,170];
+ const xs=[-246,-162,-78,6,90,174,258],zs=[-150,-70,10,90,170];
  // A real closed road loop or no route. Ocean and missing bridges are never fictional connectors.
  for(const [i,j] of [[0,0],[3,3],[3,0],[0,3],[1,0],[0,1],[2,0],[3,1],[0,2],[3,2],[1,1],[2,1],[1,2],[2,2],[1,3],[2,3]])rectangle(xs[i],xs[i+1],zs[j],zs[j+1]);
  // The south coast is an actual dry corridor; use a reversible service
@@ -1066,6 +1436,7 @@ export function worldTrafficRoutes(blocked:ReadonlySet<number>):GridCell[][]{
 }
 export class WorldTraffic {
  readonly drivers:WorldTrafficDriver[]=[];readonly signals=new Map<number,WorldTrafficSignal>();
+ private operator:WorldTrafficDriver|null=null;
  private occupied=new Set<number>();private passed=0;private stopped=0;private steps=0;private seconds=0;private reroutes=0;private observedZones=new Set<number>();private blocked:ReadonlySet<number>;
  constructor(blocked:ReadonlySet<number>,limit=20){
   this.blocked=blocked;const routes=worldTrafficRoutes(blocked),used=new Set<number>();
@@ -1074,10 +1445,49 @@ export class WorldTraffic {
    const k=regionKey(route[index]);if(used.has(k))continue;used.add(k);
    this.drivers.push({id:this.drivers.length+1,route:route.slice(),index,progress:0,moving:false,wait:0,reason:'ready',retry:0});}
  }
- updateObstacles(blocked:ReadonlySet<number>){this.blocked=blocked;}
- private observeSignals(route:GridCell[]){for(const c of route){const n=roadSteps.filter(d=>roadEdge(c,{x:c.x+d.x,z:c.z+d.z},this.blocked)).length,key=regionKey(c);if(n>=3&&!this.signals.has(key))this.signals.set(key,{cell:c,green:0,clock:2});}}
+ updateObstacles(blocked:ReadonlySet<number>){if(blocked===this.blocked)return;this.blocked=blocked;for(const [key,s] of this.signals){if(!roadSafe(s.cell,blocked)||roadSteps.filter(d=>roadEdge(s.cell,{x:s.cell.x+d.x,z:s.cell.z+d.z},blocked)).length<3)this.signals.delete(key);}for(const d of this.drivers)this.observeSignals(d.route);}
+ /** Operator obtains a stationary shared-world car at a reachable available road cell. */
+ boardOperator(from:ActorGroundPoint,pedestrians:readonly ActorGroundPoint[],kind?:WorldVehicleKind){
+  if(this.operator)return this.operator;
+  const origin=worldToGrid(from.x,from.z),choices=[origin,...roadSteps.map(d=>({x:origin.x+d.x,z:origin.z+d.z}))];
+  const used=this.drivers.filter(d=>!d.parked||!d.operator).map(d=>this.position(d));
+  for(const cell of choices){
+   const xyz=regionPosition(cell);
+   if(!roadSafe(cell,this.blocked)||Math.hypot(xyz[0]-from.x,xyz[2]-from.z)>WORLD_CELL*1.15||used.some(q=>Math.hypot(q.x-xyz[0],q.z-xyz[2])<WORLD_CELL*.9)||pedestrians.some(q=>q!==from&&Math.hypot(q.x-xyz[0],q.z-xyz[2])<.55))continue;
+   const next=roadSteps.map(d=>({x:cell.x+d.x,z:cell.z+d.z})).find(c=>roadEdge(cell,c,this.blocked));
+   if(!next)continue;
+   let car=this.drivers.find(d=>d.operator&&d.parked);
+   // A parked vehicle persists in the same location. No teleport or extra fleet creation.
+   if(car){if(regionKey(car.route[car.index])!==regionKey(cell)||kind&&car.kind!==kind)continue;}
+   else {car={id:Math.max(0,...this.drivers.map(d=>d.id))+1,route:[cell,next],index:0,progress:0,moving:false,wait:0,reason:'parked',retry:0,operator:true,parked:true,kind:kind??'compact'};this.drivers.push(car);}
+   this.operator=car;return car;
+  }return null;
+ }
+ operatorDirection(direction:GridCell|null){
+  const d=this.operator;if(!d||d.progress!==0)return;
+  if(!direction){d.parked=true;d.moving=false;d.reason='parked';return;}
+  const a=d.route[d.index];const b={x:a.x+direction.x,z:a.z+direction.z};
+  if(Math.abs(direction.x)+Math.abs(direction.z)!==1||!roadEdge(a,b,this.blocked)){d.parked=true;d.moving=false;d.reason='road boundary';return;}
+  d.route=[a,b];d.index=0;d.heading=Math.atan2(direction.x,direction.z);d.parked=false;this.observeSignals(d.route);
+ }
+ operatorExit(pedestrians:readonly ActorGroundPoint[]):GridCell|null{
+  const d=this.operator;if(!d||d.progress!==0||!d.parked)return null;
+  const a=d.route[d.index],p=this.position(d);
+  const c=roadSteps.map(q=>({x:a.x+q.x,z:a.z+q.z})).find(c=>{const [x,y,z]=regionPosition(c);return regionValid(c)&&!this.blocked.has(regionKey(c))&&!regionRoad(c)&&Math.abs(y-p.y)<=.9&&!pedestrians.some(q=>Math.hypot(x-q.x,z-q.z)<.55);});
+  if(!c)return null;this.operator=null;return c;
+ }
+ releaseOperator(){if(this.operator){const car=this.operator;car.parked=true;car.moving=false;this.operator=null;}}
+ canCitizenRoadStep(from:ActorGroundPoint,a:GridCell,b:GridCell,alreadyMoving:boolean){
+  const same=regionKey(a)===regionKey(b);
+  if(!roadSafe(a,this.blocked)||(!same&&!roadEdge(a,b,this.blocked)))return false;
+  const signal=this.signals.get(regionKey(b));
+  if(!same&&!alreadyMoving&&signal&&worldTrafficAspect(signal,this.approach(a,b))!=='green')return false;
+  const dst=regionPosition(b);
+  return !this.drivers.some(d=>{const p=this.position(d);return Math.hypot(p.x-dst[0],p.z-dst[2])<.75||Math.hypot(p.x-from.x,p.z-from.z)<.6;});
+ }
+ private observeSignals(route:GridCell[]){for(const c of route){const n=roadSteps.filter(d=>roadEdge(c,{x:c.x+d.x,z:c.z+d.z},this.blocked)).length,key=regionKey(c);if(roadSafe(c,this.blocked)&&n>=3&&!this.signals.has(key))this.signals.set(key,{cell:c,green:0,clock:2});}}
  private approach(a:GridCell,b:GridCell){return roadSteps.findIndex(d=>d.x===a.x-b.x&&d.z===a.z-b.z);}
- position(d:WorldTrafficDriver){const a=regionPosition(d.route[d.index]),b=regionPosition(d.route[(d.index+1)%d.route.length]);return {x:a[0]+(b[0]-a[0])*d.progress,y:a[1]+(b[1]-a[1])*d.progress,z:a[2]+(b[2]-a[2])*d.progress,yaw:Math.atan2(b[0]-a[0],b[2]-a[2])};}
+ position(d:WorldTrafficDriver){const a=regionPosition(d.route[d.index]),b=regionPosition(d.route[(d.index+1)%d.route.length]);return {x:a[0]+(b[0]-a[0])*d.progress,y:a[1]+(b[1]-a[1])*d.progress,z:a[2]+(b[2]-a[2])*d.progress,yaw:d.operator&&d.heading!==undefined?d.heading:Math.atan2(b[0]-a[0],b[2]-a[2])};}
  private pedestrian(a:{x:number;z:number},b:GridCell,pedestrians:readonly ActorGroundPoint[]){const t=regionPosition(b),vx=t[0]-a.x,vz=t[2]-a.z,len=vx*vx+vz*vz;return pedestrians.some(q=>{const u=len?Math.max(0,Math.min(1,((q.x-a.x)*vx+(q.z-a.z)*vz)/len)):0;return Math.hypot(q.x-a.x-u*vx,q.z-a.z-u*vz)<.53;});}
  private detour(d:WorldTrafficDriver,pedestrians:readonly ActorGroundPoint[]){
   if(d.progress!==0||d.route.length>1600)return false;
@@ -1095,19 +1505,20 @@ export class WorldTraffic {
   if(!Number.isFinite(delta)||delta<=0)return;const dt=Math.min(.1,delta);this.seconds+=dt;this.steps++;
   this.occupied.clear();const queues=new Map<number,number[]>();
   for(const d of this.drivers){const a=d.route[d.index],b=d.route[(d.index+1)%d.route.length];this.occupied.add(regionKey(a));if(d.progress>0)this.occupied.add(regionKey(b));d.retry=Math.max(0,d.retry-dt);}
-  for(const d of this.drivers){const a=d.route[d.index],b=d.route[(d.index+1)%d.route.length],key=regionKey(b),approach=this.approach(a,b);if(!d.progress&&approach>=0&&this.signals.has(key)&&!this.occupied.has(key)&&roadEdge(a,b,this.blocked)&&!this.pedestrian(this.position(d),b,pedestrians)){const q=queues.get(key)??[0,0,0,0];q[approach]+=1+Math.min(20,d.wait);queues.set(key,q);}}
+  for(const d of this.drivers){if(d.parked)continue;const a=d.route[d.index],b=d.route[(d.index+1)%d.route.length],key=regionKey(b),approach=this.approach(a,b);if(!d.progress&&approach>=0&&this.signals.has(key)&&!this.occupied.has(key)&&roadEdge(a,b,this.blocked)&&!this.pedestrian(this.position(d),b,pedestrians)){const q=queues.get(key)??[0,0,0,0];q[approach]+=1+Math.min(20,d.wait);queues.set(key,q);}}
   for(const [key,signal] of this.signals){signal.clock+=dt;if(signal.clock>=2.5){signal.green=chooseTrafficApproach(queues.get(key)??[0,0,0,0],signal.green,policy);signal.clock=0;}}
   for(const d of [...this.drivers].sort((a,b)=>b.wait-a.wait||a.id-b.id)){
+   if(d.parked){d.moving=false;continue;}
    const a=d.route[d.index],next=(d.index+1)%d.route.length,b=d.route[next],key=regionKey(b),signal=this.signals.get(key);
-   const reason=!roadEdge(a,b,this.blocked)?'road closure':this.pedestrian(this.position(d),b,pedestrians)?'pedestrian':d.progress===0&&this.occupied.has(key)?'vehicle':d.progress===0&&signal&&signal.green!==this.approach(a,b)?'red signal':'';
-   if(reason){if(d.reason!==reason&&reason==='pedestrian')this.stopped++;d.reason=reason;d.moving=false;d.wait=Math.min(600,d.wait+dt);if(reason!=='red signal'&&d.wait>=5&&d.retry===0){d.retry=8;this.detour(d,pedestrians);}continue;}
+   const reason=!roadEdge(a,b,this.blocked)?'road closure':this.pedestrian(this.position(d),b,pedestrians)?'pedestrian':d.progress===0&&this.occupied.has(key)?'vehicle':d.progress===0&&signal&&worldTrafficAspect(signal,this.approach(a,b))!=='green'?'red signal':'';
+   if(reason){if(d.reason!==reason&&reason==='pedestrian')this.stopped++;d.reason=reason;d.moving=false;d.wait=Math.min(600,d.wait+dt);if(!d.operator&&reason!=='red signal'&&d.wait>=5&&d.retry===0){d.retry=8;this.detour(d,pedestrians);}continue;}
    d.reason='driving';d.moving=true;d.wait=0;this.occupied.add(key);d.progress+=dt*1.35;
-   if(d.progress>=1){d.progress=0;d.index=next;this.occupied.delete(regionKey(a));this.passed++;this.observedZones.add(worldZoneId(b.x,b.z));}
+   if(d.progress>=1){d.progress=0;d.index=next;this.occupied.delete(regionKey(a));this.passed++;this.observedZones.add(worldZoneId(b.x,b.z));if(d.operator){d.route=[b,a];d.index=0;d.parked=true;d.moving=false;d.reason='parked';}}
   }
  }
  snapshot(){return {drivers:this.drivers.length,moving:this.drivers.filter(d=>d.moving).length,waiting:this.drivers.filter(d=>!d.moving).length,pedestrianStops:this.stopped,cellTransitions:this.passed,signals:this.signals.size,seconds:Math.floor(this.seconds),steps:this.steps,longWait:this.drivers.filter(d=>d.wait>=5).length,reroutes:this.reroutes,observedZones:[...this.observedZones].sort((a,b)=>a-b),routeZones:[...new Set(this.drivers.flatMap(d=>d.route.map(c=>worldZoneId(c.x,c.z))))].sort((a,b)=>a-b),scope:'local simulation only' as const};}
 }
-export const worldMaintenancePatrolTargets=()=>[10,11,12,13,14,16,3,2,1,15,17,4,5,6,18,20,9,8,7,19,21,22,23,24,25];
+export const worldMaintenancePatrolTargets=()=>[36,10,11,12,13,14,43,44,16,3,2,1,15,37,38,17,4,5,6,18,45,46,20,9,8,7,19,39,40,21,22,23,24,25,47,48,30,29,28,27,26,41,42,31,32,33,34,35,49];
 export function planWorldMaintenanceLeg(from:GridCell,zone:number,blocked:ReadonlySet<number>){
  const target=WORLD_ZONES[zone-1];if(!target)return null;
  const safe=allocateWorldSpawns([{...target.cell}],blocked,[])[0];
@@ -1159,4 +1570,31 @@ export function canPathfinderBoard(pickup:GridCell, current:GridCell, destinatio
 export function pathfinderSafeDropoff(destination:GridCell,blocked:ReadonlySet<number>,occupied:readonly GridCell[]){
  const candidate=allocateWorldSpawns([destination],blocked,occupied)[0];
  return candidate&&regionValid(candidate)&&!blocked.has(regionKey(candidate))&&!occupied.some(c=>regionKey(c)===regionKey(candidate))?candidate:null;
+}
+
+/** Reversible textile layer: mapped opaque cloth only, never remove anatomical mesh. */
+export function catalogueWardrobePixels(base:Uint8ClampedArray,mask:Uint8ClampedArray,look:CatalogueLook,appearance:AvatarAppearance={}){
+ if(base.length!==2048*2048*4||mask.length!==base.length||!getLook(look.id))throw Error('Incompatible catalogue atlas');
+ const rgb=(v:string)=>[1,3,5].map(i=>parseInt(v.slice(i,i+2),16));
+ const primary=rgb(look.primary),secondary=rgb(look.secondary),skin=rgb(appearance.skin&&/^#[0-9a-f]{6}$/i.test(appearance.skin)?appearance.skin:'#d9aa96'),out=new Uint8ClampedArray(base);let changed=0;
+ for(let i=0;i<base.length;i+=4){
+  const r=base[i],g=base[i+1],b=base[i+2],m=mask[i]/255,y=mask[i+1]/255,x=mask[i+2]/255;
+  if(m===0||g<r-6||b<r-6||g+b<r*2-5||base[i+3]<250)continue;
+  const lower=y<.64;
+  // Short hems and short sleeves reveal only a skin-colored mapped region; old baked boots and anatomy remain.
+  const shortLeg=look.cut==='shorts'&&y>.16&&y<.43;
+  const shortArm=(look.cut==='shorts'||look.cut==='dress'||look.cut==='gown'||look.id==='look-39'||look.id==='look-14')&&y>.73&&x>.39;
+  const target=shortLeg||shortArm?skin:lower&&look.cut!=='gown'?secondary:primary;
+  const wave=Math.sin(y*260+x*16),fold=Math.sin(x*105);
+  const shade=.83+.24*((r+g+b)/765)+(look.pattern==='pleat'?fold*.09:look.pattern==='satin'?wave*.04:0);
+  let blend=0;
+  if(look.pattern==='stripe'&&!lower)blend=wave>.48?.65:0;
+  else if(look.pattern==='floral')blend=Math.sin(x*130)*Math.cos(y*175)>.68?.55:0;
+  else if(look.pattern==='sparkle')blend=((i>>>2)%17===0)?.45:0;
+  else if(look.pattern==='panel')blend=(x>.49&&y>.60||Math.abs(y-.64)<.009)?.65:0;
+  if(shortLeg||shortArm)blend=0;
+  for(let k=0;k<3;k++)out[i+k]=Math.round(base[i+k]*(1-m)+((target[k]*(1-blend)+(look.pattern==='stripe'?55:secondary[k])*blend)*shade)*m);
+  changed++;
+ }
+ if(changed<1000)throw Error('Catalogue textile coverage not established');return out;
 }

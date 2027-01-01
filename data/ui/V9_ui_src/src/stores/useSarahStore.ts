@@ -56,13 +56,14 @@ function coerceBool(v: any, fallback = false): boolean {
 
 function normalizeUiActions(input: any): UiAction[] {
   if (!input) return [];
-  if (Array.isArray(input)) return input.filter(Boolean) as UiAction[];
-  if (typeof input === "object") return [input as UiAction];
-  return [];
+  const batch = Array.isArray(input) ? input : [input];
+  return batch.filter(a => a && typeof a === "object" && typeof a.type === "string" && a.type.trim()) as UiAction[];
 }
 
 const RECENT_UI_ACTION_BATCHES = new Map<string, number>();
 const UI_ACTION_DEDUP_WINDOW_MS = 750;
+const UI_ACTION_CAPACITY = 300;
+let uiActionTail: Promise<void> = Promise.resolve();
 
 function stableUiActionSignature(actions: UiAction[], source: string): string {
   const normalized = actions.map((action) => ({
@@ -84,6 +85,7 @@ function shouldSkipRecentUiActionBatch(actions: UiAction[], source: string): boo
   const signature = stableUiActionSignature(actions, source);
   const previous = RECENT_UI_ACTION_BATCHES.get(signature);
   if (previous && now - previous <= UI_ACTION_DEDUP_WINDOW_MS) return true;
+  if (RECENT_UI_ACTION_BATCHES.size >= UI_ACTION_CAPACITY) RECENT_UI_ACTION_BATCHES.delete(RECENT_UI_ACTION_BATCHES.keys().next().value!);
   RECENT_UI_ACTION_BATCHES.set(signature, now);
   return false;
 }
@@ -308,6 +310,8 @@ interface SarahState {
   messages: Message[];
   isTyping: boolean;
   mediaRelatedTopic: string | null;
+  mediaCommandAccepted: {receipt:string;at:number}|null;
+  mediaCommand: {command:"play"|"pause"|"stop"|"search"|"choose";topic:string;receipt:string;createdAt:number} | null;
   mediaMusicPlaying: boolean;
   addMessage: (message: Omit<Message, "id" | "timestamp">, targetThreadId?: string | null) => string;
   clearMessages: () => void;
@@ -556,6 +560,8 @@ export const useSarahStore = create<SarahState>()(
       messages: [],
       isTyping: false,
       mediaRelatedTopic: null,
+      mediaCommand: null,
+      mediaCommandAccepted:null,
       mediaMusicPlaying: false,
 
       addMessage: (message, targetThreadId) => {
@@ -668,7 +674,7 @@ export const useSarahStore = create<SarahState>()(
 
       // Media state
       mediaState: {
-        webcamEnabled: true,
+        webcamEnabled: false,
         microphoneEnabled: true,
         voiceEnabled: true,
         screenMode: "avatar_2d",
@@ -860,26 +866,30 @@ export const useSarahStore = create<SarahState>()(
       processingActions: false,
 
       enqueueUiActions: (actions, source = "ui") => {
-        const batch = normalizeUiActions(actions);
-        if (batch.length === 0) return;
-        set((s) => ({ actionQueue: [...s.actionQueue, ...batch] }));
-        queueMicrotask(() => {
-          get().dispatchUiActions(batch, source).catch(() => {});
-        });
+        void get().dispatchUiActions(actions, source).catch(() => {});
       },
 
       clearAutomationAudit: () => set({ automationAudit: [] }),
 
       dispatchUiActions: async (actions, source = "ui") => {
         const batch = normalizeUiActions(actions);
-        if (batch.length === 0) return;
-        if (!get().uiAutomationEnabled) return;
+        if (!batch.length) return;
+        const auditSkipped = (reason: string, status: "skipped" | "error" = "skipped") => {
+          const entries: AutomationAuditEntry[] = batch.slice(0, UI_ACTION_CAPACITY).map(a => ({
+            id: generateId(), ts: nowTs(), source, actionType: a.type, status, error: reason,
+          }));
+          set(s => ({ automationAudit: [...s.automationAudit, ...entries].slice(-UI_ACTION_CAPACITY) }));
+        };
+        if (!get().uiAutomationEnabled) { auditSkipped("UI automation is disabled"); return; }
         if (shouldSkipRecentUiActionBatch(batch, source)) return;
-        if (get().processingActions) return;
-
+        if (get().actionQueue.length + batch.length > UI_ACTION_CAPACITY) {
+          auditSkipped("UI action capacity exceeded"); return;
+        }
+        set(s => ({ actionQueue: [...s.actionQueue, ...batch] }));
+        const run = async () => {
         set({ processingActions: true });
-
         try {
+          if (!get().uiAutomationEnabled) { auditSkipped("UI automation is disabled"); return; }
           const [{ useNavigationStore }, { useWindowStore }, { usePreviewStore }, { useCreativeCacheStore }] =
             await Promise.all([
               import("@/stores/useNavigationStore"),
@@ -910,7 +920,9 @@ export const useSarahStore = create<SarahState>()(
             };
 
             try {
-              if (nav.applyUiAction && nav.applyUiAction(a as any)) {
+              if (!get().uiAutomationEnabled) {
+                entry.status = "skipped"; entry.error = "UI automation is disabled";
+              } else if (nav.applyUiAction && nav.applyUiAction(a as any)) {
                 // applied
               } else if (win.applyUiAction && win.applyUiAction(a as any)) {
                 // applied
@@ -920,6 +932,21 @@ export const useSarahStore = create<SarahState>()(
                 // applied
               } else {
                 switch (actionType) {
+                  case "media.command": {
+                    const command = payload?.command;
+                    const topic = typeof payload?.topic === "string" ? payload.topic.trim() : "";
+                    const receipt = payload?.receipt_id;
+                    if (source !== "chat_response" || !["play","pause","stop","search","choose"].includes(command) ||
+                        typeof receipt !== "string" || !/^rcpt_[a-f0-9]{32}$/.test(receipt) ||
+                        (["search","choose"].includes(command) && (!topic || topic.length > 240 || /[:/\\<>\x00-\x1f]/.test(topic)))) {
+                      entry.status = "skipped"; entry.error = "Invalid media request"; break;
+                    }
+                    const old = get().mediaCommand;
+                    if (old?.receipt === receipt) { entry.status = "skipped"; entry.error = "Duplicate media request"; break; }
+                    if (!useWindowStore.getState().windows.some(w => w.id === "media")) win.openWindow("media");
+                    set({mediaCommand: {command,topic,receipt,createdAt:Date.now()}});
+                    break;
+                  }
                   case "settings.open":
                     get().setSettingsOpen(true);
                     break;
@@ -1057,11 +1084,15 @@ export const useSarahStore = create<SarahState>()(
             const MAX = 300;
             return { automationAudit: next.length > MAX ? next.slice(next.length - MAX) : next };
           });
+        } catch (err) {
+          auditSkipped(safeString(err), "error");
         } finally {
-          // BigBang governance: actions are drained exactly once after a bounded dispatch pass.
-          // This prevents Research/History pending actions from looping or duplicating after panel open.
-          set({ processingActions: false, actionQueue: [], lastActionQueueDrainTs: nowTs() });
+          set(s => ({ processingActions: false, actionQueue: s.actionQueue.slice(batch.length), lastActionQueueDrainTs: nowTs() }));
         }
+        };
+        const task = uiActionTail.then(run);
+        uiActionTail = task.catch(() => {});
+        await task;
       },
 
       automationAudit: [],

@@ -122,23 +122,43 @@ export async function apiFetch<T = unknown>(
     signal?.addEventListener("abort", abortFromCaller, { once: true });
   }
 
-  let response: Response;
   try {
-    response = await fetch(url, {
+    const headers = new Headers(fetchOptions.headers);
+    if (!headers.has("Content-Type") && !(typeof FormData !== "undefined" && fetchOptions.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+    }
+    const response = await fetch(url, {
       ...fetchOptions,
-      headers: {
-        'Content-Type': 'application/json',
-        ...fetchOptions.headers,
-      },
+      headers,
       credentials: 'include',
       signal: controller.signal,
     });
+
+    let data: unknown;
+    const contentType = response.headers.get('content-type');
+    if (contentType?.includes('application/json')) {
+      try {
+        data = await response.json();
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
+        if (response.ok) throw Object.assign(new Error('Invalid JSON response'), { status: response.status });
+        data = { error: 'Invalid JSON response', status: response.status };
+      }
+    } else {
+      const body = await response.text();
+      data = { error: body || `HTTP ${response.status}`, status: response.status };
+    }
+    if (controller.signal.aborted) throw controller.signal.reason;
+    const statusAllowed = Array.isArray(allowStatuses) && allowStatuses.includes(response.status);
+    if (!response.ok && !statusAllowed) {
+      const errorMessage = (data as any)?.error || `Backend returned ${response.status}`;
+      throw Object.assign(new Error(errorMessage), { status: response.status });
+    }
+    return data as T;
   } catch (error) {
     if (controller.signal.aborted) {
       const reason = controller.signal.reason;
-      if (reason instanceof Error && reason.message) {
-        throw reason;
-      }
+      if (reason instanceof Error && reason.message) throw reason;
       throw new Error(`Request aborted: ${path}`);
     }
     throw error;
@@ -146,29 +166,6 @@ export async function apiFetch<T = unknown>(
     clearTimeout(timeout);
     signal?.removeEventListener("abort", abortFromCaller);
   }
-  
-  // Try to parse JSON
-  let data: unknown;
-  const contentType = response.headers.get('content-type');
-  
-  if (contentType?.includes('application/json')) {
-    try {
-      data = await response.json();
-    } catch {
-      data = { error: 'Invalid JSON response', status: response.status };
-    }
-  } else {
-    const text = await response.text();
-    data = { error: text || `HTTP ${response.status}`, status: response.status };
-  }
-  
-  const statusAllowed = Array.isArray(allowStatuses) && allowStatuses.includes(response.status);
-  if (!response.ok && !statusAllowed) {
-    const errorMessage = (data as any)?.error || `Backend returned ${response.status}`;
-    throw Object.assign(new Error(errorMessage), { status: response.status });
-  }
-  
-  return data as T;
 }
 
 export const config = {

@@ -87,6 +87,13 @@ export function countWorldPopulationWitness(
  }
  return {roster:roster.length,observed};
 }
+/** Conservative scene-only admission. No census modification, no GPU/VRAM claim. */
+export function chooseWorldRenderBudget(current:number,ceiling:number,roster:number,stableFast:number,stableSlow:number,localHeadroom:boolean){
+ const cap=Math.max(64,Math.min(256,Math.floor(ceiling/32)*32)),v=Math.max(64,Math.min(cap,Math.floor(current/32)*32));
+ if(stableSlow>=3||!localHeadroom&&v>128)return Math.max(64,v-32);
+ if(localHeadroom&&stableFast>=5&&roster>v)return Math.min(cap,v+32);
+ return v;
+}
 export type WorldCapacityObservation={population:number;rosterPopulation:number;fps:number;p95:number;p99:number;width:number;height:number;sampledAt:number;sampledWallAt:number;hardwareAt:number;hardware:WorldHardware|null};
 const COMPUTE_FRESH_MS=45000;
 const COMPUTE_FUTURE_SKEW_MS=2000;
@@ -109,7 +116,7 @@ export class WorldCapacityMonitor {
   const h=o.hardware,stamp=o.sampledAt,hw=o.hardwareAt;
   const fresh=Number.isFinite(stamp)&&Number.isFinite(hw)&&stamp>=hw&&stamp-hw<=45000;
   if(validLimit===0||!n||(validLimit!==null&&n>validLimit)||!fresh||!h?.inventory_available||h.cpu.load_percent===null||h.ram.load_percent===null||h.ram.available_mb===null||![h.cpu.load_percent,h.ram.load_percent,h.ram.available_mb].every(v=>Number.isFinite(v)&&v>=0)){this.reset();return result('hold','Insufficient current local evidence; no growth recommendation.');}
-  if(!Number.isSafeInteger(o.rosterPopulation)||o.rosterPopulation!==n){this.reset();return result('hold','Not all existing citizens have current-generation scene activity; no growth recommendation.');}
+  if(!Number.isSafeInteger(o.rosterPopulation)||o.rosterPopulation!==n){this.reset();return result('hold','Not all existing citizens have current-generation scene activity; rendered cohort is smaller than census. Full-population headroom not established; no growth recommendation.');}
   if(!isFreshComputeTimestamp(h.compute_timestamp,o.sampledWallAt)){this.reset();return result('hold','CORE compute observation is stale or lacks a usable timestamp; no growth recommendation.');}
   if(h.resource_policy.level!=='normal'||h.cpu.load_percent>=60||h.ram.load_percent>=65||h.ram.available_mb<2048){this.reset();return result('hold','CPU/RAM headroom reserve or CORE resource policy requires a hold.');}
   if(![o.fps,o.p95,o.p99,o.width,o.height].every(v=>Number.isFinite(v)&&v>0)||o.fps<55||o.p95>20||o.p99>25){this.reset();return result('hold','Frame timing is outside the conservative assessment budget.');}

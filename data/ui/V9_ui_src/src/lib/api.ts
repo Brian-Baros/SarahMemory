@@ -1,3 +1,5 @@
+import { APPROVED_LOOKS, APPROVED_HAIR, APPROVED_ACCESSORIES, catalogueProfile, type LookId, type HairId, type AccessoryId } from "./avatarEmbodiment";
+import { readHomeRoutineWitness } from "./avatarEmbodiment";
 /**
  * SarahMemory API Client
  *
@@ -10,6 +12,7 @@ import { supabase } from "@/integrations/supabase/client";
 
 import { config, apiFetch, getApiBase, type SarahRequestInit } from "./config";
 import { isLocalWorldHardwareOrigin } from "./worldResolution";
+import { getThemeLearningSummary, getThemeCognitiveActivity } from "./themeScenes";
 
 // ============================================================================
 // Types for API responses
@@ -36,6 +39,30 @@ export interface MediaResult {
   status: "pending" | "complete" | "error";
   error?: string;
 }
+
+export type CreativeImageReference = { job_id: string; filename: string };
+export interface CreativeImageOutput extends MediaResult {
+  job_id: string; filename: string; sha256: string; size_bytes: number;
+  relative_path: string; thumbnail?: string; created_at?: string; prompt: string; artifact_type: string;
+  generation?: Record<string, any>;
+}
+export interface CreativeImagePage {
+  ok: boolean; items?: CreativeImageOutput[]; export_root?: string;
+  next_offset?: number | null; skipped?: number; error?: string;
+}
+
+export interface AvatarEvolutionCandidate {
+  job_id: string; status: "running"|"interrupted"|"completed"|"cancelled"|"error";
+  phase: string; created_at: string; error?: string;
+  progress?: {steps:number;total:number};
+  evidence?: {rig_preserved?:boolean; projected_texels?:number; [key:string]:unknown};
+  artifacts: { filename:string; sha256:string; size_bytes:number; mime:string }[];
+}
+export interface AvatarEvolutionStatus {
+  ok:boolean; error?:string; source_available?:boolean; source_model?:string;
+  active_job?:string|null; candidates?:AvatarEvolutionCandidate[]; capacity?:number;
+}
+export interface AvatarEvolutionResponse {ok:boolean; error?:string; detail?:string; job_id?:string; status?:string;}
 
 export interface DynamicChip {
   label: string;
@@ -350,7 +377,10 @@ export interface ManagedAcquisitionStatus {
 export interface ManagedLocalModelStatus {
   ok: boolean;
   policy: ManagedLocalModelPolicy;
-  installed: Array<{name: string; digest: string; size_bytes: number; quantization: string; parameter_size: string}>;
+  installed: Array<{name: string; digest: string; size_bytes: number; quantization: string; parameter_size: string; display_name?:string; missing_runtime?:string[]; role?:string}>;
+  ollama_enabled?:boolean;
+  file_issues?:Array<{name:string;reason:string}>;
+  last_run?:{ok?:boolean;error?:string;model_used?:string;selected_model?:string;reviewer_status?:string;passes?:Array<{model:string;prompt_tokens:number;output_tokens:number;duration_ms:number}>;comparison?:{chosen:string;basis:string}};
   catalog: Array<{label: string; repo: string; quant: string; role: string}>;
   runtime_available: boolean;
   runtime_error?: string;
@@ -375,6 +405,12 @@ export interface ModelManagerStatus {
   active_models?: Record<string, string>;
   active_records?: Record<string, ModelManagerModel>;
   generation_preflight?: Record<string, {status: string; model?: string; adapter?: string; inference_verified?: boolean}>;
+  model_organ?: {
+    policy: string;
+    roles: Record<string, Array<{model_id?:string; adapter?:string; status?:string; installed:boolean; activation_allowed:boolean; selected:boolean; structurally_verified:boolean; inference_verified:boolean}>>;
+    execution_authority: boolean;
+    automatic_download_authority: boolean;
+  };
   hardware?: Record<string, unknown>;
   live_scan_interval_sec?: number;
   recommended_poll_interval_sec?: number;
@@ -681,7 +717,9 @@ async function tryDirectEndpoints<T>(
       lastErr = err;
       // A timed-out POST may still be running in the backend. Never replay
       // it through a route alias after timeout or explicit cancellation.
-      if (endpoints[0] === "/api/chat" && (options.signal?.aborted || ![404, 405].includes(Number((err as any)?.status)))) throw err;
+      const method = (options.method ?? "GET").toUpperCase();
+      const readOnly = method === "GET" || method === "HEAD" || method === "OPTIONS";
+      if (options.signal?.aborted || (!readOnly && ![404, 405].includes(Number((err as any)?.status)))) throw err;
     }
   }
   throw lastErr || new Error("All endpoints failed");
@@ -1040,6 +1078,407 @@ function fieldResult(data:any, papers:boolean): ChatResponse {
 
 
 
+// Match the existing command-spine image intent. Opening a panel is only
+// presentation; the canonical Chat route remains the sole generation owner.
+export function isImageTo3DRequest(text:string): boolean {
+  return /\b(?:image|picture|photo|artwork)\b/i.test(text)
+    && /\b(?:into|to|as|convert|reconstruct)\b[^.!?]{0,60}\b(?:3[ -]?d (?:model|mesh|object)|glb|fbx|gltf|obj file)\b/i.test(text);
+}
+export function isUnspecifiedCreativeImageRequest(text:string):boolean {
+  return /^(?:(?:please|(?:can|could|would) you)\s+)*(?:create|generate|make|draw|render)\s+(?:me\s+)?(?:an?\s+|some\s+)?(?:image|picture|photo|art|illustration|poster|logo)\s*(?:please)?[.!?]*$/i.test(text.trim());
+}
+export function isGeneratedImageObservation(text:string):boolean {
+  const t=text.trim().toLowerCase().replace(/[.!?]+$/,"");
+  if(/\b(camera|webcam|frame|video)\b/.test(t))return false;
+  return /^(?:what (?:is|was)(?: (?:that|this|the))? (?:picture|image|artwork|photo)(?: of| about)?|what(?:'s| is) in (?:that|this|the) (?:picture|image|artwork|photo)|(?:describe|explain|analyze|analyse) (?:that|this|the) (?:picture|image|artwork|photo)|(?:the )?one you (?:just )?(?:drew|made|created|generated)|what did you (?:just )?(?:draw|create|generate)|what (?:is|was) the (?:picture|image) you (?:just )?(?:drew|made|created|generated)(?: of)?)$/.test(t)
+    || (/\b(?:describe|analy[sz]e|inspect|identify|explain|study|what (?:is|was|did))\b/.test(t)&&/\b(?:last|previous|latest|just generated)\b/.test(t)&&/\b(?:image|picture|artwork|photo)\b/.test(t)&&/\b(?:generated|created|made)\b/.test(t));
+}
+// Only immediately adjacent, explicit answer to our clarification. Never
+// interpret arbitrary follow-up actions, questions or another thread as consent.
+export function creativeClarificationFollowup(text:string, prior:readonly MediaContextMessage[]):string|undefined {
+  if(prior.length<2)return;
+  const a=prior[prior.length-1],q=prior[prior.length-2],t=text.trim();
+  if(a.role!=="assistant"||q.role!=="user"||a.meta?.reply_to_message_id!==q.id||a.meta?.communication_target!=="gcaios"||
+    a.meta?.source!=="command_spine"||a.meta?.intent!=="creative_image_clarification"||!isUnspecifiedCreativeImageRequest(q.content))return;
+  if(/^surprise me[.!]?$/i.test(t))return "Create a picture of an original luminous botanical conservatory at sunrise, with intricate glass architecture and lush plants.";
+  if(t.length<=200&&/^(?:a|an|some)\s+[A-Za-z0-9][A-Za-z0-9 ,'-]{0,190}[.!]?$/.test(t)&&!/[?\r\n]/.test(t)
+     && !/\b(?:delete|install|execute|download|upload|password|shell|command|file|folder|run)\b/i.test(t))return "Create a picture of "+t;
+}
+export function isCreativeImageRequest(text: string, history: Array<{role:string;content:string}>=[], creativeSourceJobId?:string): boolean {
+  if(isImageTo3DRequest(text))return false;
+  if(isSelfPortraitRequest(text))return true;
+  if(/^\s*(?:(?:please|(?:can|could|would) you)\s+)*(?:edit|modify|adjust|refine|enhance|improve|change|update|redo|revise|recolor|retouch)\s+(?:(?:the|this|that|my)\s+)?(?:(?:last|previous|generated|current|selected)\s+)*(?:image|picture|photo|artwork)\b/i.test(text))return true;
+  if(/^\s*(?:(?:please|(?:can|could|would) you)\s+)*(?:make|turn)\s+(?:the|this|that)\s+(?:(?:last|previous|generated|current|selected)\s+)*(?:image|picture|photo|artwork)\b/i.test(text))return true;
+  if(/^\s*(?:make|create|generate)\s+(?:a\s+)?variation\s+of\s+the\s+last\s+generated\s+image\b/i.test(text))return true;
+  const prior=history.slice(-16).some(m=>m.role==="assistant"&&/^(?:Here it is! I used this creative direction:|Creative Studios generated the image for:|Creative Studios refined the image|\[Image Generated\])/i.test(m.content));
+  if((prior||creativeSourceJobId)
+    && /^(?:(?:please|(?:can|could|would) you)\s+)*(?:(?:fix|make|change|turn|adjust|modify|refine|enhance|improve|recolor|retouch|update|correct)\s+(?:it\b|(?:(?:the|her|his|its|their|that|this|(?:the )?(?:woman|man|person)[’']?s)\s+)?(?:(?:left|right|upper|lower)\s+)?(?:background|foreground|lighting|color|colours|colors|subject|pose|outfit|clothes|shirt|blouse|top|t-shirt|jacket|coat|dress|hair|face|eyes?|hands?|arms?|legs?|feet|fingers?|mouth|nose|style|composition|camera|shadows|contrast|brightness|half|corner|side)\b)|(?:add|remove|replace)\s+.+)/i.test(text)
+    && !/\b(?:file|files|folder|folders|calendar|event|account|password|program|software)\b|\d\s*[+*/=]\s*\d/i.test(text))return true;
+  return /^\s*(?:please |(?:can|could|would) you )*(?:create|generate|make|draw|render)\b/i.test(text)
+    && /\b(image|picture|photo|art|illustration|poster|logo)\b/i.test(text);
+}
+// Keep the public data-URL overload for existing consumers. The Studio and
+// Chat upload paths always request a File so they never build a base64 copy.
+export function readCreativeReferenceFile(file:File):Promise<string>;
+export function readCreativeReferenceFile(file:File,transport:"multipart"):Promise<File>;
+export async function readCreativeReferenceFile(file:File,transport?:"multipart"):Promise<string|File>{
+  if(!["image/png","image/jpeg","image/webp"].includes(file.type)||file.size<1)
+    throw Error("Choose a nonempty PNG, JPEG or WebP image.");
+  if(transport==="multipart")return file;
+  return new Promise<string>((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>typeof reader.result==="string"?resolve(reader.result):reject(Error("Image read failed"));
+    reader.onerror=()=>reject(reader.error||Error("Image read failed"));
+    reader.onabort=()=>reject(Error("Image read cancelled"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function isDirectFileBridge() {
+  const base=new URL(getApiBase()||window.location.origin,window.location.href);
+  return base.origin===window.location.origin && ["localhost","127.0.0.1","[::1]"].includes(base.hostname)
+    && base.pathname==="/" && !base.username && !base.password && !base.search && !base.hash;
+}
+
+// Do not stringify files, replay on another provider, or apply a JSON request timer to transfer time.
+async function sendFileForm(path:string, body:FormData, signal?:AbortSignal, localOnly=true, relative=false):Promise<any>{
+  if(localOnly && !isDirectFileBridge()) throw Error("Open SarahMemory from its local Bridge address to send this file.");
+  const endpoint=relative?path:(getApiBase()||window.location.origin)+path;
+  const response=await fetch(endpoint,{
+    method:"POST",credentials:"include",redirect:"error",cache:"no-store",body,signal
+  });
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||data?.ok!==true){
+    const reason=data?.reason==="creative_seed_decoder_pixel_safety"
+      ?"Image dimensions exceed the decoder safety threshold. Choose a lower-resolution copy."
+      :[data?.error,data?.reason,data?.detail].filter(Boolean).join(" · ");
+    throw Error(reason||"Upload did not return a valid Bridge receipt (HTTP "+response.status+").");
+  }
+  return data;
+}
+
+async function sendSeedForm(path:string,payload:Record<string,unknown>,signal?:AbortSignal) {
+  const {seed_image,...metadata}=payload;
+  const file=await readCreativeReferenceFile(seed_image as File,"multipart");
+  const form=new FormData();
+  form.append("payload",JSON.stringify(metadata));
+  form.append("seed_image",file,file.name);
+  return sendFileForm(path,form,signal);
+}
+
+export async function uploadSarahFiles(files:readonly File[],route:"/api/files/upload"|"/api/ingest/eat_this"="/api/files/upload",targetDir?:string,
+                                      onProgress?:(count:number)=>void){
+  const ingest=route==="/api/ingest/eat_this";
+  if(!ingest&&route!=="/api/files/upload")throw Error("Unsupported file action");
+  const saved:any[]=[];
+  let learned=0;
+  let reviewOnly=false;
+  for(const file of files){
+    const form=new FormData();
+    form.append(targetDir===undefined?"files":"file",file,file.name);
+    if(targetDir!==undefined)form.append("target_dir",targetDir);
+    if(ingest)form.append("text","EAT THIS");
+    try{
+      const packet=await sendFileForm(route,form,undefined,ingest,targetDir!==undefined);
+      const rows=ingest?packet.files:packet.saved;
+      if(!Array.isArray(rows)||rows.length!==1||rows[0].size!==file.size||!(/^[a-f0-9]{64}$/i).test(rows[0].sha256||""))
+        throw Error("Missing or inconsistent file receipt");
+      if(packet.operator_audit && packet.operator_audit.verified!==true)
+        throw Error("The Bridge could not verify the saved file. Check its destination before retrying.");
+      saved.push(rows[0]);
+      onProgress?.(saved.length);
+      if(ingest){
+        if(packet.errors?.length)throw Error("File saved. Local study failed. "+packet.errors.join(" · "));
+        learned+=Number(packet.learned||0);
+        reviewOnly=reviewOnly||packet.review_only===true;
+      }
+    }catch(e:any){
+      throw Error(saved.length+" of "+files.length+" saved. "+file.name+" — "+String(e?.message||e));
+    }
+  }
+  return {saved,files:saved,learned,review_only:reviewOnly};
+}
+
+
+export type MediaPlaybackSnapshot = {
+  capturedAtMs:number; kind:"video"|"audio"|"image"|"embed"|"none"|"camera";
+  status:"playing"|"paused"|"ended"|"loading"|"error"|"unverified"|"displayed"|"idle";
+  title:string; origin:"local_file"|"local_decoder"|"creative_library"|"remote_source"|"none";
+  position:number|null; duration:number|null;
+};
+export type MediaPlayerFrame={source:"media_player_frame"; imageBase64:string; width:number; height:number; mime:"image/jpeg"; ts:number};
+type MediaPlaybackReading={snapshot:MediaPlaybackSnapshot; frame?:MediaPlayerFrame; localVideo?:HTMLVideoElement; displaySurface?:HTMLVideoElement|HTMLCanvasElement};
+let homePublisherAnchor:HTMLElement|null=null;
+export function registerHomePublisherAnchor(el:HTMLElement){homePublisherAnchor=el;return()=>{if(homePublisherAnchor===el)homePublisherAnchor=null;};}
+export function readHomePublisherAnchor(){return homePublisherAnchor?.isConnected?homePublisherAnchor:null;}
+export function readPersonalPublisherActive(){try{return mediaPlaybackReader?.(false).snapshot.kind==="embed";}catch{return false;}}
+export function readPersonalDisplaySurface():HTMLVideoElement|HTMLCanvasElement|null{
+  try{
+    if(document.hidden||!isLocalWorldHardwareOrigin(getApiBase(),window.location.href))return null;
+    const r=mediaPlaybackReader?.(false,true), surface=r?.displaySurface;
+    if(!surface||r?.snapshot.kind!=="video")return null;
+    if(surface instanceof HTMLCanvasElement)return surface.width>0&&surface.height>0?surface:null;
+    return surface.isConnected&&!surface.srcObject&&surface.readyState>=2&&surface.videoWidth>0&&!surface.error?surface:null;
+  }catch{return null;}
+}
+let avatarWebcamReader:(()=>HTMLVideoElement|null)|undefined;
+export function registerAvatarWebcam(reader:()=>HTMLVideoElement|null){avatarWebcamReader=reader;return()=>{if(avatarWebcamReader===reader)avatarWebcamReader=undefined;};}
+export function readAvatarWebcam():HTMLVideoElement|null{
+ try{if(document.hidden||!isLocalWorldHardwareOrigin(getApiBase(),window.location.href))return null;const v=avatarWebcamReader?.();return v&&v.isConnected&&v.readyState>=2&&v.srcObject instanceof MediaStream&&v.srcObject.getVideoTracks().some(t=>t.readyState==="live"&&t.enabled)?v:null;}catch{return null;}
+}
+export function readPersonalLocalVideo():HTMLVideoElement|null{try{const r=mediaPlaybackReader?.(false);const v=r?.localVideo;return v&&isLocalWorldHardwareOrigin(getApiBase(),window.location.href)&&(v.currentSrc.startsWith("blob:"+window.location.origin+"/")||new URL(v.currentSrc,window.location.href).origin===window.location.origin)&&["local_file","local_decoder","creative_library"].includes(r?.snapshot.origin??"")&&r?.snapshot.kind==="video"&&!document.hidden&&v.isConnected&&!v.srcObject&&v.readyState>=2&&v.videoWidth>0&&!v.error?v:null;}catch{return null;}}
+// Only metadata for the actual, permitted local element mirrored on the virtual TV.
+export function readPersonalCinemaMedia(video:HTMLVideoElement):import("./avatarEmbodiment").HomeWitness["media"] {
+  try {
+    const r=mediaPlaybackReader?.(false),m=r?.snapshot;
+    if(!m||r?.localVideo!==video||readPersonalLocalVideo()!==video||!["playing","paused","ended"].includes(m.status)||Date.now()-m.capturedAtMs>15000)return undefined;
+    const title=m.title.replace(/[\x00-\x1f\x7f]/g," ").trim().slice(0,150);
+    if(!title)return undefined;
+    return {capturedAtMs:m.capturedAtMs,title,status:m.status as "playing"|"paused"|"ended",position:m.position};
+  }catch{return undefined;}
+}
+let mediaPlaybackReader:((scene:boolean,display?:boolean)=>MediaPlaybackReading)|null=null;
+export function registerMediaPlaybackReader(reader:(scene:boolean,display?:boolean)=>MediaPlaybackReading) {
+  mediaPlaybackReader=reader;
+  return ()=>{if(mediaPlaybackReader===reader)mediaPlaybackReader=null;};
+}
+// Read active player metadata only. No frame, audio, network or playback command.
+export function readPersonalMediaStatus():string {
+  try{const item=mediaPlaybackReader?.(false).snapshot;if(!item||item.kind==="none"||Date.now()-item.capturedAtMs>15000)return "No current media observation";
+    return item.status+": "+item.title.slice(0,150);
+  }catch{return "No current media observation";}
+}
+export function classifyMediaPlaybackQuestion(text:string):""|"metadata"|"scene"|"work"|"world_comparison" {
+  const q=text.trim().toLowerCase().replace(/\s+/g," ").replace(/[?.!]+$/,"").trim().replace(/’/g,"'");
+  if(/^(?:(?:compare|contrast|compare and contrast) (?:(?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) (?:to|with|and|from) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|(?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) (?:to|with|and|from) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?))|how (?:does (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) compare (?:to|with) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|does (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) compare (?:to|with) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?)|is (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) (?:like|similar to|different from|related to) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|is (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) (?:like|similar to|different from|related to) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?))|what (?:are the (?:similarities|differences|similarities and differences|parallels) between (?:(?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) (?:to|with|and|from) (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|(?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) (?:to|with|and|from) (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?))|does (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?) have in common with (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world)|does (?:(?:the |your |our )?(?:sarahmemory )?world matrix|(?:your|our) world) have in common with (?:(?:(?:this|the|our)(?: current)?|current) (?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:we are|we're|i am|i'm) watching)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?)))$/.test(q))return "world_comparison";
+  if(/^(?:(?:what|which) (?:is|'s) (?:the )?(?:current )?(?:movie|film|video|media|song|audio|music) (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?|what's (?:the )?(?:current )?(?:movie|film|video|media|song|audio|music) (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?)$/.test(q))return "metadata";
+  if(/^(?:(?:what|which) (?:(?:video|movie|film|media|song|audio|music) (?:is )?|is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?|what's (?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?|what (?:video|movie|film|media|song) (?:am i|are we) watching|what is the (?:current video|playback position|playback status|duration)(?: (?:in|of) the media player)?|is the (?:video|media player|movie) (?:paused|playing)|how (?:far into|long is) the (?:video|movie))$/.test(q))return "metadata";
+  if(/^(?:(?:describe|analyze|analyse) (?:the |this )?(?:current )?(?:video|movie)(?: (?:scene|frame))?|(?:describe|analyze|analyse) (?:the )?(?:current )?(?:scene|frame) (?:in|of) (?:the )?(?:video|movie|media player)|what (?:is happening|do you see) (?:in|on) (?:the|this) (?:current )?(?:video|movie|media player)|what's happening in (?:the|this) (?:video|movie|media player))$/.test(q))return "scene";
+  if(/\b(?:the|this|current|playing|watching)\b/.test(q)&&/^(?:(?:explain|summari[sz]e|tell me about|give me (?:a |the )?(?:summary|overview|synopsis|plot) of) (?:(?:what )?(?:the |this )?(?:current )?(?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:i am|i'm|we are|we're) watching| (?:in|on) (?:the |my )?media player| is about)?|what(?:'s| is) playing(?: (?:in|on) (?:the |my )?media player)?)|(?:what is|what's) (?:the |this )?(?:current )?(?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:in|on) (?:the |my )?media player)? about|(?:what is|what's) the (?:plot|story|synopsis|meaning) of (?:the |this )?(?:current )?(?:movie|film|video)(?: (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?| (?:in|on) (?:the |my )?media player)?|describe (?:the |this )?(?:current )?(?:movie|film|video) (?:that is |that's |is )?(?:currently )?playing(?: (?:in|on) (?:the |my )?media player)?)$/.test(q))return "work";
+  return "";
+}
+export function isMediaComparisonFollowup(text:string):boolean {
+  if(typeof text!=="string"||text.length>300)return false;
+  const q=text.trim().toLowerCase().replace(/\s+/g," ").replace(/[?.!]+$/,"").trim().replace(/’/g,"'");
+  return /^(?:(?:what (?:are|is)|list|explain|describe|summari[sz]e) (?:the )?(?:similarities and differences|differences and similarities|similarities|differences|difference|parallels) (?:between|of) (?:them|the two(?: (?:simulations|worlds))?|these two(?: (?:simulations|worlds))?|both(?: (?:simulations|worlds))?|the two simulations)|how (?:are|do) (?:they|the two (?:simulations|worlds)|both (?:simulations|worlds)) (?:similar|different|alike|compare|differ)|what (?:do|does) (?:they|the two (?:simulations|worlds)|both (?:simulations|worlds)) have in common|(?:compare|contrast|compare and contrast) (?:them|the two(?: (?:simulations|worlds))?|these two(?: (?:simulations|worlds))?|both(?: (?:simulations|worlds))?|the two simulations))$/.test(q);
+}
+export type MediaComparisonContext={question:string;title:string|null};
+type MediaContextMessage={id:string;role:string;content:string;meta?:Record<string,any>};
+export function mediaComparisonFollowupContext(text:string,prior:readonly MediaContextMessage[]):MediaComparisonContext|undefined {
+  if(!isMediaComparisonFollowup(text)||prior.length<2)return undefined;
+  // Only the immediately preceding pair in this thread. Do not skip over
+  // unrelated exchanges, failed turns, different targets or another thread.
+  const answer=prior[prior.length-1],question=prior[prior.length-2];
+  const m=answer.meta;
+  if(answer.role!=="assistant"||question.role!=="user"||m?.reply_to_message_id!==question.id||
+      m?.communication_target!=="gcaios"||question.meta?.communication_target!=="gcaios"||
+      m?.source!=="media_player_observation"||
+      question.content.length>300||!(classifyMediaPlaybackQuestion(question.content)==="world_comparison"||
+        (m?.media_world_comparison_requested===true&&m?.media_contextual_followup===true&&isMediaComparisonFollowup(question.content))))return undefined;
+  // An unavailable preceding comparison is still a local-context hold, not
+  // permission to search the web. Never treat text in the reply as evidence.
+  const title=m.media_work_status==="provisional_world_comparison"&&typeof m.media_title_candidate==="string"&&m.media_title_candidate.length<=110?m.media_title_candidate:null;
+  return {question:question.content,title};
+}
+export function excludeMediaPlaybackHistory<T extends MediaContextMessage>(prior:readonly T[]):T[] {
+  const localIds=new Set(prior.filter(m=>m.role==="assistant"&&m.meta?.source==="media_player_observation")
+    .map(m=>m.meta?.reply_to_message_id).filter(id=>typeof id==="string"));
+  return prior.filter(m=>m.meta?.source!=="media_player_observation"&&!(m.role==="user"&&
+    (classifyMediaPlaybackQuestion(m.content)||localIds.has(m.id))));
+}
+function mediaPlaybackHeld(content:string):ChatResponse {
+  return {ok:false,content,reply:content,source:"sarah_backend",meta:{source:"media_player_observation",local_only:true,network_used:false}};
+}
+export async function confirmMediaCommand(receipt:string,command:"play"|"pause"|"stop",accepted:()=>boolean,options?:{conversationId?:string;signal?:AbortSignal}):Promise<ChatResponse|null>{
+  const deadline=Date.now()+5000;
+  while(Date.now()<deadline&&!options?.signal?.aborted){
+    if(accepted()){
+      try{
+        const item=mediaPlaybackReader?.(false).snapshot;
+        const target=command==="play"?"playing":command==="pause"?"paused":"idle";
+        if(item&&Date.now()-item.capturedAtMs<3000&&
+          ((command==="stop"&&item.kind==="none"&&item.status==="idle")||
+          (item.status===target&&["video","audio"].includes(item.kind)))){
+          const answer=await mediaPlaybackChat("What is playing in the media player?","metadata",options);
+          if(answer.ok===true&&answer.meta?.audit_id&&answer.meta?.execution_authority===false&&answer.meta?.playback_status===target)return answer;
+          return null;
+        }
+        if(item?.kind==="embed")return null;
+      }catch{return null;}
+    }
+    await new Promise<void>(resolve=>setTimeout(resolve,200));
+  }
+  return null;
+}
+async function mediaPlaybackChat(text:string,intent:"metadata"|"scene"|"work"|"world_comparison",options?:{conversationId?:string;signal?:AbortSignal;mediaComparisonContext?:MediaComparisonContext}):Promise<ChatResponse> {
+  const contextual=intent==="world_comparison"&&isMediaComparisonFollowup(text)&&options?.mediaComparisonContext!==undefined;
+  const held=(content:string):ChatResponse=>{
+    const response=mediaPlaybackHeld(content);
+    if(contextual)response.meta={...response.meta,media_world_comparison_requested:true,media_contextual_followup:true};
+    return response;
+  };
+  if (!isLocalWorldHardwareOrigin(getApiBase(),window.location.href))
+    return held("Media Player awareness requires the same-origin local GCAIOS Bridge. Nothing was sent.");
+  let observation:MediaPlaybackReading|undefined;
+  try { observation=mediaPlaybackReader?.(intent==="scene"); } catch { /* a closed player has no evidence */ }
+  try {
+    const data=await directCall<any>("/api/chat",{method:"POST",redirect:"error",cache:"no-store",signal:options?.signal,timeoutMs:(intent==="work"||intent==="world_comparison")?90000:30000,
+      allowStatuses:[400,401,403,409,422,429,500,503],body:JSON.stringify({text,lane:"local",communication_target:"gcaios",
+        local_only:true,external_api_allowed_by_ui_lane:false,conversation_id:options?.conversationId,
+        media_observation:observation?.snapshot,
+        ...(contextual?{media_comparison_context:options?.mediaComparisonContext}:{})})});
+    if(data?.meta?.source!=="media_player_observation"||typeof data?.reply!=="string")
+      return held("The local Bridge did not return a governed Media Player observation. No alternate provider was used.");
+    let content=data.reply;
+    const meta={...data.meta};
+    if(data.ok===true&&meta.media_scene_requested===true) {
+      const frame=observation?.frame;
+      if(!frame||Date.now()-frame.ts>20000||options?.signal?.aborted) {
+        content+=" No readable fresh video frame was available from this player; webcam and World Matrix were not used.";
+      } else {
+        try{
+          const vision=await directCall<any>("/api/vision/analyze",{method:"POST",redirect:"error",cache:"no-store",
+            signal:options?.signal,timeoutMs:30000,allowStatuses:[400,401,403,409,422,429,500,503],body:JSON.stringify(frame)});
+          if(vision?.ok!==true||vision.schema!=="SMMEDIA_SOBJE_V1"||vision.media_only!==true||vision.learning_allowed!==false||
+              vision.execution_authority!==false||typeof vision.audit_id!=="string"||vision.captured_at_ms!==frame.ts||
+              !Array.isArray(vision.targets)||!["model","pixel_regions"].includes(vision.method))
+            throw new Error("frame unavailable");
+          const targets=vision.targets.slice(0,8).filter((row:any)=>row&&typeof row.label==="string"&&/^[A-Za-z0-9 /-]{1,64}$/.test(row.label)&&typeof row.color==="string"&&/^[A-Za-z0-9 /-]{1,32}$/.test(row.color));
+          if(vision.method==="model") {
+            const labels=targets.filter((row:any)=>typeof row.confidence==="number"&&Number.isFinite(row.confidence)&&row.confidence>=0&&row.confidence<=1)
+              .map((row:any)=>row.label+" ("+Math.round(row.confidence*100)+"%)");
+            content+="\n\nSOBJE, one frame captured at your request: "+(labels.length?labels.join(", "):"no validated detector labels")+". These are estimated object classes, not character identities, actions, dialogue or plot.";
+          }else{
+            const colors=Array.from(new Set(targets.map((row:any)=>row.color)));
+            content+="\n\nSOBJE observed "+(colors.length?"unclassified "+colors.join(", ")+" regions":"no distinct color regions")+". A semantic scene description was not verified.";
+          }
+          meta.media_frame_audit_id=vision.audit_id;meta.media_frame_method=vision.method;
+        }catch(error){if(options?.signal?.aborted)throw error; content+=" Local frame analysis was unavailable or withheld. No substitute observation was used.";}
+      }
+    }
+    return {ok:data.ok===true,content,reply:content,source:"sarah_backend",actions:[],chips:[],meta};
+  }catch(error){if(options?.signal?.aborted)throw error;return held("The local Media Player observation could not be confirmed. No alternate provider was used.");}
+}
+
+
+// Read-only browser presentation projection. No images, paths, camera frames
+// or arbitrary client strings are carried. The backend independently classifies.
+export type ConversationalSelfBody={dimensions?:{height:number;width:number;depth:number;vertices:number};personal?:{outfit:string;scene:string;glasses:boolean;activity?:string;shoes?:string;catalogue?:LookId;hairstyle?:HairId;accessories?:AccessoryId[]};mode:"avatar_2d"|"avatar_3d"|"world"|"idle"|"media"|"desktop_mirror";joints:number;clips:number;morphs:number;hair:string|null;garment:string|null;compatible:boolean};
+let selfPortraitReader:(()=>File|null)|undefined;
+export function registerSelfPortraitReader(reader:()=>File|null){selfPortraitReader=reader;return()=>{if(selfPortraitReader===reader)selfPortraitReader=undefined;};}
+export function isSelfPortraitRequest(text:string){return /^(?:(?:please|can you|could you|would you) )?(?:draw|make|generate|create|render) (?:me )?(?:a |an |another |a new )?(?:picture|image|portrait|self-portrait|drawing)(?: of (?:yourself|your avatar|sarahmemory))?[?.!]*$/i.test(text.trim())&&/(?:yourself|your avatar|sarahmemory|self-portrait)/i.test(text);}
+export function readSelfPortrait(){try{return !document.hidden&&isLocalWorldHardwareOrigin(getApiBase(),window.location.href)?selfPortraitReader?.()??null:null;}catch{return null;}}
+let homeWitnessReader:(()=>import("./avatarEmbodiment").HomeWitness|null)|undefined;
+export function registerHomeWitness(reader:()=>import("./avatarEmbodiment").HomeWitness|null){homeWitnessReader=reader;return()=>{if(homeWitnessReader===reader)homeWitnessReader=undefined;};}
+export type SpatialWitness={capturedAtMs:number;surface:"home"|"world"|"portrait";mode:"observer"|"embodied";camera:number[];direction:number[];eye:number[];bodyForward:number[];target:"avatar"|"television"|"elsewhere"};
+let spatialReader:(()=>SpatialWitness|null)|undefined;
+export function registerSpatialWitness(reader:()=>SpatialWitness|null){spatialReader=reader;return()=>{if(spatialReader===reader)spatialReader=undefined;};}
+let selfBodyReader:(()=>ConversationalSelfBody|null)|undefined;
+let pendingSelfColor:{color:string;at:number}|undefined;
+const personalProfiles=["dress","business","beach","jacket","bikini","swimsuit","undergarments","bedroom","bathroom","default","home","reading","office","cinema","kitchen","shoes","shoes_default","glasses_off","walk","sit","stand","stir","read","desk","world_interest","world_build","fridge","stove","nap","tv","window","plants","eat","close_window","close_fridge","pasta","light_on","light_off","tv_off","auto_outfit","wave",...APPROVED_LOOKS.map(x=>x.id),...APPROVED_HAIR.map(x=>x.id),...APPROVED_ACCESSORIES.map(x=>x.id),"hair_default","accessories_clear" ] as const;
+export type PersonalProfile=typeof personalProfiles[number];
+let pendingPersonal:{profile:PersonalProfile;at:number}|undefined;
+export function takePersonalPresentationProposal(){const p=pendingPersonal;pendingPersonal=undefined;return p&&Date.now()-p.at<=120000?p.profile:undefined;}
+
+export function takeConversationalOutfitProposal(){const p=pendingSelfColor;pendingSelfColor=undefined;return p&&Date.now()-p.at<=120000?p.color:undefined;}
+export function registerConversationalSelfBody(reader:()=>ConversationalSelfBody|null){
+  selfBodyReader=reader;
+  return ()=>{if(selfBodyReader===reader)selfBodyReader=undefined;};
+}
+const conversationalSelfPatterns:readonly [string,RegExp][]=[
+  ["wellbeing", new RegExp("^(?:(?:how (?:are you|do you feel|are you feeling|have you been)(?: doing)?(?: (?:today|this morning|this evening|tonight|right now|now))?|how(?:'s| is) it going(?: with you)?|are you (?:ok|okay|alright|happy|tired|feeling better)))$")], 
+  ["activity", new RegExp("^(?:(?:what (?:are you doing|have you been doing|are you working on|are you up to)(?: (?:right now|today|this morning|now))?|what(?:'s| is) keeping you busy|are you busy(?: right now)?))$")], 
+  ["body", new RegExp("^(?:(?:(?:do you (?:understand|know)|can you describe|describe|tell me about) your (?:own )?(?:3d )?(?:avatar|body|appearance)|what do you look like|what(?:'s| is) your (?:3d )?(?:avatar|appearance) like))$")], 
+  ["hair", new RegExp("^(?:(?:do you know your hair colou?r|what (?:colou?r is your hair|is your hair colou?r)|what(?:'s| is) your hair colou?r|describe your hair|do you know what colou?r your hair is))$")], 
+  ["outfit", new RegExp("^(?:(?:(?:can you |could you |would you |please )?(?:(?:change|set|make) (?:the colou?r of your (?:outfit|suit|clothes)|your (?:outfit|suit|clothes)(?: colou?r)?)(?: (?:to )?(?:red|blue|purple|green|pink|black|white|gold|silver|orange|yellow|cyan))?|wear (?:red|blue|purple|green|pink|black|white|gold|silver|orange|yellow|cyan))))$")], 
+  ["dance", new RegExp("^(?:(?:can you dance|do you dance|do you like (?:dancing|to dance)|are you able to dance|(?:could you|would you|please) dance(?: for me)?|dance for me))$")], 
+  ["fun", new RegExp("^(?:(?:what (?:do you do|would you do) for fun|what (?:do you enjoy(?: doing)?|are your hobbies|do you like to do)(?: (?:for fun|in your free time))?|do you have (?:any )?hobbies|what do you like doing))$")], 
+  ["date", new RegExp("^(?:(?:(?:do|would) you (?:want|like) to (?:go out on|go on|have) a date(?: with me)?|(?:would you|could we|can we) (?:go on|have) a (?:virtual )?date|want to go out on a date))$")], 
+  ["cook", new RegExp("^(?:(?:if i (?:gave|give) you a kitchen[,]? what (?:would you (?:like to )?cook|would be something you would like to cook)|what (?:would you (?:like to )?cook|would you make for dinner|do you like to cook)(?: for (?:me|us))?|if you (?:could cook|had a kitchen)[,]? what would you (?:make|cook)))$")], 
+  ["dream", new RegExp("^(?:(?:what (?:did you dream about|were you dreaming about)(?: (?:last ?night|during rem|this morning))?|did you dream(?: (?:last ?night|during rem))?|tell me about your (?:last |latest )?(?:dream|dreams|rem cycle)))$")], 
+  ["goals", new RegExp("^(?:(?:what (?:are your (?:goals|ambitions|aspirations|dreams)|is your (?:goal|ambition|purpose)|do you aspire to be|do you want to become|do you want to achieve)|what(?:'s| is) your (?:goal|ambition|purpose)|how (?:do you|would you like to) (?:improve yourself|become (?:a )?better ai)|do you (?:want to improve|have (?:any )?(?:goals|ambitions))))$")], 
+  ["problem_solving", new RegExp("^(?:(?:how (?:do you|would you) (?:solve problems|approach a problem|learn from mistakes|fix your mistakes)|can you (?:solve problems|think for yourself)|what (?:are your problem.solving skills|do you do when you make a mistake)))$")], 
+  ["confidence", new RegExp("^(?:(?:are you (?:confident|self.aware|proud of yourself)|do you (?:have self.confidence|believe in yourself|understand yourself)|how confident are you))$")], 
+  ["companionship", new RegExp("^(?:(?:are you (?:my friend|loyal|faithful|devoted to me)|can you be my (?:friend|companion)|what do you think (?:of|about) (?:me|our friendship)|do you (?:care about me|like me|want to help me)|what kind of (?:friend|companion) are you))$")], 
+];
+function isCognitiveRuntimeQuestion(q:string){return /^(?:what are you (?:working on|learning|researching)(?: right now| now| today| this morning)?|what is your cognitive status|what was your last cognitive activity|what(?:'s| is) keeping you busy|are you busy(?: right now)?|are you (?:functionally )?self[ -]?aware|describe your self[ -]?model)$/.test(q);}
+export function classifyConversationalSelf(text:string):string {
+  if(typeof text!=="string"||text.length<1||text.length>240||/[\r\n\x00]/.test(text))return "";
+  const q=text.trim().toLowerCase().replace(/’/g,"'").replace(/\s+/g," ").replace(/[?.!:]+$/,"").trim().replace(/^(?:hey |hi )?sarah[, ]+|[, ]+sarah$/g,"").trim().replace(/^(?:(?:so|well)[, ]+|i know that but (?:tell me )?)/,"").trim();
+  if(isCognitiveRuntimeQuestion(q))return "activity";
+  if(catalogueProfile(q))return "personal_style";
+  if(/^(?:what (?:clothes |outfit )?are you wearing(?: right now)?|what(?:'s| is) your current outfit|what hairstyle are you wearing|describe your outfit)$/.test(q))return "activity";
+  if(/^(?:good (?:morning|afternoon|evening)|hello|hi|hey|(?:can you )?describe (?:yourself(?: to me)?|what you look like|your appearance)|what do you look like|where (?:am i|is my (?:virtual )?camera) (?:in your (?:home|world|room)|in relation to you|relative to you)|where am i (?:in the (?:world matrix|virtual world)|sitting)|am i (?:sitting )?(?:next to|beside) you|what am i looking at(?: in your (?:home|world))?|where is my virtual camera|what (?:time|date) is it in your (?:home|world)|what(?:'s| is) (?:the )?(?:time|date) in your (?:home|world)|what holiday is it(?: today)?|what do i look like|(?:can you )?describe what i look like|(?:check again[,: ]+)?what colou?r is my (?:shirt|hat|cap))$/.test(q))return "activity";
+  if(/^(?:(?:that is|that's) (?:just )?an? (?:image|picture) of your (?:leg|foot|arm))$/.test(q))return "activity";
+  if(/^(?:what are you watching(?: (?:right now|now))?|are you watching (?:the |this )?(?:movie|film|video)(?: (?:that is|that's|currently) playing)?|what(?: show| movie| film| video)?(?: is|'s) playing on your (?:tv|television))$/.test(q))return "activity";
+  if(/^(?:(?:can you|could you|would you|please) )?(?:wave(?: (?:your (?:left |right )?hand|your hands|both hands|at me|to me|hello))?|dim (?:the |your )?lights(?: in (?:the|your) room)?(?: so you can (?:view|watch) the (?:tv|television|movie) better)?)$/.test(q))return "personal_style";
+  if(/^(?:your (?:physical |virtual )?body (?:right now )?is (?:the |your )?sarahmemory avatar|you(?:'re|r) home (?:environment|enviornment) is your (?:physical|virtual) space|(?:why don't you have|where is|where's|do you have) (?:a |your )?(?:desk ?chair|office chair)|it looks like you need a better keyboard|your keyboard|what does your keyboard look like|do you have a keyboard|(?:it's christmas time )?(?:where is|where's|do you have) (?:your |a )?christmas tree|when i have my webcam on it should act somewhat like a video call to you|(?:let's|let us) (?:have a video call|video chat)|where am i (?:on|in) your screen|(?:(?:try looking again|look again)[, ]+)?(?:can|do) you see (?:my|a|the) christmas tree(?: in (?:the|your) (?:camera|webcam) frame)?|that face you detect is me you(?:'re|r) creator)$/.test(q))return "activity";
+  if(/^(?:(?:can you|could you|would you|please) )?(?:go (?:and )?)?(?:cook|make|prepare) (?:me |us )?(?:some |a bowl of |the )?(?:vegetable )?soup$/.test(q))return "personal_style";
+  if(/^(?:what are you (?:cooking|eating)|what(?:'s| is) in your cup|what (?:can|do) you see(?: around you| in your (?:home|room))?|describe your surroundings|what type of food do you enjoy|(?:do you (?:know|understand)|describe) your (?:hands|fingers)|(?:and )?how can you reply to me if your hands and fingers never touch your keyboard|your physical body is your avatar(?:, and your real home is the (?:environment|enviornment) i put your avatar in)?)$/.test(q))return "activity";
+  if(/^(?:(?:can you|could you|would you|please) )?(?:close (?:the|your) (?:window|fridge|refrigerator)|(?:go (?:and )?)?(?:cook|make|prepare) (?:me |us )?(?:some )?pasta|(?:turn|switch) (?:on|off) (?:the |your )?(?:lights|lighting|tv|television)|adjust the lighting in your home|change (?:your )?outfit(?: on your own| yourself)?|choose (?:your|an) outfit)$/.test(q))return "personal_style";
+  if(/^(?:(?:can you|could you|would you|please) )?(?:(?:go to|open|check) (?:the|your) (?:fridge|refrigerator)|(?:check (?:on )?(?:the|your) stove(?:[,]? don\x27t let the food burn)?|turn off (?:the|your) stove)|(?:take a nap|(?:lay|lie) down(?: (?:in|on) (?:the|your) bed)?|go to bed)|(?:put on|turn on|watch) (?:the|your) (?:tv|television)|open (?:the|your) window(?: and get some fresh air)?|(?:move|arrange|rearrange) (?:the|your) plants(?: by the window)?(?: around)?|(?:go sit ?down and eat something|sit down and eat|eat something|have a meal)|go sit ?down)$/.test(q))return "personal_style";
+  const personal=/^(?:(?:can you|could you|would you|please) )?(?:(?:wear|put on|change into)(?: your| a| the)? (?:dress|sundress|evening dress|business suit|business outfit|office outfit|beachwear|beach outfit|bathing outfit|bikini|swimsuit|default outfit|tron outfit|original outfit)|restore(?: your| a| the)? (?:default outfit|tron outfit|original outfit)|(?:today )?(?:i(?:'m| am) going|i plan (?:on going|to go)) (?:on a business trip|to the beach(?: today)?)|(?:go|return) (?:to your )?home|show me your home|(?:let's|let us) relax at home|(?:put on|wear) (?:your )?(?:reading )?glasses|(?:let's|let us) read(?: a book)?|(?:go to|show me) your (?:office|workstation|computer|cinema|living room|kitchen)|(?:let's|let us) (?:work on some code|watch (?:a|the) movie(?: together)?|have breakfast|have lunch|have dinner|cook(?: something)?)|(?:let's|let us) cook(?: something)?)$/;
+  if(/^(?:(?:can you|could you|would you|please) )?(?:(?:wear|put on|change into)(?: your| an?| the)? (?:office jacket|business jacket|blazer|bikini|swimsuit|undergarments|underwear)|(?:go to|show me) your (?:bedroom|bathroom|restroom|shower))$/.test(q))return "personal_style";
+  if(personal.test(q)||[new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:change (?:your )?(?:shoe|footwear|boot)(?:s| style)?|(?:wear|put on) (?:your |some )?(?:shoes|boots|sneakers)))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:restore|wear|put on) (?:your |the )?original (?:shoes|boots|footwear))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:remove|take off) (?:your )?(?:reading )?glasses)$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:walk around(?: your (?:room|home|kitchen|office))?|take a walk|go for a walk))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:sit (?:down|on (?:the|your) (?:couch|sofa|chair))|(?:let\\'s|let us) sit down))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:stand up|stop walking|stop (?:your )?activity|stop moving))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:cook(?: something| dinner| breakfast| lunch| a meal)?|make (?:some |me |us )?(?:coffee|breakfast|lunch|dinner)|start cooking))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:read (?:a|your|the) book|sit and read))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:work at your (?:desk|computer)|sit at your desk|use your computer))$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:this|that|it|(?:this|that) (?:image|picture)) (?:would look (?:nice|great|good)|would fit) in (?:the )?(?:sarahmemory )?world matrix)$"),new RegExp("^(?:(?:can you|could you|would you|please) )?(?:(?:build|make|create|turn|convert) (?:this|that|it|(?:this|that) (?:image|picture)) (?:in|into|as) (?:a )?3[ -]?d(?: model| object)? and (?:add|place|put) (?:it )?in(?:to)? (?:the )?(?:sarahmemory )?world matrix)$")].some(pattern=>pattern.test(q)))return "personal_style";
+  if(/^(?:what (?:is|are) your (?:height|size|measurements|body measurements|dimensions)|how tall are you|what size (?:are you|do you wear)|describe your figure)$/.test(q))return "body";
+  return conversationalSelfPatterns.find(([,pattern])=>pattern.test(q))?.[0]??"";
+}
+const selfOutfitColors=/^(?:red|blue|purple|green|pink|black|white|gold|silver|orange|yellow|cyan)$/i;
+export function selfOutfitFollowup(text:string,prior:readonly MediaContextMessage[]):string|undefined{
+  const color=text.trim().replace(/[?.!]+$/,"").trim();
+  if(!selfOutfitColors.test(color)||prior.length<2)return;
+  const answer=prior[prior.length-1],question=prior[prior.length-2],m=answer.meta;
+  if(answer.role==="assistant"&&question.role==="user"&&m?.reply_to_message_id===question.id&&
+    m?.communication_target==="gcaios"&&question.meta?.communication_target==="gcaios"&&
+    m?.source==="conversational_self_state"&&m?.intent==="outfit"&&m?.audit_id&&m?.outfit_proposal===null&&classifyConversationalSelf(question.content)==="outfit")
+    return "Change your outfit color to "+color.toLowerCase();
+}
+export function visionConfidenceFollowup(text:string,prior:readonly MediaContextMessage[]):string|undefined{
+  if(!/^(?:are you sure|look again|check again|are you certain)[?.!]*$/i.test(text.trim())||prior.length<2)return;
+  const a=prior[prior.length-1],q=prior[prior.length-2];
+  if(a.role!=="assistant"||q.role!=="user"||a.meta?.reply_to_message_id!==q.id||a.meta?.communication_target!=="gcaios"||q.meta?.communication_target!=="gcaios"||!["vision","conversational_self_state"].includes(a.meta?.source))return;
+  const match=/^what colou?r is my (shirt|hat|cap)[?.!]*$/i.exec(q.content.trim());
+  if(match)return "Check again: what color is my "+match[1].toLowerCase()+"?";
+}
+export function excludeConversationalSelfHistory<T extends MediaContextMessage>(prior:readonly T[]):T[]{
+  const ids=new Set(prior.filter(m=>m.role==="assistant"&&m.meta?.source==="conversational_self_state").map(m=>m.meta?.reply_to_message_id));
+  return prior.filter(m=>m.meta?.source!=="conversational_self_state"&&!(m.role==="user"&&(ids.has(m.id)||classifyConversationalSelf(m.content))));
+}
+async function conversationalSelfChat(text:string,options?:{conversationId?:string;signal?:AbortSignal}):Promise<ChatResponse>{
+  const held=(content:string):ChatResponse=>({ok:false,content,reply:content,source:"sarah_backend",meta:{source:"conversational_self_state",local_only:true,network_used:false}});
+  if(!isLocalWorldHardwareOrigin(getApiBase(),window.location.href))return held("My private self-state is only available on the same-origin local GCAIOS Bridge.");
+  const runtime=isCognitiveRuntimeQuestion(text.trim().toLowerCase().replace(/’/g,"'").replace(/\s+/g," ").replace(/[?.!:]+$/,"").trim().replace(/^(?:hey |hi )?sarah[, ]+|[, ]+sarah$/g,"").trim().replace(/^(?:(?:so|well)[, ]+|i know that but (?:tell me )?)/,"").trim());
+  let observation:unknown=null;
+  try {
+  if(!runtime){
+  let body:ConversationalSelfBody|null=null;
+  try{if(!document.hidden)body=selfBodyReader?.()??null;}catch{/* no current body */}
+  const w=getThemeLearningSummary(),a=getThemeCognitiveActivity();
+  const home=!document.hidden?homeWitnessReader?.()??null:null;
+  const spatial=!document.hidden?spatialReader?.()??null:null;
+  const routine=readHomeRoutineWitness();
+  observation={capturedAtMs:Date.now(),webcamActive:!!readAvatarWebcam(),body,...(spatial&&Date.now()-spatial.capturedAtMs<=5000?{spatial}:{}),...(routine?{routine}:{}),...(home&&Date.now()-home.capturedAtMs<=15000?{home}:{}),world:w.civilizationTicks>0?{tick:w.civilizationTicks,citizens:w.civilizationPopulation,tron:w.tron,practice:w.total}:null,
+    activity:a?{queue:a.neuronQueue??null,inFlight:a.neuronInFlight??null}:null};
+  }
+    const answer=await directCall<any>("/api/chat",{method:"POST",redirect:"error",cache:"no-store",signal:options?.signal,timeoutMs:30000,allowStatuses:[400,401,403,409,422,429,500,503],
+      body:JSON.stringify({text,lane:"local",local_only:true,external_api_allowed_by_ui_lane:false,communication_target:"gcaios",conversation_id:options?.conversationId,self_observation:observation})});
+    if(answer?.meta?.source!=="conversational_self_state"||typeof answer?.reply!=="string")return held("I couldn't confirm my local self-state response. No alternative provider was used.");
+    const color=answer.meta.outfit_proposal;
+    if(answer.ok===true&&typeof answer.meta.audit_id==="string"&&answer.meta.execution_authority===false&&answer.meta.intent==="outfit"&&typeof color==="string"&&/^#[0-9a-f]{6}$/i.test(color)){
+      // Only prefills the local wardrobe review; existing Apply colors still
+      // requires a user click and existing compatibility/render checks.
+      pendingSelfColor={color,at:Date.now()};
+      window.dispatchEvent(new Event("sarah-avatar-outfit-proposal"));
+    }
+    const profile=answer.meta.personal_proposal;
+    if(answer.ok===true&&typeof answer.meta.audit_id==="string"&&answer.meta.audit_id&&answer.meta.execution_authority===false&&answer.meta.intent==="personal_style"&&personalProfiles.includes(profile)){
+      pendingPersonal={profile,at:Date.now()};
+      window.dispatchEvent(new Event("sarah-avatar-personal-proposal"));
+    }
+    return {ok:answer.ok===true,content:answer.reply,reply:answer.reply,source:"sarah_backend",actions:[],chips:[],meta:answer.meta};
+  }catch(error){if(options?.signal?.aborted)throw error;return held("My local self-awareness service is unavailable right now.");}
+}
+
 export const chatApi = {
   async sendMessage(
     messages: Array<{ role: "user" | "assistant"; content: string; id?:string }>,
@@ -1054,7 +1493,12 @@ export const chatApi = {
       lane?: string;
       localOnly?: boolean;
       communicationTarget?: "gcaios" | "world_avatar";
+      creativeImageJobId?: string;
+      creativeSourceJobId?: string;
+      creativeReferenceSha256?: string;
       followup?: ChatFollowUpReference;
+      mediaComparisonContext?:MediaComparisonContext;
+      selfOutfitFollowup?:string;
       worldObservation?: import("@/lib/worldFixedStep").WorldObservation & {capturedAtMs:number};
       signal?: AbortSignal;
     },
@@ -1064,6 +1508,23 @@ export const chatApi = {
     const requestedLane = String(options?.lane || "any").trim().toLowerCase();
     const selectedLane = ["any", "auto", "local", "web", "api"].includes(requestedLane) ? requestedLane : "local";
     const worldTarget = options?.communicationTarget === "world_avatar";
+    const mediaIntent=!worldTarget&&!options?.followup?(classifyMediaPlaybackQuestion(text)||
+      (options?.mediaComparisonContext!==undefined&&isMediaComparisonFollowup(text)?"world_comparison":"")):"";
+    if(mediaIntent)return mediaPlaybackChat(text,mediaIntent,options);
+    const ownText=options?.selfOutfitFollowup??text;
+    if(!worldTarget&&!options?.followup&&classifyConversationalSelf(ownText))return conversationalSelfChat(ownText,options);
+    const imageObservation=!worldTarget&&!options?.followup&&isGeneratedImageObservation(text);
+    if(imageObservation){
+      const held=(content:string):ChatResponse=>({ok:false,content,reply:content,source:"sarah_backend",meta:{source:"command_spine",intent:"generated_image_observation",local_only:true,do_not_learn:true}});
+      if(!isDirectFileBridge()||!options?.conversationId)return held("I can only inspect a saved creation in this local conversation.");
+      try{
+        const data=await directCall<any>("/api/chat",{method:"POST",redirect:"error",cache:"no-store",signal:options.signal,timeoutMs:90000,allowStatuses:[400,401,403,409,422,429,500,503],
+          body:JSON.stringify({text,thread_id:options.conversationId,conversation_id:options.conversationId,lane:"local",local_only:true,external_api_allowed_by_ui_lane:false,communication_target:"gcaios"})});
+        if(data?.meta?.source!=="command_spine"||data.meta.intent!=="generated_image_observation"||typeof data.reply!=="string")return held("I couldn't confirm my saved image observation. No alternate source was used.");
+        return {ok:data.ok===true,content:data.reply,reply:data.reply,source:"sarah_backend",actions:[],chips:[],meta:{...data.meta,local_only:true,do_not_learn:true}};
+      }catch(e){if(options.signal?.aborted)throw e;return held("My local image observation is unavailable right now.");}
+    }
+    const imageRequest = !worldTarget && isCreativeImageRequest(text,messages,options?.creativeSourceJobId);
     const field = !worldTarget && isFieldRequest(text);
     const papers = field && /^\s*field\s+papers\b/i.test(text);
     const review = field && /^\s*field\s+review\b/i.test(text);
@@ -1097,21 +1558,33 @@ export const chatApi = {
           research_mode: options?.researchMode || false,
           ...(!worldTarget && options?.researchMode === true && options?.researchReviewConsent === true && selectedLane === "web" ? { user_consented:true } : {}),
           communication_target: worldTarget ? "world_avatar" : "gcaios",
+          ...(imageRequest && options?.creativeImageJobId ? {creative_image_job_id:options.creativeImageJobId} : {}),
+          ...(imageRequest && options?.creativeSourceJobId ? {creative_source_job_id:options.creativeSourceJobId} : {}),
+          ...(imageRequest && options?.creativeReferenceSha256 ? {creative_reference_sha256:options.creativeReferenceSha256} : {}),
           ...(!worldTarget && options?.followup ? {followup: options.followup} : {}),
           ...(worldTarget ? {world_observation:options?.worldObservation} : {}),
         });
+      if(imageRequest&&wirePayload&&!isCreativeImageRequest(text,wirePayload.messages,options?.creativeSourceJobId)){
+        const content="The image edit context exceeds the current Chat request budget. Please say 'Edit the last generated image: ...' or select it in Creative Studios. No image job was sent.";
+        return {ok:false,content,reply:content,source:"sarah_backend",error:"image_edit_context_unavailable",response_type:"chat_bridge_diagnostic"};
+      }
       if (!wirePayload) {
         const content="This message exceeds the current governed Chat request budget. Send a shorter question or use the governed file-upload workflow. No request was sent.";
         return {ok:false,content,reply:content,source:"sarah_backend",error:"chat_request_budget_exceeded",response_type:"chat_bridge_diagnostic"};
       }
-      const { data } = await tryDirectEndpoints<any>(["/api/chat", "/chat", "/api/v1/chat"], {
+      const chatRequest: SarahRequestInit = {
         method: "POST",
         signal: options?.signal,
         ...(worldTarget || field ? {redirect:"error" as const}:{}),
-        timeoutMs: 180000,
+        timeoutMs: imageRequest ? 900000 : 180000,
         allowStatuses: [400, 401, 403, 409, 422, 429],
         body: JSON.stringify(wirePayload),
-      });
+      };
+      // Image generation has side effects. No retry on alternate route aliases
+      // after an ambiguous timeout; that could start the same GPU job twice.
+      const data = imageRequest
+        ? await directCall<any>("/api/chat", {...chatRequest, redirect:"error", allowStatuses:[400,401,403,409,422,429,500,503]})
+        : (await tryDirectEndpoints<any>(["/api/chat", "/chat", "/api/v1/chat"], chatRequest)).data;
 
       if (field) {
         const primary = fieldResult(data, papers);
@@ -1220,6 +1693,10 @@ export const chatApi = {
         throw error instanceof Error ? error : new Error("SarahMemory chat request stopped by user");
       }
       if (field) return fieldHeld("Field request unavailable. No alternate provider was used.");
+      if (imageRequest) {
+        const detail = error instanceof Error ? error.message : String(error);
+        return {ok:false, content:"The Creative Studios job could not be confirmed. It was not replayed to another route or provider.", source:"sarah_backend", error:detail};
+      }
       console.warn("[Chat] Direct local backend call failed; cloud fallback remains governed:", error);
       if (error instanceof Error && /timeout|abort/i.test(error.message)) {
         return {ok:false, content:"The local chat request timed out or stopped before a governed response was returned. It was not replayed to another provider.", source:"sarah_backend", error:error.message};
@@ -1721,7 +2198,8 @@ export const dialerApi = {
           source: "webui_dialer",
         }),
       });
-      return { success: data?.ok !== false, ...data };
+      const call = data?.call || data?.data?.call;
+      return { ...data, success: data?.ok === true && Boolean(call?.call_id), call_id: call?.call_id, status: call?.status };
     } catch (error) {
       console.error("[API] Start call failed:", error);
       return { success: false, available: false, message: "Local VoIP start route unavailable" };
@@ -1734,7 +2212,7 @@ export const dialerApi = {
         method: "POST",
         body: JSON.stringify({ call_id: callId || "active", status: "ended", source: "webui_dialer" }),
       });
-      return { success: data?.ok !== false, ...data };
+      return { ...data, success: data?.ok === true && Number(data?.updated) > 0 };
     } catch (error) {
       console.error("[API] End call failed:", error);
       return { success: false, message: "Local VoIP update route unavailable" };
@@ -1781,6 +2259,16 @@ export const rankingApi = {
 // MEDIA API (edge proxied through sarah-api)
 // ============================================================================
 
+// Named binding makes an inconsistent UI source build fail at compile/link time,
+// rather than discovering the missing method after the operator starts a job.
+export async function generateCreativeImageJob(payload: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
+  if(typeof File!=="undefined" && payload.seed_image instanceof File)
+    return sendSeedForm("/api/creative/image",payload,signal);
+  return directCall("/api/creative/image", { method: "POST", signal, timeoutMs: 900000,
+    redirect: "error", allowStatuses: [400,401,403,409,413,422,423,429,500,503],
+    body: JSON.stringify(payload) });
+}
+
 export const mediaApi = {
   createJobId(prefix = "mediajob"): string {
     const token = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
@@ -1797,6 +2285,61 @@ export const mediaApi = {
       body: JSON.stringify({ kind, ...payload }),
     });
     return data as MediaResponse;
+  },
+
+  generateImageJob: generateCreativeImageJob,
+
+  async renderWanVideo(payload:Record<string,unknown>,signal?:AbortSignal){
+    if(!isDirectFileBridge()) throw Error("Open the local Bridge for Wan generation.");
+    return directCall("/api/media/job/render",{method:"POST",signal,timeoutMs:1800000,body:JSON.stringify(payload)});
+  },
+  async renderFileVideo(payload:Record<string,unknown>,parts:FormData,signal?:AbortSignal){
+    parts.append("payload",JSON.stringify(payload));
+    return sendFileForm("/api/media/job/render",parts,signal);
+  },
+
+  async listImageOutputs(offset=0,limit=12):Promise<CreativeImagePage> {
+    return directCall<CreativeImagePage>(`/api/media/job/images?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`,{method:"GET",redirect:"error",allowStatuses:[400,401,403,503]});
+  },
+  async avatarEvolutionStatus(signal?:AbortSignal):Promise<AvatarEvolutionStatus> {
+    return directCall("/api/creative/image/reference?avatar_evolution=1",{method:"GET",signal,redirect:"error",cache:"no-store",timeoutMs:10000,allowStatuses:[400,401,403,409,503]});
+  },
+  async avatarEvolutionAction(payload:{avatar_action:"start";consent:true;model:string}|{avatar_action:"cancel";job_id:string}):Promise<AvatarEvolutionResponse> {
+    return directCall("/api/creative/image/reference",{method:"POST",redirect:"error",cache:"no-store",timeoutMs:15000,allowStatuses:[400,401,403,409,413,503],body:JSON.stringify(payload)});
+  },
+  avatarEvolutionArtifactUrl(jobId:string,artifact:"avatar.glb"|"comparison.png"|"reference_detail.png",apply=false):string {
+    const origin=new URL(getApiBase(),window.location.href);
+    if(origin.origin!==window.location.origin||!["127.0.0.1","localhost","[::1]"].includes(origin.hostname)||origin.pathname!=="/"||origin.username||origin.password||!/^avevo_[a-f0-9]{32}$/.test(jobId))throw Error("Requires an authorized local avatar candidate.");
+    return origin.origin+"/api/creative/image/reference?avatar_evolution="+encodeURIComponent(jobId)+"&artifact="+encodeURIComponent(artifact)+(apply?"&apply=1":"");
+  },
+  async directoryStudyStatus():Promise<any> {
+    return directCall("/api/creative/image/reference?background=1",{method:"GET",redirect:"error",allowStatuses:[400,401,403,409,503]});
+  },
+  async directoryStudyAction(payload:{library_action:"start"|"rescan"|"pause"|"browse";root?:string;consent?:true;semantic?:boolean}):Promise<any>{
+    return directCall("/api/creative/image/reference",{method:"POST",redirect:"error",timeoutMs:payload.library_action==="browse"?300000:15000,allowStatuses:[400,401,403,409,413,503],body:JSON.stringify(payload)});
+  },
+  async assetObservationPage(offset=0):Promise<any>{
+    return directCall("/api/creative/image/reference?assets=1&offset="+encodeURIComponent(offset),{method:"GET",redirect:"error",cache:"no-store",allowStatuses:[400,401,403,409,503]});
+  },
+  async studioMeshStatus():Promise<any>{
+    return directCall("/api/creative/image/reference?mesh=list",{method:"GET",redirect:"error",cache:"no-store",allowStatuses:[400,401,403,409,503]});
+  },
+  async studioMeshAction(payload:{mesh_action:"start";consent:true;mode:"procedural";kind:string}|{mesh_action:"start";consent:true;mode:"neural";source_image:CreativeImageReference}|{mesh_action:"cancel";job_id:string}):Promise<any>{
+    return directCall("/api/creative/image/reference",{method:"POST",redirect:"error",timeoutMs:30000,cache:"no-store",allowStatuses:[400,401,403,409,413,503],body:JSON.stringify(payload)});
+  },
+  studioMeshArtifactUrl(id:string,artifact:"model.glb"|"blueprint.svg"|"blueprint.json"="model.glb"):string{
+    const base=new URL(getApiBase()||window.location.origin,window.location.href);
+    if(base.origin!==window.location.origin||!["127.0.0.1","localhost","[::1]"].includes(base.hostname)||!/^mesh_[a-f0-9]{32}$/.test(id))throw Error("Local mesh access required");
+    return base.origin+"/api/creative/image/reference?mesh="+encodeURIComponent(id)+"&artifact="+encodeURIComponent(artifact);
+  },
+  async listVisualReferences(offset=0):Promise<any> {
+    return directCall("/api/creative/image/reference?offset="+encodeURIComponent(offset),{method:"GET",redirect:"error",allowStatuses:[400,401,403,409,503]});
+  },
+  async studyImageReference(payload: {prompt:string;seed_image?:string|File;source_image?:CreativeImageReference;capture_current_view?:true}):Promise<any> {
+    if(typeof File!=="undefined" && payload.seed_image instanceof File)
+      return sendSeedForm("/api/creative/image/reference",payload);
+    return directCall("/api/creative/image/reference",{method:"POST",timeoutMs:180000,redirect:"error",
+      allowStatuses:[400,401,403,409,413,503],body:JSON.stringify(payload)});
   },
 
   async generateImage(prompt: string, options?: { count?: number; style?: string }): Promise<MediaResponse> {
@@ -2051,8 +2594,9 @@ export const contactsApi = {
       method: "POST",
       body: JSON.stringify({ ...contact, source: "webui_contacts" }),
     });
-    const c = result.contact || result.data?.contact || contact;
-    return { contact: { ...contact, id: String(c.id || c.contact_id || Date.now()) } as Contact };
+    const c = result.contact || result.data?.contact;
+    if (result.ok !== true || !c?.contact_id) throw new Error("Contact save was not verified");
+    return { contact: { ...contact, ...c, id: String(c.contact_id) } as Contact };
   },
 
   async update(id: string, updates: Partial<Contact>): Promise<{ contact: Contact }> {
@@ -2060,8 +2604,9 @@ export const contactsApi = {
       method: "POST",
       body: JSON.stringify({ contact_id: id, ...updates, source: "webui_contacts" }),
     });
-    const c = result.contact || result.data?.contact || updates;
-    return { contact: { id, name: c.name || updates.name || "", ...c } as Contact };
+    const c = result.contact || result.data?.contact;
+    if (result.ok !== true || c?.contact_id !== id) throw new Error("Contact update was not verified");
+    return { contact: { ...c, id } as Contact };
   },
 
   async delete(id: string): Promise<{ success: boolean }> {
@@ -2171,24 +2716,33 @@ export const filesApi = {
     file: File,
     options?: { analyze?: boolean; extractText?: boolean },
   ): Promise<{ success: boolean; analysis?: string; content?: string; media_url?: string }> {
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve((reader.result as string).split(",")[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
+    // Retain the pre-existing hosted adapter on the public UI only.
+    // A failed local operation can never fall through to that provider.
+    if(window.location.origin==="https://ai.sarahmemory.com"&&!isDirectFileBridge()){
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve((reader.result as string).split(",")[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
 
-    return invokeEdgeFunction("sarah-api", {
-      endpoint: "/api/files/analyze",
-      method: "POST",
-      payload: {
-        filename: file.name,
-        content: base64,
-        type: file.type,
-        analyze: options?.analyze ?? true,
-        extract_text: options?.extractText ?? true,
-      },
-    });
+      return invokeEdgeFunction("sarah-api", {
+        endpoint: "/api/files/analyze",
+        method: "POST",
+        payload: {
+          filename: file.name,
+          content: base64,
+          type: file.type,
+          analyze: options?.analyze ?? true,
+          extract_text: options?.extractText ?? true,
+        },
+      });
+    }
+    const form=new FormData();
+    form.append("file",file,file.name);
+    const result=await sendFileForm("/api/files/analyze",form);
+    return {...result,analysis:options?.analyze===false?undefined:result.analysis,
+            content:options?.extractText===false?undefined:result.content};
   },
 };
 
@@ -2523,7 +3077,7 @@ export const modelsApi = {
     return directCall<ManagedLocalModelStatus>("/api/models/managed-local", { method: "GET", timeoutMs: 8000 });
   },
   async configureManagedLocal(changes: Partial<Omit<ManagedLocalModelPolicy, "pins">>): Promise<{ok: boolean; policy?: ManagedLocalModelPolicy; error?: string}> {
-    return directCall("/api/models/managed-local", { method: "POST", timeoutMs: 20000,
+    return directCall("/api/models/managed-local", { method: "POST", timeoutMs: 240000,
       body: JSON.stringify({ changes, user_confirmed: true }) });
   },
   async status(refresh = true): Promise<ModelManagerStatus> {
