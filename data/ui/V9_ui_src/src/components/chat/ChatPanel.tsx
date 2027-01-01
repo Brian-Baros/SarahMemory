@@ -3,12 +3,13 @@ import { useSarahStore } from "@/stores/useSarahStore";
 import { ChatMessage } from "./ChatMessage";
 import { ChatComposer } from "./ChatComposer";
 import { TypingIndicator } from "./TypingIndicator";
-import { api, chatFollowUpAction, isFieldRequest, speakWithSarahBrowserVoice, type ChatResponse, type ChatFollowUpReference } from "@/lib/api";
-import { apiFetch, config, getApiBase } from "@/lib/config";
+import { api, confirmMediaCommand, chatFollowUpAction, mediaComparisonFollowupContext, excludeMediaPlaybackHistory, excludeConversationalSelfHistory, visionConfidenceFollowup, selfOutfitFollowup, isFieldRequest, isCreativeImageRequest, isUnspecifiedCreativeImageRequest, creativeClarificationFollowup, isImageTo3DRequest, readCreativeReferenceFile, isSelfPortraitRequest, readSelfPortrait, uploadSarahFiles, speakWithSarahBrowserVoice, type ChatResponse, type ChatFollowUpReference } from "@/lib/api";
+import { apiFetch, getApiBase } from "@/lib/config";
 import { isLocalWorldHardwareOrigin } from "@/lib/worldResolution";
 import { toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useNavigationStore } from "@/stores/useNavigationStore";
+import { useCreativeCacheStore } from "@/stores/useCreativeCacheStore";
 import { worldObservationChannel, parseWorldEnvironmentRequest, parseWorldCitizenRequest, type WorldObservation } from "@/lib/worldFixedStep";
 
 
@@ -562,6 +563,21 @@ export function ChatPanel() {
   );
 
   const stopChatRequest = useCallback(() => {
+    const imageView = useCreativeCacheStore.getState().chatImageRequest;
+    if (imageView && (imageView.status === "running" || imageView.status === "cancel_requested") && activeChatAbortRef.current) {
+      if (imageView.status === "cancel_requested") return;
+      useCreativeCacheStore.getState().updateChatImage(imageView.id,{status:"cancel_requested"});
+      // Do not abort the HTTP response: wait for actual engine cancellation.
+      void api.media.cancelJob(imageView.id,"image","chat_stop_requested")
+        .catch(() => {
+          const current=useCreativeCacheStore.getState().chatImageRequest;
+          if(current?.id===imageView.id && current.status==="cancel_requested") {
+            useCreativeCacheStore.getState().updateChatImage(imageView.id,{status:"running"});
+            toast.error("Stop request not confirmed; awaiting the image job.");
+          }
+        });
+      return;
+    }
     const controller = activeChatAbortRef.current;
     if (!controller || controller.signal.aborted) {
       setTyping(false);
@@ -628,6 +644,11 @@ export function ChatPanel() {
 // -------------------------------------------------------------------
 const cmd = (clean || "").trim().toLowerCase();
 const hasFiles = Array.isArray(files) && files.length > 0;
+let creativeReferenceSha256:string|undefined;
+const priorUserTurns=priorMessages.filter(m=>m.role==="user").slice(-2);
+const portraitRetry=/^try again[?.!]*$/i.test(clean.trim())&&priorUserTurns.length===2&&isSelfPortraitRequest(priorUserTurns[0].content)&&/^(?:that is|that's) (?:just )?an? (?:image|picture) of your (?:leg|foot|arm)[?.!]*$/i.test(priorUserTurns[1].content.trim());
+const selfPortrait=requestTarget==="gcaios"&&!hasFiles&&!options?.followup&&(isSelfPortraitRequest(clean)||portraitRetry);
+if(selfPortrait&&portraitRetry)cleanForBackend="Create another image of yourself";
 const repairApprovalCommand = normalizeRepairApprovalCommand(clean);
 
 if (repairApprovalCommand && requestTarget==="gcaios") {
@@ -637,31 +658,13 @@ if (repairApprovalCommand && requestTarget==="gcaios") {
 
 if (hasFiles && (cmd === "eat this" || options?.ingest)) {
   try {
-    const form = new FormData();
-    form.append("text", "EAT THIS");
-    for (const f of files || []) form.append("files", f);
-
-    const resp = await fetch(`${config.apiBaseUrl}/api/ingest/eat_this`, {
-      method: "POST",
-      credentials: "include",
-      body: form,
-    });
-
-    const data = await resp.json().catch(() => ({} as any));
+    const data=await uploadSarahFiles(files||[],"/api/ingest/eat_this");
     setTyping(false);
-
-    if (!resp.ok || !data?.ok) {
-      const msg = data?.error || `Ingest failed (HTTP ${resp.status})`;
-      toast.error(msg);
-      addMessage({ role: "assistant", content: `❌ ${msg}`, meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId} }, originatingThreadId);
-      return;
-    }
-
     const learned = Number(data?.learned || 0);
     const count = Number(data?.files?.length || (files || []).length);
     addMessage({
       role: "assistant",
-      content: `✅ Ingest complete. Learned ${learned} item(s) from ${count} file(s).`,
+      content: data?.review_only === true ? `✅ Ingest complete. Retained ${learned} local review record(s) from ${count} uploaded file(s). These are unverified knowledge candidates, not verified facts or model training.` : `✅ Ingest complete. Learned ${learned} item(s) from ${count} file(s).`,
       meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId},
     }, originatingThreadId);
 
@@ -688,26 +691,52 @@ if (hasFiles && (cmd === "eat this" || options?.ingest)) {
   }
 }
 
-if (hasFiles) {
+if (hasFiles && requestTarget==="gcaios" && !options?.ingest && isImageTo3DRequest(clean) &&
+    files!.every(f=>["image/png","image/jpeg","image/webp"].includes(f.type))) {
+  setTyping(false);
+  addMessage({role:"assistant",content:"Image-to-3D reconstruction is not a verified local Creative Studios capability yet. No image upload or 2D substitution was performed. Use Creative Studios References to study the selected image; 3D reconstruction requires a separate verified geometry pipeline.",meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId}},originatingThreadId);
+  return;
+}
+if(selfPortrait&&!options?.ingest){
+  try{
+    const reference=readSelfPortrait();
+    if(!reference)throw Error("Open my compatible High 3D avatar first so I can use my own rendered appearance.");
+    const rec=await api.media.studyImageReference({prompt:"Study the explicitly requested isolated SarahMemory GLB self-portrait reference",seed_image:reference});
+    if(!rec?.ok||!/^([a-f0-9]{64})$/.test(rec.reference?.source_sha256||""))throw Error("My avatar reference was not confirmed by Creative Studios.");
+    creativeReferenceSha256=rec.reference.source_sha256;
+    // Distinguish the exact captured avatar from the model's artistic interpretation.
+    // The approved local reference route returns the saved, hash-addressed PNG.
+    const preview=new URL("/api/creative/image/reference?sha256="+creativeReferenceSha256,window.location.origin).href;
+    addMessage({role:"assistant",content:"Here is my isolated 3D avatar reference. I'll use it for the illustration; the artistic result may differ.",images:[{type:"image",status:"complete",preview}],meta:{source:"creative_progress",communication_target:requestTarget,reply_to_message_id:originatingMessageId,do_not_learn:true}},originatingThreadId);
+  }catch(e:any){
+    setTyping(false);addMessage({role:"assistant",content:"I couldn't prepare a grounded self-portrait. "+String(e?.message||e),meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId}},originatingThreadId);return;
+  }
+}
+const creativeSourceJobId = [...priorMessages].reverse().find(m=>m.role==="assistant"&&m.response_type==="creative_result_card"&&m.task?.result?.ok===true&&m.task?.result?.status==="completed"&&typeof m.task?.result?.job_id==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(m.task.result.job_id))?.task?.result?.job_id as string|undefined;
+if (hasFiles && requestTarget==="gcaios" && !options?.ingest && isCreativeImageRequest(clean,priorMessages,creativeSourceJobId) &&
+    files!.every(f=>["image/png","image/jpeg","image/webp"].includes(f.type))) {
   try {
-    const form = new FormData();
-    for (const file of files || []) form.append("files", file);
-    const resp = await fetch(`${config.apiBaseUrl}/api/files/upload`, {
-      method: "POST",
-      credentials: "include",
-      body: form,
-    });
-    const packet = await resp.json().catch(() => ({} as any));
-    if (!resp.ok || packet?.ok === false) {
-      throw new Error(packet?.error || `Upload failed (HTTP ${resp.status})`);
-    }
-    const saved = Array.isArray(packet?.saved) ? packet.saved : [];
+    if(files!.length!==1)throw Error("Select one image for this edit, or use Creative Studios References to study a batch.");
+    const seed=await readCreativeReferenceFile(files![0],"multipart");
+    const rec=await api.media.studyImageReference({prompt:"Study user-selected image for local reference edit",seed_image:seed});
+    if(!rec?.ok||!/^([a-f0-9]{64})$/.test(rec.reference?.source_sha256||""))throw Error(rec?.reason||rec?.error||"Reference study was not confirmed");
+    creativeReferenceSha256=rec.reference.source_sha256;
+  }catch(e:any){
+    setTyping(false);
+    addMessage({role:"assistant",content:"Image reference was not accepted: "+String(e?.message||e),meta:{communication_target:requestTarget,reply_to_message_id:originatingMessageId}},originatingThreadId);
+    return;
+  }
+}
+if (hasFiles && !creativeReferenceSha256) {
+  try {
+    const {saved}=await uploadSarahFiles(files||[],"/api/files/upload");
     const receipts = saved.map((item: any) => `- ${item.name || "file"} | ${item.path || "path unavailable"} | SHA-256 ${item.sha256 || "unavailable"}`).join("\n");
     addMessage({
       role: "assistant",
       content: `Uploaded ${saved.length || files?.length || 0} file(s) to the governed local file store.${receipts ? `\n\n${receipts}` : ""}`,
     }, originatingThreadId);
-    cleanForBackend = `${clean}\n\nVerified uploaded-file context:\n${receipts || "Upload completed; backend returned no file receipt details."}`;
+    const context=receipts.length<=5000?receipts:saved.length+" files saved. Showing the first complete receipts that fit the chat context.\n"+receipts.slice(0,5000).split("\n").slice(0,-1).join("\n");
+    cleanForBackend = clean+"\n\nVerified uploaded-file context:\n"+context;
   } catch (error: any) {
     setTyping(false);
     const message = String(error?.message || error || "File upload failed");
@@ -725,11 +754,18 @@ if (hasFiles) {
     } catch {}
 
     let requestController: AbortController | null = null;
+    let chatImageJobId: string | undefined;
 
     try {
       // Never feed World observation turns into a general provider's history.
-      const eligible = requestTarget === "world_avatar" ? [] : priorMessages.filter(m=>m.meta?.communication_target!=="world_avatar" && m.response_type!=="chat_bridge_diagnostic" && m.response_type!=="command_error_card" && m.meta?.source_execution_trace?.status!=="not_answered");
-      let history = eligible.slice(-15);
+      const visionRetry=requestTarget==="gcaios"&&!hasFiles&&!options?.followup?visionConfidenceFollowup(cleanForBackend,priorMessages):undefined;
+      if(visionRetry)cleanForBackend=visionRetry;
+      const mediaComparisonContext = requestTarget==="gcaios" && !hasFiles && !options?.followup
+        ? mediaComparisonFollowupContext(cleanForBackend,priorMessages) : undefined;
+      const eligible = requestTarget === "world_avatar" ? [] : excludeConversationalSelfHistory(excludeMediaPlaybackHistory(priorMessages)).filter(m=>m.meta?.communication_target!=="world_avatar" && m.response_type!=="chat_bridge_diagnostic" && m.response_type!=="command_error_card" && m.meta?.source!=="creative_progress" && m.meta?.intent!=="generated_image_observation" && m.meta?.source_execution_trace?.status!=="not_answered");
+      const clarification = requestTarget==="gcaios"&&!hasFiles&&!options?.followup?creativeClarificationFollowup(cleanForBackend,priorMessages):undefined;
+      if(clarification)cleanForBackend=clarification;
+      let history = eligible.filter(m=>m.meta?.source!=="creative_progress"&&m.meta?.intent!=="generated_image_observation").slice(-15);
       let followup = requestTarget === "gcaios" ? options?.followup : undefined;
       const typedAction = requestTarget === "gcaios" && !files?.length ? chatFollowUpAction(clean) : undefined;
       if (!followup && typedAction) {
@@ -759,16 +795,44 @@ if (hasFiles) {
       requestController = new AbortController();
       activeChatAbortRef.current = requestController;
 
+      if (requestTarget==="gcaios" && (!hasFiles || creativeReferenceSha256) && !followup && isCreativeImageRequest(cleanForBackend,messageHistory,creativeSourceJobId) && (!isUnspecifiedCreativeImageRequest(cleanForBackend)||!!creativeReferenceSha256)) {
+        addMessage({role:"assistant",content:"Absolutely — I'll work on that image now. It may take a few minutes. I'll inspect the saved result when it's ready.",meta:{source:"creative_progress",communication_target:requestTarget,reply_to_message_id:originatingMessageId,do_not_learn:true}},originatingThreadId);
+        chatImageJobId = api.media.createJobId("chatimg");
+        const creative = useCreativeCacheStore.getState();
+        creative.beginChatImage({id:chatImageJobId,prompt:cleanForBackend,status:"running"});
+        // Respect the existing UI automation permission. This opens Art before
+        // inference finishes; it does not launch a second generation request.
+        enqueueUiActions([
+          {type:"navigate",payload:{screen:"studios",app:"studio",reason:"chat_image_requested"}},
+          {type:"desktop.set_app",payload:{app:"studio",reason:"chat_image_requested"}},
+          {type:"window.open",payload:{id:"studio",reason:"chat_image_requested"}},
+        ],"chat_image_request");
+      }
+
       const response = await api.chat.sendMessage(messageHistory, {
         conversationId: originatingThreadId || undefined,
-        lane: requestTarget==="world_avatar"?"local":String((settings as any)?.mode || "any"),
-        localOnly: requestTarget==="world_avatar"||Boolean((settings as any)?.localOnlyMode || (settings as any)?.mode === "local"),
+        lane: requestTarget==="world_avatar"||selfPortrait?"local":String((settings as any)?.mode || "any"),
+        localOnly: requestTarget==="world_avatar"||selfPortrait||Boolean((settings as any)?.localOnlyMode || (settings as any)?.mode === "local"),
         communicationTarget:requestTarget,
+        creativeImageJobId:chatImageJobId,
+        creativeSourceJobId,
+        creativeReferenceSha256,
         followup,
+        mediaComparisonContext,
+        selfOutfitFollowup:requestTarget==="gcaios"&&!hasFiles&&!followup?selfOutfitFollowup(cleanForBackend,priorMessages):undefined,
         worldObservation: requestTarget==="world_avatar"&&!document.hidden?worldObservationChannel.readForChat(cleanForBackend):undefined,
         signal: requestController.signal,
       });
 
+      if (chatImageJobId) {
+        const completed = response?.ok===true && response?.response_type==="creative_result_card"
+          && response.task?.result?.job_id===chatImageJobId;
+        const reported = response?.task?.result?.job_id===chatImageJobId || response?.blocked;
+        useCreativeCacheStore.getState().updateChatImage(chatImageJobId,{
+          status:completed?"complete":reported?"error":"unconfirmed",
+          detail:completed?undefined:response.content || response.error || "Image result not confirmed.",
+        });
+      }
       setTyping(false);
       if (activeChatAbortRef.current === requestController) {
         activeChatAbortRef.current = null;
@@ -812,7 +876,8 @@ if (hasFiles) {
         images: response.images,
         meta: {...response.meta,communication_target:requestTarget,reply_to_message_id:originatingMessageId},
       }, originatingThreadId);
-      if (field || useSarahStore.getState().activeThreadId !== originatingThreadId) return;
+      // Playback observations stay in the local chat view, not subsequent model history or synthesis.
+      if (field || response.meta?.source==="media_player_observation" || useSarahStore.getState().activeThreadId !== originatingThreadId) return;
       // A denied or failed task must not trigger success-state avatar actions.
       if (response.blocked || response.ok === false) {
         if(requestTarget==="gcaios") postAvatarEvent("error").catch(() => {});
@@ -820,6 +885,18 @@ if (hasFiles) {
       }
       if(requestTarget==="gcaios"){
         dispatchAssistantActions(response);
+        if(response.meta?.source==="media_control"){
+          const action=(response.actions??[]).find((a:any)=>a?.type==="media.command") as any;
+          const command=action?.payload?.command,receipt=action?.payload?.receipt_id;
+          if(typeof receipt==="string"&&["play","pause","stop"].includes(command)&&receipt===response.meta?.audit_id){
+            void confirmMediaCommand(receipt,command,()=>useSarahStore.getState().mediaCommandAccepted?.receipt===receipt,
+              {conversationId:originatingThreadId??undefined}).then(observed=>{
+              if(useSarahStore.getState().activeThreadId!==originatingThreadId)return;
+              addMessage({role:"assistant",content:observed?.content??"I could not verify the requested playback state. Check the Media Player or use the publisher controls if required.",
+                meta:{...observed?.meta,source:"media_player_observation",communication_target:requestTarget,reply_to_message_id:originatingMessageId}},originatingThreadId);
+            }).catch(()=>{/* the original receipt remains a request only */});
+          }
+        }
         startAvatarSpeaking(response);
       }
 
@@ -828,6 +905,9 @@ if (hasFiles) {
         await speakResponse(response.content);
       }
     } catch (error) {
+      if(chatImageJobId) useCreativeCacheStore.getState().updateChatImage(chatImageJobId,{
+        status:"unconfirmed",detail:"The Bridge did not return a confirmed image result. Check the task before retrying.",
+      });
       if (requestController?.signal.aborted || (error instanceof Error && error.message.includes("stopped by user"))) {
         return;
       }

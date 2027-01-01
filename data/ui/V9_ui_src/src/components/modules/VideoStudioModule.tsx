@@ -12,6 +12,8 @@ import { cn } from '@/lib/utils';
 
 export function VideoStudioModule() {
   const [prompt, setPrompt] = useState('');
+  const [engine,setEngine]=useState<'compose'|'wan_vace'>('compose');
+  const [quality,setQuality]=useState<'preview'|'standard'>('preview');
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState(0);
   const [selectedItems, setSelectedItems] = useState<string[]>([]);
@@ -50,6 +52,9 @@ export function VideoStudioModule() {
       return;
     }
 
+    if(engine==="wan_vace" && (!prompt.trim() || selectedItems.length>1 || selectedItems.some(id=>allSourceItems.find(i=>i.id===id)?.type!=="image"))){
+      toast.error("Wan requires a prompt and at most one reference image.");return;
+    }
     setIsGenerating(true);
     setProgress(0);
     const controller = new AbortController();
@@ -69,16 +74,28 @@ export function VideoStudioModule() {
     }, 1000);
 
     try {
-      const response = await api.proxy.call('/api/media/job/render', {
-        method: 'POST',
-        signal: controller.signal,
-        timeoutMs: 240000,
-        body: { job_id: jobId,
-          kind: 'video',
-          prompt: prompt.trim(),
-          source_items: selectedItems,
-        },
-      });
+      const parts=new FormData();
+      const sourceItems = await Promise.all(selectedItems.map(async (id,index) => {
+        const item = allSourceItems.find(source => source.id === id);
+        if (!item) throw new Error("Selected source is no longer available");
+        if (item.url?.startsWith("/api/media/job/download?")) {
+          const params = new URLSearchParams(item.url.split("?")[1]);
+          const srcJob = params.get("job_id"), filename = params.get("filename");
+          if (srcJob && filename) return { type: item.type, job_id: srcJob, filename };
+        }
+        if (!(item.blob instanceof Blob) || item.blob.size < 1) throw new Error("Selected item needs a verified local artifact or nonempty cached file");
+        const suffixes: Record<string, string> = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mpeg": ".mp3", "audio/ogg": ".ogg", "audio/flac": ".flac", "audio/mp4": ".m4a" };
+        const suffix = suffixes[item.blob.type];
+        if (!suffix) throw new Error("Selected item format is not supported by the local compositor");
+        if (controller.signal.aborted) throw controller.signal.reason;
+        const field="source_"+index;
+        parts.append(field,item.blob,field+suffix);
+        return {type:item.type,upload_field:field,suffix};
+      }));
+      const body={job_id:jobId,kind:"video",prompt:prompt.trim(),source_items:sourceItems,...(engine==="wan_vace"?{video:{engine,quality}}:{})};
+      const response = sourceItems.some(row=>"upload_field" in row)
+        ? await api.media.renderFileVideo(body,parts,controller.signal)
+        : engine==="wan_vace" ? await api.media.renderWanVideo(body,controller.signal) : await api.proxy.call('/api/media/job/render',{method:'POST',signal:controller.signal,timeoutMs:240000,body});
 
       clearInterval(progressInterval);
 
@@ -111,7 +128,7 @@ export function VideoStudioModule() {
         content: `[Video Generated] Created video${stackInfo}`,
       });
 
-      toast.success('Video generated!');
+      toast.success('Video composition exported!');
       setPrompt('');
       setSelectedItems([]);
     } catch (error) {
@@ -131,7 +148,7 @@ export function VideoStudioModule() {
         content: `[Video Unavailable] Video generation failed or backend capability is unavailable${stackInfo}`,
       });
 
-      toast.error('Video generation unavailable or failed. No demo placeholder was created.');
+      toast.error(error instanceof Error ? error.message : 'Video generation unavailable or failed.');
     } finally {
       if (generationAbortRef.current === controller) generationAbortRef.current = null;
       if (currentJobIdRef.current === jobId) currentJobIdRef.current = null;
@@ -150,12 +167,17 @@ export function VideoStudioModule() {
 
   return (
     <div className="p-3 space-y-3">
+      <div className="flex gap-2">
+        <Button size="sm" disabled={isGenerating} variant={engine==="compose"?"default":"outline"} onClick={()=>{setEngine("compose");setSelectedItems([]);}}>Timeline editor</Button>
+        <Button size="sm" disabled={isGenerating} variant={engine==="wan_vace"?"default":"outline"} onClick={()=>{setEngine("wan_vace");setSelectedItems([]);}}>Wan AI video</Button>
+      </div>
+      {engine==="wan_vace" && <div className="text-xs space-y-1"><label>Quality <select className="bg-background border rounded p-1" disabled={isGenerating} value={quality} onChange={e=>setQuality(e.target.value==="standard"?"standard":"preview")}><option value="preview">Preview · 17 frames</option><option value="standard">Standard · 33 frames</option></select></label><p className="text-muted-foreground">Local video diffusion. Optional single reference image. Generation can take several minutes.</p></div>}
       {/* Source Items Selector */}
       {allSourceItems.length > 0 && (
         <div className="space-y-1.5">
           <span className="text-xs text-muted-foreground">Stack items (optional)</span>
           <div className="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
-            {allSourceItems.slice(0, 8).map((item) => {
+            {allSourceItems.filter(item=>engine==="compose"||item.type==="image").slice(0, 8).map((item) => {
               const Icon = getItemIcon(item.type);
               const isSelected = selectedItems.includes(item.id);
               return (
@@ -208,8 +230,8 @@ export function VideoStudioModule() {
       {/* Progress */}
       {isGenerating && (
         <div className="space-y-1">
-          <Progress value={progress} className="h-1" />
-          <p className="text-xs text-muted-foreground text-center">{progress}%</p>
+          <Progress value={engine==="wan_vace"?undefined:progress} className="h-1" />
+          <p className="text-xs text-muted-foreground text-center">{engine==="wan_vace"?"Rendering locally…":progress+"%"}</p>
         </div>
       )}
 

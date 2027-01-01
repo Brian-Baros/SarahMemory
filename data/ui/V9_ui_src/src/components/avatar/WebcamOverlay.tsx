@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { registerAvatarWebcam } from "@/lib/api";
 import { apiFetch, getApiBase } from "@/lib/config";
 import { Camera, EyeOff, Eye, AlertTriangle } from "lucide-react";
 
@@ -65,8 +66,8 @@ export function WebcamOverlay({
   const [policy, setPolicy] = useState<VisionPolicy>(DEFAULT_VISION_POLICY);
   const [policyReady, setPolicyReady] = useState(false);
   const [ingest, setIngest] = useState("Awaiting local vision policy");
-  const [attentionEnabled, setAttentionEnabled] = useState(false);
-  const [mimicEnabled, setMimicEnabled] = useState(false);
+  const [attentionEnabled, setAttentionEnabled] = useState(true);
+  const [mimicEnabled, setMimicEnabled] = useState(true);
   const [pageVisible, setPageVisible] = useState(!document.hidden);
   function localBody() {
     try { const u = new URL(getApiBase(), window.location.href); return ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname) && u.origin === window.location.origin && !u.username && !u.password && u.pathname === "/"; } catch { return false; }
@@ -77,6 +78,7 @@ export function WebcamOverlay({
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
 
+  useEffect(()=>{if(!enabled||!visible||!pageVisible||!ready||!localBody())return;return registerAvatarWebcam(()=>videoRef.current);},[enabled,visible,pageVisible,ready]);
   const isInline = layout === "inline";
   const backendAcceptsFrames = policyReady && policy.enabled === true && policy.accept_frontend_frames === true;
   const canStream = enabled && visible && pageVisible && backendAcceptsFrames && streamToBackend && localBody();
@@ -224,8 +226,8 @@ export function WebcamOverlay({
                 {ready && (
                   <div className="absolute bottom-2 left-2 rounded bg-background/70 px-2 py-1 text-[10px] text-muted-foreground backdrop-blur">
                     {canStream ? ingest : "Preview only — local backend ingest not authorized"}
-                    {canStream && <label className="ml-2 inline-flex items-center gap-1"><input type="checkbox" checked={attentionEnabled} onChange={e => setAttentionEnabled(e.target.checked)} /> Follow face (local)</label>}
-                    {canStream && <label className="ml-2 inline-flex items-center gap-1"><input type="checkbox" checked={mimicEnabled} onChange={e => setMimicEnabled(e.target.checked)} /> Respond to observed poses (local)</label>}
+                    {canStream && <label className="ml-2 inline-flex items-center gap-1"><button type="button" className="rounded border px-2 py-1" aria-pressed={attentionEnabled} onClick={()=>setAttentionEnabled(v=>!v)}>Face follow: {attentionEnabled?"On":"Off"}</button></label>}
+                    {canStream && <label className="ml-2 inline-flex items-center gap-1"><button type="button" className="rounded border px-2 py-1" aria-pressed={mimicEnabled} onClick={()=>setMimicEnabled(v=>!v)}>Pose response: {mimicEnabled?"On":"Off"}</button></label>}
                   </div>
                 )}
               </>

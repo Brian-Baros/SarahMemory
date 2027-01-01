@@ -1,20 +1,23 @@
+import { catalogueWardrobePixels, getLook, getHair, getAccessory, type CatalogueLook, type HairId, type AccessoryId } from "@/lib/avatarEmbodiment";
+import {virtualSupportStep,virtualGrip,homeRestTransform,worldVisitorWindow} from '@/lib/avatarEmbodiment';
+import { readHomeMediaStudy, restorePersonal, PERSONAL_KEY } from "@/lib/avatarEmbodiment";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { OrbitControls, Float, Sparkles, Ring, Torus, Sphere, useGLTF, Html, ContactShadows } from "@react-three/drei";
+import { OrbitControls, Float, Sparkles, Ring, Torus, Sphere, useGLTF, Html, ContactShadows, RoundedBox } from "@react-three/drei";
 import * as THREE from "three";
-import { AvatarWorld, type WorldLiveStats } from "./AvatarWorld";
-import {getWorldCurriculumSnapshot,setWorldCurriculumLease,clearWorldCurriculumLease,applyWorldCurriculumDesign,type WorldCurriculumLesson,getPathfinderObservation, assessMaintenanceWitness} from "@/lib/themeScenes";
+import { AvatarWorld, EmbodiedAvatar, resolveAvatarEye, SharedInteriorFixtures, useWorldRealism, type WorldLiveStats } from "./AvatarWorld";
+import {getCitizenCognitionSnapshot,decodeCitizenPacket,getWorldCurriculumSnapshot,setWorldCurriculumLease,clearWorldCurriculumLease,applyWorldCurriculumDesign,type WorldCurriculumLesson,getPathfinderObservation, assessMaintenanceWitness} from "@/lib/themeScenes";
 import { filterWorldInspection, worldInspectionCatalog, worldInspectionKey, WORLD_INSPECTION_SOURCES, type WorldInspection } from "@/lib/avatarEmbodiment";
+import { measurePersonalBody, personalSkirtRings, HOME_ROOMS, HOME_CENTERS, HOME_FRONT, HOME_WORLD_CELL, homeRoom, homeRoomAt, homeRoute, homeNavigationRoute, homeRoutine, readHomeRoutineWitness, homeWalkable, HOME_RECIPE, HOME_FIXTURE_LABELS, type HomeWitness, isNanoStyle, nanoSuitPixels, getRegionalPresence, publishRegionalPresence, type HomeRoom, type PersonalOutfit, type PersonalScene, type PersonalActivity, type PersonalObserved } from "@/lib/avatarEmbodiment";
 import { WorldComputer } from "./WorldComputer";
 import { publishWorldView, worldAudioCommand } from "@/lib/worldAudio";
 import { WorldMusicControls } from "@/components/panels/audio-mixer/AudioMixerPanel";
-import { resolveThemeScene } from "@/lib/themeScenes";
 import { SOCIETY_RULES, SOCIETY_AUDIT_LABELS, SOCIETY_EVENT_NAMES, societyIdentityName } from "@/lib/worldSociety";
 import { WORLD_SOCIAL_TOPICS, WORLD_PRIMARY_SLOT, getThemeCheckpointStatus, WORLD_RETIREMENT_REASON, WORLD_RETIREMENT_LIMIT, CIVILIZATION_ROLES } from "@/lib/themeScenes";
-import { worldDpr, ResolutionGovernor, readWorldHardware, isLocalWorldHardwareOrigin, readWorldGraphics, worldSafeResourcePolicy, WorldCapacityMonitor, type WorldCapacityAssessment, type WorldPopulationWitness, type WorldGraphicsInfo, type WorldHardware, type WorldResolutionMode, type WorldClientGraphics, worldStereoGeometry, worldStereoProjectionShift, worldStereoTargetSize, worldStereoPatternIndex, worldStereoLensVerdict, type WorldStereoPattern, type WorldStereoLensChoice } from "@/lib/worldResolution";
+import { chooseWorldRenderBudget,worldDpr, ResolutionGovernor, readWorldHardware, isLocalWorldHardwareOrigin, readWorldGraphics, worldSafeResourcePolicy, WorldCapacityMonitor, type WorldCapacityAssessment, type WorldPopulationWitness, type WorldGraphicsInfo, type WorldHardware, type WorldResolutionMode, type WorldClientGraphics, worldStereoGeometry, worldStereoProjectionShift, worldStereoTargetSize, worldStereoPatternIndex, worldStereoLensVerdict, type WorldStereoPattern, type WorldStereoLensChoice } from "@/lib/worldResolution";
 import { apiFetch, getApiBase } from "@/lib/config";
 import { FrameMetricsWindow, type FrameMetrics } from "@/lib/worldFrameMetrics";
-import { resolveWorldPause,worldViewDirection,worldObservationChannel,worldVisionHeading,readWorldVisionScan,type WorldVisionCapture,type WorldVisionScan } from "@/lib/worldFixedStep";
+import { resolveWorldPause,WorldSurveyTracker,EMBODIED_VISION,embodiedLook,constrainEmbodiedYaw,WORLD_EYE_HEIGHT_RATIO,worldViewDirection,worldObservationChannel,worldVisionHeading,readWorldVisionScan,sceneHintsForRegion,type WorldVisionCapture,type WorldVisionScan } from "@/lib/worldFixedStep";
 import { useWindowStore } from "@/stores/useWindowStore";
 import riderPose from "@/assets/sarah-r35-riding.json";
 import {WORLD_ZONES} from "@/lib/avatarEmbodiment";
@@ -22,7 +25,7 @@ import {sampleZoneWeather} from "@/lib/worldClimate";
 import { WORLD_HUMAN_HEIGHT, avatarPortraitFrame, designTextiles, makeTextilePixels, makeAvatarAppearancePixels, makeWardrobeGlowPixels, compareSelfFrames, visualBlink, BODY_MOTION_CLIPS, REGION_SITES, REGIONAL_FACILITIES, WORLD_WORK_LABELS, type GridCell, type AvatarSelfStudio, type TextileDesign, readWorldDevelopment, localWorldPolicy, } from "@/lib/avatarEmbodiment";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import { useSarahStore, AvatarPose, getMediaMusicRhythm } from "@/stores/useSarahStore";
-import { chatApi, type AvatarSpeechCue } from "@/lib/api";
+import { chatApi, type AvatarSpeechCue, readPersonalMediaStatus, readPersonalLocalVideo, readPersonalDisplaySurface, registerHomePublisherAnchor, readPersonalPublisherActive, readPersonalCinemaMedia, readAvatarWebcam, registerHomeWitness, registerSelfPortraitReader, registerSpatialWitness, type SpatialWitness } from "@/lib/api";
 import sarahGoldIdle from "@/assets/sarah-goldstandard-idle.png";
 import sarahGoldFocused from "@/assets/sarah-goldstandard-focused.png";
 import sarahGoldListening from "@/assets/sarah-goldstandard-listening.png";
@@ -148,6 +151,8 @@ interface Avatar3DProps {
   clientGraphics?: WorldClientGraphics;
   onGraphicsLost?: () => void;
   onUse2D?: () => void;
+  onHomeExit?:()=>void;
+  onHomeEnter?:()=>void;
 }
 
 /* -----------------------------
@@ -909,6 +914,539 @@ export function selectAvatarClip(names: string[], state: {pose?: string; gesture
 
 type RigStatus = { riderSupported: boolean; assetUrl: string; clip: string; clips: number; morphs: number; mapped: number; meshes: number; texturePreview: boolean };
 
+// Personal presentation is a reversible layer on the installed rig, never a body rewrite.
+function personalSkin(body:THREE.SkinnedMesh,geo:THREE.BufferGeometry,color:string,name:string){
+  const material=new THREE.MeshStandardMaterial({color,roughness:.88,metalness:.02,side:THREE.DoubleSide});
+  const part=new THREE.SkinnedMesh(geo,material);part.name="Sarah_Personal_"+name;
+  part.position.copy(body.position);part.quaternion.copy(body.quaternion);part.scale.copy(body.scale);
+  part.bindMode=body.bindMode;part.bind(body.skeleton,body.bindMatrix);part.frustumCulled=false;
+  part.castShadow=true;body.parent!.add(part);return part;
+}
+function personalSkirtGeometry(body:THREE.SkinnedMesh,outfit:PersonalOutfit,look?:CatalogueLook){
+  const rings=personalSkirtRings(body.geometry.attributes.position,outfit,look),n=64;
+  const joint=(name:string)=>{const i=body.skeleton.bones.findIndex(b=>b.name.toLowerCase().replace(/[._-]/g,"")===name.toLowerCase().replace(/[._-]/g,""));if(i<0)throw Error("Missing garment joint");return i;};
+  const waist=joint("spine"),left=joint("thigh.L"),right=joint("thigh.R");
+  const p:number[]=[],j:number[]=[],w:number[]=[],idx:number[]=[],vc:number[]=[];
+  rings.forEach((r,row)=>{for(let i=0;i<=n;i++){
+    const a=i/n*Math.PI*2,u=row/(rings.length-1),fold=1+.035*Math.sin(a*16)*u;
+    const x=Math.cos(a)*r.rx*fold,z=r.zc+Math.sin(a)*r.rz*fold;
+    p.push(x,r.y,z);
+    if(look){const c=new THREE.Color(look.cut==="skirt"?look.secondary:look.primary);
+      const shade=look.pattern==="pleat"?.93+.09*Math.cos(a*16):look.pattern==="satin"?.92+.10*Math.sin(a*3+u*3):look.pattern==="floral"?.88+.14*Math.sin(a*18)*Math.cos(u*20):1;c.multiplyScalar(shade);vc.push(c.r,c.g,c.b);}
+    const blend=Math.min(.82,u*1.3),l=THREE.MathUtils.clamp(.5+x/.20,0,1);
+    j.push(waist,left,right,0);w.push(1-blend,blend*l,blend*(1-l),0);
+    if(row>0&&i>0){const b=row*(n+1)+i;idx.push(b-n-2,b-n-1,b,b-n-2,b,b-1);}
+  }});
+  const geo=new THREE.BufferGeometry();geo.setAttribute("position",new THREE.Float32BufferAttribute(p,3));geo.setAttribute("skinIndex",new THREE.Uint16BufferAttribute(j,4));geo.setAttribute("skinWeight",new THREE.Float32BufferAttribute(w,4));geo.setIndex(idx);if(look)geo.setAttribute("color",new THREE.Float32BufferAttribute(vc,3));geo.computeVertexNormals();return geo;
+}
+function personalUpperGeometry(body:THREE.SkinnedMesh,mask:Uint8ClampedArray,style:PersonalOutfit,flipY:boolean,strict=false){
+ const g=body.geometry,p=g.attributes.position,n=g.attributes.normal,uv=g.attributes.uv,si=g.attributes.skinIndex,sw=g.attributes.skinWeight;
+ if(!n||!uv||!si||!sw)throw Error("Body garment attributes missing");
+ const eligible=new Uint8Array(p.count);
+ for(let i=0;i<p.count;i++){
+   const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+   if(y<1.075||y>1.43||Math.abs(x)>(style==="business"?.47:.24))continue;
+   if(style==="business"&&z>0&&Math.abs(x)<.045&&y>1.18)continue;
+   const u=THREE.MathUtils.clamp(Math.floor(uv.getX(i)*2048),0,2047),v=THREE.MathUtils.clamp(Math.floor((flipY?1-uv.getY(i):uv.getY(i))*2048),0,2047);
+   const headWeighted=[0,1,2,3].reduce((sum,k)=>{const indices=[si.getX(i),si.getY(i),si.getZ(i),si.getW(i)];const weights=[sw.getX(i),sw.getY(i),sw.getZ(i),sw.getW(i)];const name=body.skeleton.bones[indices[k]]?.name??"";return sum+(/head|spine[._]?00[56]/i.test(name)?weights[k]:0);},0);
+   if(headWeighted<.5&&(mask[(v*2048+u)*4]>100||!strict&&Math.abs(x)<.24))eligible[i]=1;
+ }
+ const ps:number[]=[],ns:number[]=[],js:number[]=[],ws:number[]=[],ids:number[]=[],remap=new Map<number,number>();
+ const vertex=(i:number)=>{const old=remap.get(i);if(old!==undefined)return old;const k=ps.length/3;remap.set(i,k);
+   const nx=n.getX(i),ny=n.getY(i),nz=n.getZ(i),offset=.020;
+   ps.push(p.getX(i)+nx*offset,p.getY(i)+ny*offset,p.getZ(i)+nz*offset);ns.push(nx,ny,nz);
+   js.push(si.getX(i),si.getY(i),si.getZ(i),si.getW(i));ws.push(sw.getX(i),sw.getY(i),sw.getZ(i),sw.getW(i));return k;};
+ const index=g.index,count=index?.count??p.count;
+ for(let k=0;k+2<count;k+=3){const a=index?index.getX(k):k,b=index?index.getX(k+1):k+1,c=index?index.getX(k+2):k+2;if(eligible[a]&&eligible[b]&&eligible[c])ids.push(vertex(a),vertex(b),vertex(c));}
+ if(ids.length<300)throw Error("Garment mask has insufficient coverage");
+ const geo=new THREE.BufferGeometry();geo.setAttribute("position",new THREE.Float32BufferAttribute(ps,3));geo.setAttribute("normal",new THREE.Float32BufferAttribute(ns,3));geo.setAttribute("skinIndex",new THREE.Uint16BufferAttribute(js,4));geo.setAttribute("skinWeight",new THREE.Float32BufferAttribute(ws,4));geo.setIndex(ids);return geo;
+}
+function personalEyewear(body:THREE.SkinnedMesh){
+ const joint=body.skeleton.bones.findIndex(b=>b.name==="headfront");if(joint<0)throw Error("Head joint unavailable");
+ // Measure the front surface in each eye region. This is a fit preview, not an optical prescription.
+ const p=body.geometry.attributes.position;let z=-Infinity;
+ for(let i=0;i<p.count;i++)if(p.getY(i)>1.54&&p.getY(i)<1.60&&Math.abs(p.getX(i))>.018&&Math.abs(p.getX(i))<.065)z=Math.max(z,p.getZ(i));
+ if(!Number.isFinite(z)||z<.03||z>.20)throw Error("Eye region not compatible");
+ const result:THREE.BufferGeometry[]=[];
+ for(const x of [-.038,.038]){const g=new THREE.TorusGeometry(.033,.0028,8,36);g.scale(1,.73,1);g.translate(x,1.585,z+.010);result.push(g);}
+ for(const x of [-.071,.071]){const arm=new THREE.BoxGeometry(.004,.004,.085);arm.translate(x,1.59,z-.031);result.push(arm);}
+ const bridge=new THREE.BoxGeometry(.016,.004,.004);bridge.translate(0,1.593,z+.010);result.push(bridge);
+ for(const g of result){const n=g.attributes.position.count,idx=new Uint16Array(n*4),w=new Float32Array(n*4);for(let i=0;i<n;i++){idx[i*4]=joint;w[i*4]=1;}g.setAttribute("skinIndex",new THREE.BufferAttribute(idx,4));g.setAttribute("skinWeight",new THREE.BufferAttribute(w,4));}
+ return result;
+}
+function personalFootwear(body:THREE.SkinnedMesh){
+ const g=body.geometry,p=g.attributes.position,n=g.attributes.normal,si=g.attributes.skinIndex,sw=g.attributes.skinWeight;
+ const ps:number[]=[],ns:number[]=[],js:number[]=[],ws:number[]=[],ids:number[]=[],colors:number[]=[],remap=new Map<number,number>();
+ const vertex=(i:number)=>{const prev=remap.get(i);if(prev!==undefined)return prev;const k=ps.length/3;remap.set(i,k);
+   const nx=n.getX(i),ny=n.getY(i),nz=n.getZ(i),y=p.getY(i);
+   ps.push(p.getX(i)+nx*.008,y+ny*.008,p.getZ(i)+nz*.008);ns.push(nx,ny,nz);js.push(si.getX(i),si.getY(i),si.getZ(i),si.getW(i));ws.push(sw.getX(i),sw.getY(i),sw.getZ(i),sw.getW(i));
+   const c=new THREE.Color(y<.045||y>.236?"#d2a876":"#303f51");colors.push(c.r,c.g,c.b);return k;};
+ const eligible=(i:number)=>p.getY(i)<.256&&p.getY(i)>-.015;
+ const ix=g.index;for(let k=0;k+2<(ix?.count??p.count);k+=3){const a=ix?ix.getX(k):k,b=ix?ix.getX(k+1):k+1,c=ix?ix.getX(k+2):k+2;if(eligible(a)&&eligible(b)&&eligible(c))ids.push(vertex(a),vertex(b),vertex(c));}
+ if(ids.length<300)throw Error("Footwear fit unavailable");
+ const geo=new THREE.BufferGeometry();geo.setAttribute("position",new THREE.Float32BufferAttribute(ps,3));geo.setAttribute("normal",new THREE.Float32BufferAttribute(ns,3));geo.setAttribute("skinIndex",new THREE.Uint16BufferAttribute(js,4));geo.setAttribute("skinWeight",new THREE.Float32BufferAttribute(ws,4));geo.setAttribute("color",new THREE.Float32BufferAttribute(colors,3));geo.setIndex(ids);return geo;
+}
+// Approved hair references guide reversible silhouette changes on the existing high mesh.
+// Restrict to authored hair pigment and bind-space head/rear hair; face, skin and rig are untouched.
+function catalogueHairGeometry(body:THREE.SkinnedMesh,base:Uint8ClampedArray,mask:Uint8ClampedArray,style:HairId,flipY:boolean){
+ const id=Number(style.slice(-2)),source=body.geometry,geo=source.clone(),p=geo.attributes.position,uv=source.attributes.uv;
+ const coeff:Record<number,[number,number,number,number]>={1:[.64,.38,.05,.08],2:[.29,.58,.02,.13],3:[.23,.75,-.04,.06],4:[.27,.50,-.04,.04],5:[.93,.56,.07,.00],6:[.21,.62,0,.09],7:[.62,1.08,0,0],8:[.92,.85,0,0],9:[.40,.83,0,0],10:[.65,1.16,0,0],11:[.16,.73,0,.02],12:[.94,1.05,0,.02]};
+ const [length,width,side,lift]=coeff[id];let count=0;
+ for(let i=0;i<p.count;i++){
+  const x=p.getX(i),y=p.getY(i),z=p.getZ(i);if(y<1.09||y>1.7||Math.abs(x)>.235||z>.04)continue;
+  const u=THREE.MathUtils.clamp(Math.floor(uv.getX(i)*2048),0,2047),v=THREE.MathUtils.clamp(Math.floor((flipY?1-uv.getY(i):uv.getY(i))*2048),0,2047),idx=(v*2048+u)*4;
+  const r=base[idx],g=base[idx+1],b=base[idx+2];if(mask[idx]!==0||base[idx+3]<250||r<38||r-g<23||b-g<6||r-b<8||r>=190||g>=100)continue;
+  const t=THREE.MathUtils.clamp((1.57-y)/.37,0,1),rear=THREE.MathUtils.clamp((.04-z)/.065,0,1),f=t*rear;
+  if(f<=0)continue;
+  const gather=id===2||id===8?Math.sign(x)*Math.abs(x)*.18*f:0;
+  p.setXYZ(i,x*(1+(width-1)*f)+side*f+gather,y+(1.57-y)*(1-length)*rear*(.65+.35*t)+lift*f,z+(id===11?.045:0)*f);
+  count++;
+ }
+ if(count<1000){geo.dispose();throw Error("Hair region not established");}
+ p.needsUpdate=true;geo.computeVertexNormals();geo.computeBoundingBox();geo.computeBoundingSphere();return geo;
+}
+function catalogueAccessories(body:THREE.SkinnedMesh,ids:AccessoryId[],parts:THREE.SkinnedMesh[]){
+ const add=(g:THREE.BufferGeometry,color:string,bone:string,x=0,y=0,z=0)=>{
+  const index=body.skeleton.bones.findIndex(b=>b.name===bone);if(index<0){g.dispose();throw Error("Accessory rig joint unavailable");}
+  g.translate(x,y,z);const n=g.attributes.position.count,j=new Uint16Array(n*4),w=new Float32Array(n*4);
+  for(let i=0;i<n;i++){j[i*4]=index;w[i*4]=1;}g.setAttribute("skinIndex",new THREE.BufferAttribute(j,4));g.setAttribute("skinWeight",new THREE.BufferAttribute(w,4));
+  parts.push(personalSkin(body,g,color,"accessory-"+parts.length));
+ };
+ const torus=(radius:number,tube:number,scaleX=1,scaleY=1)=>{const g=new THREE.TorusGeometry(radius,tube,8,32);g.scale(scaleX,scaleY,1);return g;};
+ const bead=(r:number)=>new THREE.SphereGeometry(r,10,8);
+ for(const id of ids){const a=getAccessory(id);if(!a)continue;const n=Number(id.slice(-2)),silver="#b8c1ca",gold="#bd9858",teal="#288b8b";
+  if(a.slot==="earrings"){for(const sign of [-1,1]){add(torus(.017,.0026,.7,1),silver,"headfront",sign*.082,1.50,.025);if(n!==1){const g=bead(.009);g.scale(.68,1.45,.65);add(g,n===2?"#e1e5ec":teal,"headfront",sign*.082,1.468,.029);}}}
+  else if(a.slot==="necklace"){for(let i=0;i<31;i++){const t=i/30*Math.PI*2;add(bead(.0045),"#eee1c9","spine.004",.074*Math.cos(t),1.425-.016*Math.sin(t),.034+.061*Math.sin(t));}}
+  else if(a.slot==="wrist"){const c=n===5?[silver]:n===6?["#19cedc","#db3ca3"]:[teal,"#6f2e80",gold];for(let k=0;k<c.length;k++){const g=torus(.026,n===5?.007:.0045);g.rotateY(Math.PI/2);add(g,c[k],"hand.L",.536+k*.008,1.444,.006);}}
+  else if(a.slot==="hair"){for(let k=0;k<(n===8?5:3);k++){const g=bead(.009);g.scale(.65,1.4,.5);add(g,n===8?gold:silver,"headfront",.078+k*.009,1.60+k*.009,-.031);}}
+  else if(a.slot==="bag"){const color=n===10?"#25262c":n===11?silver:teal;const g=new THREE.BoxGeometry(n===11?.12:.17,n===11?.07:.13,.055);add(g,color,"spine",-.18,1.015,.07);if(n!==11){const strap=torus(.21,.009,.6,1);strap.rotateZ(-.23);add(strap,n===10?silver:color,"spine.002",-.12,1.22,.055);}}
+  else if(a.slot==="eyewear"){personalEyewear(body).forEach(g=>parts.push(personalSkin(body,g,"#24262e","sunglasses")));for(const x of [-.038,.038]){const g=new THREE.CircleGeometry(.029,24);g.scale(1,.73,1);add(g,"#23252b","headfront",x,1.585,.118);}}
+  else if(a.slot==="hat"){const brim=new THREE.CylinderGeometry(.165,.17,.013,48);brim.scale(1,1,.83);add(brim,"#ab895c","headfront",0,1.655,-.025);const crown=new THREE.CylinderGeometry(.085,.105,.095,32);crown.scale(1,1,.9);add(crown,"#ab895c","headfront",0,1.704,-.025);const band=torus(.107,.008);band.rotateX(Math.PI/2);add(band,"#68402c","headfront",0,1.666,-.025);}
+  else if(a.slot==="belt"){const g=torus(.124,.014,1,.75);g.rotateX(Math.PI/2);add(g,"#654027","spine",0,1.096,.048);add(new THREE.BoxGeometry(.035,.026,.014),silver,"spine",0,1.096,.15);}
+  else if(a.slot==="gloves"){for(const sign of [-1,1]){const g=bead(.04);g.scale(1.2,.48,.74);add(g,"#27252b",sign===1?"hand.L":"hand.R",sign*.587,1.447,.004);}}
+ }
+}
+type PersonalMotionState={phase:PersonalObserved;blend:number;time:number};
+type RoomPoint=[number,number];
+type DomesticState={fridge:boolean;cabinet:boolean;ingredients:boolean;heat:boolean;window:boolean;plant:number;tv:boolean;meal:boolean;recipe:"vegetable soup"|"pasta";lights:boolean};
+const initialDomestic:DomesticState={fridge:false,cabinet:false,ingredients:false,heat:false,window:false,plant:0,tv:false,meal:false,recipe:"vegetable soup",lights:true};
+// Observe the actual renderer camera independently from the avatar eye camera.
+function SpatialWitnessReader({surface,embodied}:{surface:SpatialWitness["surface"];embodied:boolean}){
+ const witness=useRef<SpatialWitness|null>(null),last=useRef(-Infinity);
+ const camera=useThree(s=>s.camera),scene=useThree(s=>s.scene);
+ const tmp=useMemo(()=>({camera:new THREE.Vector3(),direction:new THREE.Vector3(),eye:new THREE.Vector3(),forward:new THREE.Vector3(),target:new THREE.Vector3(),q:new THREE.Quaternion()}),[]);
+ useEffect(()=>{witness.current=null;return registerSpatialWitness(()=>witness.current);},[surface,embodied]);
+ useFrame(()=>{
+  if(document.hidden){witness.current=null;return;}const now=performance.now();if(now-last.current<500)return;last.current=now;
+  const avatar=scene.getObjectByName("sarah-primary-avatar");if(!avatar||!avatar.visible){witness.current=null;return;}
+  avatar.getWorldQuaternion(tmp.q);tmp.forward.set(0,0,1).applyQuaternion(tmp.q);tmp.forward.y=0;if(tmp.forward.lengthSq()<.01){witness.current=null;return;}tmp.forward.normalize();
+  const yaw=Math.atan2(tmp.forward.x,tmp.forward.z),height=surface==="world"?WORLD_HUMAN_HEIGHT:2.87;
+  if(!resolveAvatarEye(avatar,yaw,height,tmp.eye)){witness.current=null;return;}
+  camera.getWorldPosition(tmp.camera);camera.getWorldDirection(tmp.direction).normalize();
+  let target:SpatialWitness["target"]="elsewhere",best=.94;
+  if(!embodied){tmp.target.copy(tmp.eye).sub(tmp.camera);if(tmp.target.lengthSq()>.001){const dot=tmp.target.normalize().dot(tmp.direction);if(dot>best){best=dot;target="avatar";}}}
+  // A target is geometric direction only, never a claim of unobstructed vision.
+  if(surface==="home"){const tv=scene.getObjectByName("home-cinema-tv-frame");if(tv){tv.getWorldPosition(tmp.target);tmp.target.sub(tmp.camera);if(tmp.target.lengthSq()>.001&&tmp.target.normalize().dot(tmp.direction)>best)target="television";}}
+  witness.current={capturedAtMs:Date.now(),surface,mode:embodied?"embodied":"observer",camera:tmp.camera.toArray(),direction:tmp.direction.toArray(),eye:tmp.eye.toArray(),bodyForward:tmp.forward.toArray(),target};
+ });
+ return null;
+}
+// A physical-looking virtual clock in the rendered scene, no network or media acquisition.
+function HomeWallClock(){
+ const clock=useMemo(()=>{const c=document.createElement("canvas");c.width=512;c.height=256;const ctx=c.getContext("2d")!;const texture=new THREE.CanvasTexture(c);texture.colorSpace=THREE.SRGBColorSpace;return {ctx,texture};},[]);
+ useEffect(()=>{const paint=()=>{const d=new Date(),ctx=clock.ctx;ctx.fillStyle="#14252d";ctx.fillRect(0,0,512,256);ctx.fillStyle="#dceef0";ctx.textAlign="center";ctx.font="bold 76px sans-serif";ctx.fillText(d.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"}),256,105);ctx.font="30px sans-serif";ctx.fillText(d.toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric",year:"numeric"}),256,158);const holiday:Record<string,string>={"1-1":"New Year's Day","7-4":"US Independence Day","10-31":"Halloween","12-25":"Christmas Day","12-31":"New Year's Eve"};ctx.fillStyle="#9fd8ca";ctx.font="26px sans-serif";const study=readHomeMediaStudy();ctx.fillText(holiday[(d.getMonth()+1)+"-"+d.getDate()]??(study?"Media catalog: "+study.reviewed+"/"+study.total+" reviewed":""),256,210);clock.texture.needsUpdate=true;};paint();const timer=window.setInterval(paint,30000);return()=>window.clearInterval(timer);},[clock]);
+ useEffect(()=>()=>clock.texture.dispose(),[clock]);
+ return <group position={[.3,3.13,-3.12]}><mesh><boxGeometry args={[1.50,.77,.10]}/><meshStandardMaterial color="#594a40"/></mesh><mesh position={[0,0,.056]}><planeGeometry args={[1.38,.69]}/><meshBasicMaterial map={clock.texture} toneMapped={false}/></mesh></group>;
+}
+function PersonalRoom({scene,floor,active,firstPerson,videoTexture,screenTexture,selfTexture,steam,spoon,domestic}:{scene:HomeRoom;floor:number;active:boolean;firstPerson:boolean;videoTexture:THREE.Texture|null;screenTexture:THREE.Texture|null;selfTexture:THREE.Texture|null;steam:React.RefObject<THREE.Group>;spoon:React.RefObject<THREE.Group>;domestic:DomesticState}){
+ const rb=(p:[number,number,number],size:[number,number,number],color:string,key:string,r=.035,metal=0)=> <RoundedBox key={key} position={p} args={size} radius={Math.min(r,...size.map(v=>v*.45))} smoothness={2} castShadow receiveShadow><meshStandardMaterial color={color} roughness={metal?.35:.78} metalness={metal}/></RoundedBox>;
+ const box=(p:[number,number,number],size:[number,number,number],color:string,key:string)=> <mesh key={key} position={p} receiveShadow><boxGeometry args={size}/><meshStandardMaterial color={color} roughness={.83}/></mesh>;
+ const cyl=(p:[number,number,number],r:number,h:number,color:string,key:string,b=r,metal=0)=><mesh key={key} position={p} castShadow receiveShadow><cylinderGeometry args={[r,b,h,20]}/><meshStandardMaterial color={color} roughness={metal?.32:.82} metalness={metal}/></mesh>;
+ const plant=(x:number,z:number,y=0)=> <group position={[x,y,z]}>{cyl([0,.22,0],.25,.44,"#af7958","pot",.18)}{cyl([0,.44,0],.22,.04,"#40372b","soil")}{Array.from({length:9},(_,i)=><group key={i} rotation={[0,i*2.4,0]}><mesh position={[.17,.65+(i%3)*.15,0]} rotation={[0,0,-.6]} castShadow><sphereGeometry args={[.19,12,8]}/><meshStandardMaterial color={i%3===0?"#7c9a49":"#37634c"}/></mesh></group>)}</group>;
+ const indoor=true,living=scene==="home"||scene==="cinema",kitchen=scene==="kitchen";
+ const wall=scene==="cinema"?"#343d4b":scene==="office"?"#d2d9dc":"#d9c9b4";
+ return <>
+
+   <group position={[0,floor,0]}>
+    {(scene==="home"||scene==="office"||scene==="bedroom")&&<HomeWallClock/>}
+    {domestic.lights&&<pointLight position={[0,3.35,0]} intensity={12} distance={9} decay={2} color="#ffe9c3"/>}
+    {box([0,-.075,0],[11.88,.14,6.68],"#98795c","floor")}
+    {indoor?<>{Array.from({length:20},(_,i)=>box([-5.7+i*.59,-.006,0],[.012,.012,6.68],"#72543d","plank"+i))}
+     {box([0,(firstPerson||active)?2.1:.34,-3.25],[12,(firstPerson||active)?4.2:.68,.15],wall,"wall")}
+     {[-1,1].map(side=>box([side*5.93,firstPerson?2.1:.34,0],[.13,firstPerson?4.2:.68,6.7],wall,"side wall"+side))}
+     {[-1,1].map(side=>box([side*3.58,firstPerson?2.1:.34,3.28],[4.72,firstPerson?4.2:.68,.14],wall,"door wall"+side))}
+     {firstPerson&&box([0,3.88,3.28],[2.45,.64,.14],wall,"lintel")}{[-1,1].map(side=>box([side*1.22,1.78,3.28],[.09,3.56,.2],"#73533d","jamb"+side))}
+     {box([1.24,1.69,3.88],[.10,3.38,1.18],"#876344","open door")}
+     {box([0,.14,-3.1],[12,.25,.1],"#f0e1ce","skirting")}
+     {rb([-2.6,2.5,-3.12],[3.7,1.88,.16],"#594a40","window")}
+     <group position={[-4.34,2.5,-3.021]} rotation={[0,scene==="home"&&domestic.window?-.85:0,0]}><mesh position={[1.74,0,0]}><planeGeometry args={[3.48,1.66]}/><meshBasicMaterial color={scene==="cinema"?"#42566f":"#b8dbea"} side={THREE.DoubleSide}/></mesh></group>
+     {[0,1,2,3,4,5,6].map(i=>box([-4.18+i*.49,1.85+(i%3)*.12,-3.0],[.44,.36+(i%3)*.22,.015],scene==="office"?"#748c9b":"#819e86","outside"+i))}
+     {box([-2.6,2.5,-2.96],[.065,1.66,.1],"#e4ddd1","mullion")}{box([-2.6,2.53,-2.96],[3.47,.06,.1],"#e4ddd1","cross")}{rb([-2.6,1.58,-2.98],[3.86,.13,.35],"#efe8d9","sill")}
+     {plant(-4.4+(scene==="home"?domestic.plant*.55:0),-2.1)}{plant(4.15,-2.25)}
+     {scene==="bathroom"||scene==="bedroom"?<group scale={1.45}><SharedInteriorFixtures kind={scene} mirror={scene==="bathroom"&&active}/></group>:living?<>
+       {rb([-1.78,.47,-1.61],[3.1,.6,1.03],"#566c6b","base",.12)}
+       {rb([-1.78,1.07,-2.02],[3.1,.88,.27],"#526965","back",.13)}
+       {[-3.24,-.32].map((x,i)=>rb([x,.86,-1.58],[.28,.57,1.03],"#647e78","arm"+i,.13))}
+       {[-2.67,-1.78,-.89].map((x,i)=>rb([x,.815,-1.53],[.82,.21,.94],"#79918a","cushion"+i,.09))}
+       {[-2.73,-.83].map((x,i)=><group key={i} position={[x,1.21,-1.83]} rotation={[0,0,i?-.14:.14]}>{rb([0,0,0],[.47,.46,.20],i?"#ceab73":"#b36c66","pillow",.09)}</group>)}
+       {[-3.1,-.46].flatMap((x,i)=>[-1.98,-1.19].map((z,j)=>cyl([x,.13,z],.055,.24,"#624a37","leg"+i+j,.08)))}
+       {rb([-1.9,.014,.14],[4.1,.025,2.12],"#c8bca5","rug",.008)}
+       {rb([-3.45,.58,.36],[1.34,.11,.76],"#754d32","table",.09)}
+       {[-3.94,-2.96].flatMap((x,i)=>[.11,.61].map((z,j)=>cyl([x,.28,z],.045,.53,"#49372d","tableleg"+i+j)))}
+       {rb([-3.25,.66,.36],[.40,.055,.28],"#315772","book",.015)}
+       {cyl([-3.7,.74,.36],.10,.21,"#f0e5c9","cup",.08)}{scene==="cinema"&&<group>
+       {cyl([-3.15,.76,.12],.16,.25,"#bc4f46","popcorn tub",.12)}
+       {Array.from({length:22},(_,i)=><mesh key={"popcorn"+i} position={[-3.15+Math.sin(i*2.4)*(.025+.1*(i%4)/4),.89+(i%3)*.016,.12+Math.cos(i*2.4)*(.025+.1*(i%4)/4)]}><sphereGeometry args={[.042,6,5]}/><meshStandardMaterial color={i%3?"#f5e6af":"#e4bd78"}/></mesh>)}
+       {rb([-3.02,.71,.61],[.24,.12,.34],"#d9a642","chips packet",.035)}
+       {rb([-3.55,.69,.60],[.26,.045,.13],"#93586a","candy bar",.016)}
+       </group>}
+       {cyl([-.05,.14,-2.35],.28,.10,"#734e32","lampbase")}{cyl([-.05,1.1,-2.35],.025,2.05,"#977848","lamppost")}{cyl([-.05,2.17,-2.35],.22,.44,"#ead6a5","shade",.40)}
+       {scene==="cinema"?<><group name="home-cinema-tv-frame" position={[-3.1,2.28,2.768]}/>{rb([-3.1,2.28,2.85],[3.65,2.16,.13],"#141a22","tv",.025)}<mesh name="home-cinema-media" position={[-3.1,2.28,2.768]} rotation={[0,Math.PI,0]}><planeGeometry args={[3.43,2.0]}/><meshBasicMaterial color={domestic.tv?(videoTexture?"white":"#233b53"):"#11171b"} map={domestic.tv?videoTexture:null} toneMapped={false}/></mesh>{rb([-3.1,.47,2.7],[3.5,.68,.60],"#75523a","console")}</>:<>
+       {rb([2.6,2.38,-3.09],[2.7,1.45,.11],"#73543c","art frame")}<mesh position={[2.6,2.38,-3.02]}><planeGeometry args={[2.48,1.23]}/><meshBasicMaterial color="#c6aa86"/></mesh>
+       {[0,1,2,3].map(i=><mesh key={i} position={[1.78+i*.51,2.31+(i%2)*.14,-3.0]}><circleGeometry args={[.43,20]}/><meshBasicMaterial color={["#967a54","#647c6c","#a67b6b","#546f75"][i]}/></mesh>)}
+       {rb([2.6,.54,-2.63],[2.8,.96,.65],"#76533a","sideboard",.055)}
+       {rb([2.75,1.23,.22],[2.12,.12,1.24],"#825a43","dining table",.055)}
+       {[1.88,3.62].flatMap((x,i)=>[-.25,.69].map((z,j)=>cyl([x,.57,z],.055,1.15,"#60432f","dining leg"+i+j)))}
+       {rb([2.75,.84,1.53],[.83,.16,.82],"#72857d","dining chair",.05)}
+       {rb([2.75,1.25,1.88],[.83,.68,.12],"#72857d","dining chair back",.05)}
+       {cyl([2.75,1.32,.61],.29,.05,"#eee6d2","dinner plate")}
+       {domestic.meal&&cyl([2.75,1.36,.61],.21,.055,domestic.recipe==="pasta"?"#e5c16e":"#bd8c44","served meal")}
+       {cyl([3.12,1.44,.49],.09,.25,"#98bdc0","water glass",.08)}
+       </>}
+     </>:<>
+       {kitchen?rb([1.55,.79,-2.15],[4.4,1.52,1.36],"#415e57","base cabinets",.04):<>{rb([-.36,.79,-2.15],[.58,1.52,1.30],"#72533b","desk drawers",.05)}{rb([3.52,.79,-2.15],[.15,1.52,1.30],"#72533b","desk leg",.04)}</>}
+       {rb([1.55,1.59,-2.15],[4.53,.13,1.43],"#e0d8c9","worktop",.035)}
+       {kitchen&&Array.from({length:5},(_,i)=><group key={i}>{<group position={[-.52+i*.84,0,-1.447]} rotation={[0,kitchen&&domestic.cabinet&&i===0?-1.2:0,0]}>{rb([.39,.83,0],[.78,1.23,.07],kitchen?"#718b7e":"#946d4a","door",.025)}{rb([.64,1.23,.052],[.18,.035,.045],"#c5a162","handle",.01,.5)}</group>}</group>)}
+       {kitchen?<>
+          {box([1.55,2.14,-3.11],[4.5,1.0,.09],"#a4a99b","backsplash")}{Array.from({length:11},(_,i)=>box([-.65+i*.44,2.14,-3.047],[.012,1.0,.03],"#d7d2c6","tile seam"+i))}
+          {Array.from({length:4},(_,i)=><group key={i}>{rb([-.3+i*1.12,3.23,-2.87],[1.05,1.02,.62],"#eee4cf","upper",.03)}{rb([.08+i*1.12,2.91,-2.53],[.04,.23,.04],"#ad9066","pull",.012,.4)}</group>)}
+          {rb([-3.86,1.44,-2.77],[1.21,2.81,.62],"#a7afb2","fridge",.065,.45)}
+          {domestic.fridge&&[.65,1.25,1.86,2.42].map((y,i)=><group key={i}>{box([-3.86,y,-2.34],[1.04,.07,.43],"#e7efec","shelf")}{rb([-4.04,y+.2,-2.35],[.25,.33,.23],"#789c79","container")}</group>)}
+          <group position={[-4.46,0,-2.36]} rotation={[0,domestic.fridge?-1.22:0,0]}>{rb([.60,1.44,.18],[1.21,2.81,.34],"#a7afb2","fridge door",.065,.45)}{box([.60,1.92,.36],[1.1,.025,.03],"#3b4448","fridge seam")}{rb([1.01,1.48,.39],[.065,.65,.075],"#5d6666","fridge pull",.02,.5)}</group>
+          {rb([1.55,1.678,-1.95],[1.02,.04,.66],"#1d282b","cooktop",.02)}
+          {[1.28,1.83].flatMap((x,i)=>[-2.14,-1.75].map((z,j)=>cyl([x,1.71,z],.17,.022,domestic.heat&&i===0&&j===1?"#d76f34":"#4b5357","burner"+i+j)))}
+          {cyl([1.55,1.80,-1.72],.25,.17,"#59686a","pan",.22,.55)}{cyl([1.55,1.89,-1.72],.206,.025,domestic.ingredients||domestic.meal?"#c68b44":"#54666b","food")}
+          {(domestic.ingredients||domestic.meal)&&[0,1,2,3,4].map(i=>rb([1.43+(i%3)*.1,1.92,-1.78+Math.floor(i/3)*.12],[.065,.035,.065],i%2?"#7d973d":"#d88742","vegetable"+i,.012))}
+          {active&&domestic.heat&&<Html position={[1.55,2.55,-1.66]} center style={{pointerEvents:"none",whiteSpace:"nowrap",background:"#153b35",color:"white",padding:"3px"}}>{domestic.recipe} · heating</Html>}{rb([1.91,1.86,-1.72],[.41,.06,.07],"#493e35","handle")}
+          <group ref={spoon} position={[1.55,1.94,-1.72]}>{cyl([0,.20,0],.026,.42,"#b18a5b","spoon")}</group>
+          <group ref={steam} position={[1.55,1.91,-1.72]}>{[0,1,2,3].map(i=><mesh key={i} position={[(i%2-.5)*.12,i*.12,0]}><sphereGeometry args={[.10,8,6]}/><meshBasicMaterial color="#ece9de" transparent opacity={.16} depthWrite={false}/></mesh>)}</group>
+          {rb([3.15,1.665,-2.12],[.86,.055,.56],"#777f80","sink",.04,.55)}{cyl([3.14,1.9,-2.43],.035,.43,"#c9cecd","tap",.035,.6)}{rb([3.14,2.12,-2.30],[.065,.06,.31],"#c9cecd","spout",.025,.6)}
+          {cyl([-.13,1.73,-1.82],.32,.15,"#b69569","fruit bowl",.19)}
+          {[0,1,2].map(i=><mesh key={i} position={[-.33+i*.17,1.89,-1.82]}><sphereGeometry args={[.12,16,10]}/><meshStandardMaterial color={i===1?"#d9b443":"#933b39"}/></mesh>)}
+       </>:<>{rb([1.55,2.18,-2.30],[1.68,1.03,.12],"#17252c","monitor",.025)}<mesh name="home-private-screen" position={[1.55,2.18,-2.23]}><planeGeometry args={[1.54,.88]}/><meshBasicMaterial color={screenTexture?"white":"#32596a"} map={screenTexture} toneMapped={false}/></mesh>
+          
+          {rb([1.55,.77,-.55],[.88,.16,.87],"#40565a","desk chair seat",.07)}
+          {rb([1.55,1.25,-.13],[.86,.83,.12],"#40565a","desk chair back",.06)}
+          {cyl([1.55,.38,-.55],.085,.62,"#596267","chair post",.085,.6)}
+          {[0,1,2,3,4].map(i=><group key={i} position={[1.55,.12,-.55]} rotation={[0,i*Math.PI*2/5,0]}>{rb([0,0,.28],[.11,.09,.60],"#5c6567","chair foot",.02)}{cyl([0,-.035,.54],.07,.07,"#282e35","wheel")}</group>)}
+          {rb([1.55,1.7,-1.83],[.74,.065,.27],"#343b40","keyboard",.02)}
+          {Array.from({length:48},(_,i)=>rb([1.24+(i%12)*.055,1.743,-1.91+Math.floor(i/12)*.055],[.045,.025,.045],"#677b83","key"+i,.008))}{rb([2.12,1.7,-1.83],[.14,.06,.24],"#343b40","mouse",.03)}
+          {selfTexture?<mesh name="home-self-preview" position={[2.03,1.88,-2.212]}><planeGeometry args={[.53,.30]}/><meshBasicMaterial map={selfTexture} toneMapped={false}/></mesh>:null}
+          {rb([3.25,2.65,-3.09],[1.15,1.0,.1],"#a98a5f","shelf art")}
+       </>}
+       {[-.1,2.4].map((x,i)=><group key={i}>{cyl([x,3.78,-1.85],.018,.57,"#594d40","wire")}{cyl([x,3.40,-1.85],.18,.25,"#af8e62","pendant",.34)}</group>)}
+     </>}
+    </>:null}
+   </group>
+ </>;
+}
+type HomePos = {x:number;z:number;yaw:number};
+function CitizenCognitionPanel({compact=false}:{compact?:boolean}){
+ const [snapshot,setSnapshot]=useState(()=>getCitizenCognitionSnapshot());
+ const [citizen,setCitizen]=useState(""),[kind,setKind]=useState("all");
+ useEffect(()=>{const update=()=>setSnapshot(getCitizenCognitionSnapshot());update();const timer=window.setInterval(update,1200);return()=>window.clearInterval(timer);},[]);
+ if(!snapshot)return <p>Waiting for the local World simulation owner.</p>;
+ const q=citizen.trim(),rows=snapshot.packets.filter(p=>(!q||String(p.from+1)===q||String(p.to+1)===q)&&(kind==="all"||String(p.kind)===kind));
+ return <section aria-label={compact?"R10 census reconciliation":"Citizen ChatThread"} className="space-y-2 rounded border border-slate-700 p-2">
+  <div className="flex flex-wrap items-center gap-3 text-xs">
+   <strong className="text-cyan-100">{snapshot.participants}/{snapshot.population} citizens have taken a cognitive turn</strong>
+   <span>{snapshot.sequence.toLocaleString()} messages</span><span>{snapshot.studies.toLocaleString()} arithmetic exercises</span>
+   <span>{snapshot.marriages.toLocaleString()} new partnerships</span><span>{snapshot.weddings.toLocaleString()} weddings</span><span>{snapshot.leisure.toLocaleString()} venue activities</span><span>{snapshot.projects.toLocaleString()} legacy projects/sketches</span> <span>Generation {snapshot.maxGeneration}</span>
+  </div>
+  <div className="flex flex-wrap gap-x-3 text-xs text-slate-300"><span>Births from families (lifetime): {snapshot.familyBirths}</span><span>Partnered residents: {snapshot.pressure.householdPartners}</span><span>Food need: {snapshot.pressure.hungry}</span><span>Health below 70: {snapshot.pressure.healthLimited}</span><span>Crowded districts: {snapshot.pressure.crowdedDistricts}</span><span>Utility-limited factions: {snapshot.pressure.utilityLimited}</span></div>
+  <div className="flex flex-wrap gap-x-3 text-xs"><span>Since R10 checkpoint tick {snapshot.anchor.toLocaleString()}: +{snapshot.births} additions / −{snapshot.deaths} deaths</span><span>Net {snapshot.net>=0?"+":""}{snapshot.net} · accounting residual {snapshot.residual}</span></div>
+  <div className="flex flex-wrap gap-3 text-xs text-cyan-100"><span>Hypotheses tested: {snapshot.researchAttempts}</span><span>Unique publications: {snapshot.researchAccepted}</span><span>Knowledge holders: {snapshot.knowledgeHolders}</span><span>Library study: {snapshot.teachings}</span><span>Inherited references: {snapshot.inherited}</span></div>
+  {!compact&&<details className="rounded border border-slate-700 p-2"><summary>World Intranet · Research Library ({snapshot.publications.length})</summary><div className="max-h-60 overflow-auto space-y-1">{snapshot.publications.slice().reverse().filter(p=>!q||String(p.author+1)===q||String(p.reviewer+1)===q).map(p=><article key={p.seq} className="border-b border-slate-700 p-1"><strong>{WORLD_ZONES[p.zone-1]?.name} · normalized policy #{p.policy+1}</strong><p>C{p.author+1}/G{p.generation} · reviewer C{p.reviewer+1}/G{p.reviewerGeneration} · tick {p.tick}</p><p>Training {p.train}/12 | held-out baseline {p.baseline}/12 → {p.test}/12</p></article>)}{!snapshot.publications.length&&<p>Awaiting a qualifying held-out result.</p>}</div><p className="text-[10px] text-slate-400">Bounded internal research publications, no network access or automatic adoption. Citizens read and inherit references.</p></details>}
+  {compact?<p className="text-[10px] text-slate-400">The complete census and cognitive turns are independent of the visual cohort. Historical losses before R10 are listed in the existing death ledger; no earlier checkpoint is inferred.</p>:<>
+   <div className="flex flex-wrap items-center gap-2"><label>Citizen # <input inputMode="numeric" value={citizen} onChange={e=>setCitizen(e.target.value.replace(/[^0-9]/g,"").slice(0,10))} placeholder="All" className="w-24 rounded bg-slate-900 p-1 border border-slate-700"/></label><label>Topic <select value={kind} onChange={e=>setKind(e.target.value)} className="rounded bg-slate-900 p-1"><option value="all">All exchanges</option><option value="0">Requests</option><option value="1">Resource reports</option><option value="2">Study questions</option><option value="3">Study answers</option><option value="4">Relationships</option><option value="5">Partnerships</option><option value="6">District sketches</option><option value="7">Weddings</option><option value="8">Births</option><option value="9">Venue activities</option><option value="10">Research trials</option><option value="11">Legacy peer replay</option><option value="12">New hypotheses</option><option value="13">Held-out evaluations</option></select></label></div>
+   <div className="max-h-72 overflow-auto space-y-1">{rows.length?rows.map(p=><article key={p.seq} className="rounded border border-slate-800 px-2 py-1"><div className="text-[10px] text-cyan-200">#{p.seq} · tick {p.tick} · {societyIdentityName(p.from,p.fg)} → {societyIdentityName(p.to,p.tg)} · {WORLD_ZONES[p.zone-1]?.name}</div><p>{decodeCitizenPacket(p)}</p><details className="text-[10px] text-slate-400"><summary>Local semantic packet</summary><code>{JSON.stringify(p)}</code></details></article>):<p>No matching recent messages.</p>}</div>
+   <p className="text-[10px] text-slate-400">Latest 192 typed simulation messages; decoded from actual decisions and resource observations. Not private model thoughts, free-form LLM speech, or external SML/QMath execution.</p>
+  </>}
+ </section>;
+}
+function WorldContactTablet({webcam}:{webcam:boolean}){
+ const chat=useSarahStore(s=>s.messages[s.messages.length-1]?.content??"");
+ const [video,setVideo]=useState<HTMLVideoElement|null>(null);
+ useEffect(()=>{const check=()=>setVideo(webcam?readAvatarWebcam():null);check();const id=window.setInterval(check,350);return()=>window.clearInterval(id);},[webcam]);
+ const tex=useMemo(()=>{const canvas=document.createElement("canvas");canvas.width=512;canvas.height=288;const ctx=canvas.getContext("2d")!;const t=new THREE.CanvasTexture(canvas);t.colorSpace=THREE.SRGBColorSpace;return {ctx,t};},[]);
+ const vt=useMemo(()=>{if(!video)return null;const t=new THREE.VideoTexture(video);t.colorSpace=THREE.SRGBColorSpace;return t;},[video]);
+ useEffect(()=>{const {ctx,t}=tex;ctx.fillStyle="#102431";ctx.fillRect(0,0,512,288);ctx.fillStyle="#76e6de";ctx.font="bold 22px sans-serif";ctx.fillText("SarahMemory · local conversation",20,36);ctx.fillStyle="#e2f1f4";ctx.font="20px sans-serif";let line="",y=75;for(const word of chat.slice(0,270).split(/\s+/)){if(ctx.measureText(line+" "+word).width>470){ctx.fillText(line,20,y,470);line=word;y+=26;if(y>259)break;}else line+=(line?" ":"")+word;}if(y<=259)ctx.fillText(line||"Chat Panel stays connected.",20,y,470);t.needsUpdate=true;},[chat,tex]);
+ useEffect(()=>()=>tex.t.dispose(),[tex]);useEffect(()=>()=>vt?.dispose(),[vt]);
+ return <group name="world-private-contact" position={[0,.40,.31]} rotation={[-.45,Math.PI,0]}><mesh><boxGeometry args={[.38,.235,.025]}/><meshStandardMaterial color="#152d3e"/></mesh><mesh position={[0,0,.014]}><planeGeometry args={[.35,.205]}/><meshBasicMaterial map={vt??tex.t} toneMapped={false}/></mesh></group>;
+}
+function PersonalStage({observerSeatRequest,scene,floor,children,activity,ambient,request,motion,setPhase,mirror,webcam,firstPerson,exitRequest,onExit,position,onRoom,paused,scanRequest,onScan,remSleep,studyActive,onSurvey,manualKeys,selfPreviewCanvas,onSelfPreview,onDomestic}:{observerSeatRequest:number;scene:PersonalScene;floor:number;children:React.ReactNode;activity:PersonalActivity;ambient:boolean;request:number;motion:React.MutableRefObject<PersonalMotionState>;setPhase:(p:PersonalObserved)=>void;mirror:boolean;webcam:boolean;firstPerson:boolean;exitRequest:number;onExit?:()=>void;position:React.MutableRefObject<HomePos>;onRoom:(room:HomeRoom|null)=>void;paused:boolean;scanRequest:number;onScan:(id:number,capture:WorldVisionCapture|null)=>void;remSleep:boolean;studyActive:boolean;onSurvey:(v:NonNullable<WorldVisionCapture["viewpoint"]>,mediaFrame?:boolean)=>void;manualKeys:React.MutableRefObject<Set<string>>;selfPreviewCanvas:React.RefObject<HTMLCanvasElement>;onSelfPreview:(active:boolean)=>void;onDomestic:(state:DomesticState)=>void}){
+ const actor=useRef<THREE.Group>(null),avatarVisual=useRef<THREE.Group>(null),steam=useRef<THREE.Group>(null),spoon=useRef<THREE.Group>(null),readingBook=useRef<THREE.Group>(null);
+ const [domestic,setDomestic]=useState<DomesticState>(initialDomestic),domesticRef=useRef(initialDomestic);
+ const updateDomestic=(patch:Partial<DomesticState>)=>{domesticRef.current={...domesticRef.current,...patch};setDomestic(domesticRef.current);onDomestic(domesticRef.current);};
+ useEffect(()=>{onDomestic(domesticRef.current);},[onDomestic]);
+ const witness=useRef<HomeWitness|null>(null);useEffect(()=>registerHomeWitness(()=>witness.current),[]);
+ const [room,setRoom]=useState<HomeRoom|null>(()=>homeRoomAt(position.current.x,position.current.z));
+ const roomRef=useRef(room),phase=useRef<PersonalObserved>("idle"),target=useRef<PersonalActivity>(activity);
+ const queue=useRef<RoomPoint[]>([]),yaw=useRef(position.current.yaw),pitch=useRef(0),elapsed=useRef(0),exit=useRef(false),lastExit=useRef(exitRequest);
+ const [video,setVideo]=useState<HTMLVideoElement|null>(null),[display,setDisplay]=useState<HTMLVideoElement|HTMLCanvasElement|null>(null),[call,setCall]=useState<HTMLVideoElement|null>(null);
+ const camera=useThree(s=>s.camera),gl=useThree(s=>s.gl),renderScene=useThree(s=>s.scene),lastScan=useRef(scanRequest),controls=useThree(s=>s.controls) as unknown as {target:THREE.Vector3;update:()=>void}|null;
+ const chat=useSarahStore(s=>s.messages[s.messages.length-1]?.content??"");
+ const chatTexture=useMemo(()=>{const c=document.createElement("canvas");c.width=512;c.height=288;const ctx=c.getContext("2d")!;const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return {c,ctx,t};},[]);
+ useEffect(()=>{const {ctx,t}=chatTexture;ctx.fillStyle="#102631";ctx.fillRect(0,0,512,288);ctx.fillStyle="#63d9d5";ctx.font="bold 22px sans-serif";ctx.fillText("SarahMemory · Local chat",22,36);ctx.fillStyle="#e1eff0";ctx.font="18px sans-serif";const words=chat.slice(0,320).split(/\s+/);let line="",y=75;for(const w of words){if(ctx.measureText(line+" "+w).width>464){ctx.fillText(line,22,y,464);y+=24;line=w;if(y>262)break;}else line+=(line?" ":"")+w;}if(y<=262)ctx.fillText(line||"Ready for your conversation.",22,y,464);t.needsUpdate=true;},[chat,chatTexture]);
+ useEffect(()=>()=>chatTexture.t.dispose(),[chatTexture]);
+ useEffect(()=>{const refresh=()=>{setVideo(mirror?readPersonalLocalVideo():null);setDisplay(mirror&&roomRef.current==="cinema"?readPersonalDisplaySurface():null);setCall(webcam?readAvatarWebcam():null);};refresh();const id=window.setInterval(refresh,350);return()=>window.clearInterval(id);},[mirror,webcam]);
+ const selfTarget=useMemo(()=>new THREE.WebGLRenderTarget(320,180,{depthBuffer:true}),[]);
+ const selfCamera=useMemo(()=>new THREE.PerspectiveCamera(52,320/180,.08,12),[]);
+ const lastSelf=useRef(0),selfPreviewActive=useRef(false),selfPixels=useMemo(()=>new Uint8Array(320*180*4),[]);
+ useEffect(()=>()=>onSelfPreview(false),[onSelfPreview]);
+
+ useEffect(()=>()=>selfTarget.dispose(),[selfTarget]);
+ // Reuse the already playing, authorized local element. CanvasTexture is
+ // rebuilt only when the element changes and uploaded at a bounded rate.
+ const movieSurface=useMemo(()=>{const canvas=document.createElement("canvas");canvas.width=512;canvas.height=288;const ctx=canvas.getContext("2d")!;ctx.fillStyle="#11171b";ctx.fillRect(0,0,512,288);const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;return {canvas,ctx,texture};},[]);
+ const movieTexture=(display||video)?movieSurface.texture:null, movieSurvey=useRef({src:"",time:-1,at:0}), movieTime=useRef(-1),lastMovie=useRef(0),tvManuallyOff=useRef(false),movieFrame=useRef<{element:HTMLVideoElement;src:string}|null>(null);
+ useEffect(()=>()=>movieSurface.texture.dispose(),[movieSurface]);
+ useEffect(()=>{movieTime.current=-1;movieFrame.current=null;movieSurface.ctx.fillStyle="#11171b";movieSurface.ctx.fillRect(0,0,512,288);movieSurface.texture.needsUpdate=true;if((video||display)&&!tvManuallyOff.current)updateDomestic({tv:true});},[video,display,movieSurface]);
+ const callTexture=useMemo(()=>{if(!call)return null;const tex=new THREE.VideoTexture(call);tex.colorSpace=THREE.SRGBColorSpace;return tex;},[call]);
+ useEffect(()=>()=>callTexture?.dispose(),[callTexture]);
+ const local=(r:HomeRoom,x:number,z:number):RoomPoint=>{const c=HOME_CENTERS[r],sign=c[1]<0?1:-1;return [c[0]+x*sign,c[1]+z*sign];};
+ const outingAt=useRef(240);const activeRoom=useRef(homeRoom(scene));const committed=useRef(false),routineKey=useRef(""),lastRoutine=useRef(0),heatTime=useRef(0),explicitHold=useRef(false),cookStep=useRef(0),sleepSeen=useRef(false),studySeen=useRef(false);const pose=useRef<{p:RoomPoint;yaw:number;status:PersonalObserved}>({p:[...HOME_CENTERS[activeRoom.current]],yaw:0,status:"idle"});
+ const plan=(a:PersonalActivity,r:HomeRoom)=>{if((a==="light_on"||a==="light_off")&&homeRoomAt(position.current.x,position.current.z)){updateDomestic({lights:a==="light_on"});return;}target.current=a;activeRoom.current=r;elapsed.current=0;exit.current=false;committed.current=false;cookStep.current=0;
+   const sign=HOME_CENTERS[r][1]<0?1:-1,turn=sign===1?0:Math.PI;
+   pose.current=a==="eat"&&r==="home"?{p:local(r,2.75,1.53),yaw:turn+Math.PI,status:"eating"}:(a==="sit"||a==="read"||a==="watch")&&(r==="home"||r==="cinema")?{p:local(r,-1.78,-1.36),yaw:turn,status:a==="read"?"reading":a==="watch"?"watching":"sitting"}:(a==="cook"||a==="stove")&&r==="kitchen"?{p:local(r,1.55,-.70),yaw:turn+Math.PI,status:a==="stove"?"checking_stove":"cooking"}:a==="work"&&r==="office"?{p:local(r,1.55,-.55),yaw:turn+Math.PI,status:"working"}:
+   (a==="fridge"||a==="close_fridge")&&r==="kitchen"?{p:local(r,-3.86,-.68),yaw:turn+Math.PI,status:a==="close_fridge"?"closing_refrigerator":"refrigerator"}:
+   a==="nap"&&r==="bedroom"?{p:local(r,-1.88,.42),yaw:turn,status:"resting"}:
+   (a==="window"||a==="close_window"||a==="plants")&&r==="home"?{p:local(r,-4.35,-.75),yaw:turn+Math.PI,status:a==="window"?"opening_window":a==="close_window"?"closing_window":"arranging_plants"}:
+   (a==="light_on"||a==="light_off")?{p:[...HOME_CENTERS[r]],yaw:turn,status:"adjusting_lighting"}:a==="tv_off"?{p:local(r,-1.78,-1.36),yaw:turn,status:"watching"}:a==="walk"?{p:local(r,2.6,1.9),yaw:turn,status:"idle"}:{p:[...HOME_CENTERS[r]],yaw:turn,status:"idle"};
+   if((a==="cook"||a==="pasta")&&r==="kitchen"){target.current="cook";updateDomestic({recipe:a==="pasta"?"pasta":"vegetable soup",meal:false});cookStep.current=1;pose.current={p:local(r,-3.86,-.68),yaw:turn+Math.PI,status:"gathering_ingredients"};}
+   if(a==="idle"&&homeRoomAt(position.current.x,position.current.z)===r){
+    pose.current={p:[position.current.x,position.current.z],yaw:position.current.yaw,status:"idle"};queue.current=[];
+   }else {const route=homeNavigationRoute([position.current.x,position.current.z],r,pose.current.p);queue.current=route??[];if(!route){target.current="idle";pose.current={p:[position.current.x,position.current.z],yaw:position.current.yaw,status:"idle"};}}
+   if(a!=="cook"&&a!=="pasta"&&a!=="stove"&&domesticRef.current.heat)updateDomestic({heat:false,meal:false});
+   if(a!=="fridge"&&a!=="close_fridge"&&domesticRef.current.fridge)updateDomestic({fridge:false});
+   if(domesticRef.current.cabinet)updateDomestic({cabinet:false});
+ };
+ useEffect(()=>{explicitHold.current=request>0;plan(activity,homeRoom(scene));},[scene,activity,request]);
+ useEffect(()=>{if(ambient){explicitHold.current=false;lastRoutine.current=0;}},[ambient]);
+ useEffect(()=>{if(remSleep&&!sleepSeen.current){sleepSeen.current=true;plan("nap","bedroom");}else if(!remSleep&&sleepSeen.current){sleepSeen.current=false;if(target.current==="nap")plan("idle","bedroom");}},[remSleep]);
+ useEffect(()=>{if(studyActive&&!studySeen.current){studySeen.current=true;if(ambient&&!explicitHold.current&&!remSleep)plan("read","home");}else if(!studyActive)studySeen.current=false;},[studyActive,ambient,remSleep]);
+ useEffect(()=>{if(exitRequest===lastExit.current)return;lastExit.current=exitRequest;exit.current=true;target.current="idle";const route=homeNavigationRoute([position.current.x,position.current.z],"outside");queue.current=route??[];if(!route){exit.current=false;pose.current={p:[position.current.x,position.current.z],yaw:position.current.yaw,status:"idle"};}},[exitRequest]);
+ useEffect(()=>{onRoom(roomRef.current);},[onRoom]);
+ useEffect(()=>{motion.current={phase:"idle",blend:0,time:0};return()=>{motion.current={phase:"idle",blend:0,time:0};};},[motion]);
+ useEffect(()=>{if(!firstPerson)return;let pointer:number|undefined,lx=0,ly=0;const canvas=gl.domElement;
+  const down=(e:PointerEvent)=>{if(e.button!==0)return;pointer=e.pointerId;lx=e.clientX;ly=e.clientY;};
+  const move=(e:PointerEvent)=>{if(pointer!==e.pointerId)return;const next=embodiedLook(yaw.current,pitch.current,e.clientX-lx,e.clientY-ly);yaw.current=constrainEmbodiedYaw(next.yaw,position.current.yaw);pitch.current=next.pitch;lx=e.clientX;ly=e.clientY;};
+  const up=()=>{pointer=undefined;};const oldTouch=canvas.style.touchAction;canvas.style.touchAction="none";canvas.addEventListener("pointerdown",down);canvas.addEventListener("pointermove",move);canvas.addEventListener("pointerleave",up);window.addEventListener("pointerup",up);window.addEventListener("pointercancel",up);window.addEventListener("blur",up);return()=>{canvas.style.touchAction=oldTouch;canvas.removeEventListener("pointerdown",down);canvas.removeEventListener("pointermove",move);canvas.removeEventListener("pointerleave",up);window.removeEventListener("pointerup",up);window.removeEventListener("pointercancel",up);window.removeEventListener("blur",up);};
+ },[firstPerson,gl]);
+ const eyeCamera=useMemo(()=>new THREE.PerspectiveCamera(EMBODIED_VISION.fov,480/270,.03,100),[]);
+ const scanTarget=useMemo(()=>new THREE.WebGLRenderTarget(480,270,{depthBuffer:true}),[]);
+ useEffect(()=>()=>scanTarget.dispose(),[scanTarget]);
+ const scanPixels=useMemo(()=>new Uint8Array(480*270*4),[]);
+ const lastSeatRequest=useRef(observerSeatRequest),recline=useRef(0),spoonVelocity=useRef(0);
+ const bedContact=useRef<{mesh:THREE.Object3D|null;offset:number;zShift:number;sampled:boolean;settled:number;velocity:number}>({mesh:null,offset:0,zShift:0,sampled:false,settled:0,velocity:0});
+ const view=useRef({first:false,initialized:false}),followOrigin=useRef(new THREE.Vector3()),lastSurvey=useRef(0),eyeHeight=useRef(2.64),savedCamera=useRef<{near:number;fov:number}|null>(null);
+ useEffect(()=>()=>{if(savedCamera.current&&camera instanceof THREE.PerspectiveCamera){camera.near=savedCamera.current.near;camera.fov=savedCamera.current.fov;camera.updateProjectionMatrix();}},[camera]);
+
+ useEffect(()=>{if(!firstPerson)return;const keys=manualKeys.current;const canvas=gl.domElement;canvas.tabIndex=0;
+ const down=(e:KeyboardEvent)=>{const k=e.key.toLowerCase();if(!["w","a","s","d","arrowup","arrowdown","arrowleft","arrowright"].includes(k)||document.activeElement!==canvas)return;e.preventDefault();e.stopPropagation();keys.add(k);};
+ const up=(e:KeyboardEvent)=>keys.delete(e.key.toLowerCase());const clear=()=>keys.clear();const focus=()=>canvas.focus({preventScroll:true});
+ canvas.addEventListener("pointerdown",focus);canvas.addEventListener("keydown",down);window.addEventListener("keyup",up);canvas.addEventListener("blur",clear);window.addEventListener("blur",clear);
+ return()=>{keys.clear();canvas.removeEventListener("pointerdown",focus);canvas.removeEventListener("keydown",down);window.removeEventListener("keyup",up);canvas.removeEventListener("blur",clear);window.removeEventListener("blur",clear);};
+ },[firstPerson,gl]);
+ useFrame((_,delta)=>{
+   const g=actor.current;if(!g)return;const state=position.current,dt=Math.min(.08,Math.max(0,delta)),m=motion.current;
+   const report=(p:PersonalObserved)=>{m.phase=p;if(phase.current!==p){phase.current=p;setPhase(p);}};
+   const stop=paused||document.hidden||window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+   m.time+=stop?0:dt;
+   if(stop)report("paused");
+   else if(firstPerson&&manualKeys.current.size&&recline.current>.01){target.current="idle";queue.current=[];exit.current=false;m.blend=Math.max(0,m.blend-dt*2);report("idle");}
+   else if(firstPerson&&manualKeys.current.size){
+     explicitHold.current=true;queue.current=[];exit.current=false;target.current="idle";m.blend=Math.max(0,m.blend-dt*3);
+     const k=manualKeys.current,f=(k.has("w")||k.has("arrowup")?1:0)-(k.has("s")||k.has("arrowdown")?1:0),side=(k.has("d")||k.has("arrowright")?1:0)-(k.has("a")||k.has("arrowleft")?1:0);
+     const scale=dt*1.55/Math.max(1,Math.hypot(f,side)),x=state.x+(Math.sin(yaw.current)*f-Math.cos(yaw.current)*side)*scale,z=state.z+(Math.cos(yaw.current)*f+Math.sin(yaw.current)*side)*scale;
+     if(x>HOME_FRONT[0]&&state.x>HOME_FRONT[0]-.48&&Math.abs(z)<1.1){manualKeys.current.clear();report("idle");onExit?.();}
+     else if(homeWalkable(x,z,[state.x,state.z])){state.x=x;state.z=z;state.yaw=yaw.current;report("walking");}else report("idle");
+     pose.current={p:[state.x,state.z],yaw:state.yaw,status:"idle"};
+   }else if(queue.current.length){
+    if(recline.current>.01){m.blend=Math.max(0,m.blend-dt*2);report("idle");}
+    else if(m.blend>.01)m.blend=Math.max(0,m.blend-dt*2);
+    else{const p=queue.current[0],dx=p[0]-state.x,dz=p[1]-state.z,dist=Math.hypot(dx,dz);if(dist<.035){state.x=p[0];state.z=p[1];queue.current.shift();}else{report("walking");const a=Math.atan2(dx,dz),turn=Math.atan2(Math.sin(a-state.yaw),Math.cos(a-state.yaw));state.yaw+=THREE.MathUtils.clamp(turn,-dt*5,dt*5);if(Math.abs(turn)<.3){const step=Math.min(dist,dt*1.75);state.x+=dx/dist*step;state.z+=dz/dist*step;}}}
+   }else if(exit.current){if(recline.current>.01)report("idle");else{exit.current=false;report("idle");onExit?.();}}
+   else {const p=pose.current,d=Math.atan2(Math.sin(p.yaw-state.yaw),Math.cos(p.yaw-state.yaw));state.yaw+=THREE.MathUtils.clamp(d,-dt*4,dt*4);
+     report(p.status);m.blend=p.status==="idle"?Math.max(0,m.blend-dt*2):Math.min(1,m.blend+dt*1.4);
+     elapsed.current+=dt;
+     if(!committed.current&&m.blend>.75){committed.current=true;switch(target.current){
+       case "cook":if(cookStep.current===1)updateDomestic({fridge:true,meal:false});else if(cookStep.current===2)updateDomestic({cabinet:true,ingredients:true});else{updateDomestic({heat:true,meal:false,ingredients:true});heatTime.current=0;}break;
+       case "stove":if(domesticRef.current.heat)updateDomestic({heat:false,meal:heatTime.current>=50});break;
+       case "fridge":updateDomestic({fridge:true});break;
+       case "window":updateDomestic({window:true});break;
+       case "close_window":updateDomestic({window:false});break;
+       case "close_fridge":updateDomestic({fridge:false});break;
+       case "light_on":updateDomestic({lights:true});break;
+       case "light_off":updateDomestic({lights:false});break;
+       case "tv_off":tvManuallyOff.current=true;updateDomestic({tv:false});break;
+       case "plants":updateDomestic({plant:(domesticRef.current.plant+1)%3});break;
+       case "watch":tvManuallyOff.current=false;updateDomestic({tv:true});break;
+       case "nap":updateDomestic({lights:false});break;
+       case "eat":break; // cannot invent prepared food
+     }}
+     if(target.current==="cook"&&cookStep.current<3&&elapsed.current>4&&committed.current){
+       const r="kitchen",turn=Math.PI;cookStep.current++;elapsed.current=0;committed.current=false;
+       updateDomestic({fridge:false,cabinet:false});
+       pose.current=cookStep.current===2?{p:local(r,-.13,-.68),yaw:turn,status:"gathering_ingredients"}:{p:local(r,1.55,-.70),yaw:turn,status:"cooking"};
+       {const route=homeNavigationRoute([state.x,state.z],r,pose.current.p);queue.current=route??[];if(!route){target.current="idle";pose.current={p:[state.x,state.z],yaw:state.yaw,status:"idle"};}}
+     }
+     if(target.current==="eat"&&elapsed.current>(domesticRef.current.meal?35:2)){updateDomestic({meal:false});target.current="sit";pose.current.status="sitting";}
+     if(target.current==="nap"&&remSleep&&elapsed.current>2)pose.current.status="sleeping";
+     if(["fridge","close_fridge","stove","window","close_window","plants","light_on","light_off","tv_off"].includes(target.current)&&elapsed.current>5){target.current="idle";pose.current={p:[state.x,state.z],yaw:state.yaw,status:"idle"};}
+     // An awake ambient home routine can choose a real routed outing. Manual
+     // embodiment, explicit user tasks, active cooking and study keep priority.
+     if(onExit&&ambient&&!firstPerson&&!remSleep&&!studyActive&&!explicitHold.current&&!domesticRef.current.heat&&
+        !domesticRef.current.fridge&&!domesticRef.current.cabinet&&m.time>=outingAt.current&&elapsed.current>30&&
+        ["idle","sitting","reading","working"].includes(m.phase)){
+       outingAt.current=m.time+240;
+       const route=homeNavigationRoute([state.x,state.z],"outside");
+       if(route){exit.current=true;target.current="idle";queue.current=route;return;}
+     }
+     if(ambient&&!remSleep&&!explicitHold.current&&elapsed.current>45&&m.time-lastRoutine.current>=60){
+       lastRoutine.current=m.time;const goal=readHomeRoutineWitness()??homeRoutine(new Date().getHours(),(()=>{try{return restorePersonal(localStorage.getItem(PERSONAL_KEY)).wakeHour??6;}catch{return 6;}})()),key=goal.room+":"+goal.activity;
+       if(key!==routineKey.current){routineKey.current=key;if(goal.room!==activeRoom.current||goal.activity!==target.current)plan(goal.activity,goal.room);}
+     }
+   }
+   if(!stop&&domesticRef.current.heat){heatTime.current+=dt;if(heatTime.current>=50){updateDomestic({heat:false,meal:true});if(target.current==="cook"){target.current="idle";pose.current={p:[state.x,state.z],yaw:state.yaw,status:"idle"};}}}
+   g.position.set(state.x,0,state.z);g.rotation.y=state.yaw;
+   const lying=["resting","sleeping"].includes(m.phase)&&queue.current.length===0&&target.current==="nap";
+   if(!stop)recline.current=THREE.MathUtils.clamp(recline.current+(lying?1:-1)*dt*.85,0,1);
+   if(avatarVisual.current){
+     const q=avatarVisual.current,t=homeRestTransform(recline.current,floor),contact=bedContact.current;
+     q.rotation.x=t.rotation;q.position.y=t.y;q.position.z=t.z;
+     if(recline.current<.98){contact.sampled=false;contact.mesh=null;contact.settled=0;contact.zShift=0;contact.velocity=0;}
+     else if(lying&&!stop&&recline.current>=1){
+       // Measure the current posed skinned avatar, excluding the book, utensils and all furniture.
+       // Exact vertex bounds are sampled once per docking/model, not every frame.
+       let body=g.getObjectByName("sarah-primary-avatar");
+       if(!body)g.traverse(o=>{if(!body&&(o as THREE.SkinnedMesh).isSkinnedMesh)body=o;});
+       if(body&&(!contact.sampled||contact.mesh!==body)){
+         g.updateWorldMatrix(true,true);
+         body.traverse(o=>{if((o as THREE.SkinnedMesh).isSkinnedMesh)(o as THREE.SkinnedMesh).skeleton.update();});
+         const bounds=new THREE.Box3().setFromObject(body,true);
+         const support=floor+(.68+.09)*1.45+.015; // fixture group has its own floor origin
+         if(Number.isFinite(bounds.min.y)&&Number.isFinite(bounds.max.y)&&bounds.max.y-bounds.min.y<1.8){
+           contact.offset=THREE.MathUtils.clamp(support-bounds.min.y,-.75,.75);
+           const bed=local("bedroom",-1.885,-1.45),center=bounds.getCenter(new THREE.Vector3());
+           contact.zShift=THREE.MathUtils.clamp((bed[0]-center.x)*Math.sin(state.yaw)+(bed[1]-center.z)*Math.cos(state.yaw),-.55,.55);
+           // Start at measured nonpenetrating support, let positive clearance settle under gravity.
+           contact.settled=Math.max(0,contact.offset);contact.velocity=0;
+           contact.mesh=body;contact.sampled=true;
+         }
+       }
+       if(contact.sampled){const step=virtualSupportStep(contact.settled,contact.velocity,contact.offset,dt,1.69);contact.settled=step.y;contact.velocity=step.velocity;q.position.y=t.y+step.y;q.position.z=t.z+contact.zShift;}
+     }else if(contact.sampled)q.position.y=t.y+contact.settled;
+   }
+   const actual=homeRoomAt(state.x,state.z);
+   if(roomRef.current!==actual){roomRef.current=actual;setRoom(actual);onRoom(actual);}
+   if(readingBook.current)readingBook.current.visible=m.phase==="reading"&&m.blend>.75;
+   if(spoon.current&&!stop){
+     const utensil=spoon.current,hand=g.getObjectByName("hand.R")??g.getObjectByName("handR");
+     const handPosition=hand?.getWorldPosition(new THREE.Vector3()),utensilPosition=utensil.getWorldPosition(new THREE.Vector3());
+     const grip=virtualGrip(.075,.45,3),contact=!!handPosition&&handPosition.distanceTo(utensilPosition)<.38;
+     if(m.phase==="cooking"&&contact&&grip.stable&&utensil.parent){const local=utensil.parent.worldToLocal(handPosition!);utensil.position.y=THREE.MathUtils.clamp(local.y-.12,1.94,2.13);utensil.rotation.z=.18*Math.sin(m.time*4)*m.blend;spoonVelocity.current=0;}
+     else{const step=virtualSupportStep(utensil.position.y,spoonVelocity.current,1.94,dt,1.69);utensil.position.y=step.y;spoonVelocity.current=step.velocity;utensil.rotation.z=THREE.MathUtils.lerp(utensil.rotation.z,0,Math.min(1,dt*6));}
+   }
+   if(steam.current)steam.current.children.forEach((p,i)=>{p.position.y=.04+((m.time*.48+i*.12)%.65);p.visible=domesticRef.current.heat&&m.phase==="cooking"&&m.blend>.5;});
+   // Observe the same moving actor. The orbit camera follows rather than cutting through the floor.
+   const homeHeight=2.87;
+   const eye=homeHeight*WORLD_EYE_HEIGHT_RATIO-m.blend*(["resting","sleeping"].includes(m.phase)?1.48:["reading","watching","sitting","eating","working"].includes(m.phase)?.65:0);
+   eyeHeight.current=eye;
+   const viewpoint=()=>({zone:actual?HOME_ROOMS.indexOf(actual)+1:7,eye:{x:eyeCamera.position.x,y:eyeCamera.position.y,z:eyeCamera.position.z},yaw:yaw.current,pitch:pitch.current});
+   if(!firstPerson){yaw.current=state.yaw;pitch.current=0;}
+   else if(!view.current.first){yaw.current=state.yaw;pitch.current=0;}
+   if(m.phase==="walking"&&!manualKeys.current.size)yaw.current=state.yaw;
+   yaw.current=constrainEmbodiedYaw(yaw.current,state.yaw);
+   const forward=homeHeight*EMBODIED_VISION.eyeForwardRatio;
+   eyeCamera.position.set(state.x+Math.sin(state.yaw)*forward,floor+eye,state.z+Math.cos(state.yaw)*forward);
+   resolveAvatarEye(g,state.yaw,homeHeight,eyeCamera.position);
+   if(!firstPerson&&actual==="cinema"&&["watching","sitting"].includes(m.phase)){
+    const [tx,tz]=local("cinema",-3.1,2.768),dx=tx-eyeCamera.position.x,dz=tz-eyeCamera.position.z;
+    yaw.current=constrainEmbodiedYaw(Math.atan2(dx,dz),state.yaw);
+    pitch.current=THREE.MathUtils.clamp(Math.atan2(floor+2.28-eyeCamera.position.y,Math.hypot(dx,dz)),EMBODIED_VISION.minPitch,EMBODIED_VISION.maxPitch);
+   }
+   eyeCamera.lookAt(eyeCamera.position.x+Math.sin(yaw.current)*Math.cos(pitch.current),eyeCamera.position.y+Math.sin(pitch.current),eyeCamera.position.z+Math.cos(yaw.current)*Math.cos(pitch.current));
+   eyeCamera.updateMatrixWorld(true);
+   const hints=()=>{if(!actual)return [];const fixtures:Record<HomeRoom,[string,number,number,number][]>={
+       home:[["sofa",-1.78,1.3,-1.61],["dining table",2.75,1.23,.22],["window",-4.35,2.5,-3.1],["cup",-3.7,.74,.36],["plant",-4.4,.65,-2.1]],
+       kitchen:[["refrigerator",-3.86,1.44,-2.50],["cooktop",1.55,1.71,-1.95],["sink",3.15,1.67,-2.12],["cabinet",.0,.83,-1.447]],
+       office:[["desk",1.55,1.59,-2.15],["desk chair",1.55,.77,-.55],["keyboard",1.55,1.74,-1.83],["monitor",1.55,2.18,-2.30]],
+       bedroom:[["bed",-1.885,.8,-1.45],["wardrobe",2.61,1.6,-2.32]],bathroom:[["sink",-2.25,1.45,-2.32],["shower",2.39,1.3,-2.03],["mirror",-2.25,2.32,-2.92]],cinema:[["sofa",-1.78,1.3,-1.61],["television frame",-3.1,2.28,2.768],["window",-2.6,2.5,-3.12],["popcorn tub",-3.15,.89,.12],["snack packet",-3.02,.71,.61],["cup",-3.7,.74,.36]]};
+       return fixtures[actual].flatMap(([label,x,y,z])=>{const p=local(actual,x,z),v=new THREE.Vector3(p[0],floor+y,p[1]).project(eyeCamera);return Math.abs(v.x)<=1&&Math.abs(v.y)<=1&&v.z>=-1&&v.z<=1?[{u:(v.x+1)/2,v:(1-v.y)/2,label,source:"scene_geometry_candidate" as const}]:[];});};
+   if(!stop&&!lying&&performance.now()-lastSurvey.current>=1000){
+     lastSurvey.current=performance.now();const r=domesticRef.current;witness.current={capturedAtMs:Date.now(),room:actual,window:r.window,fridge:r.fridge,heat:r.heat,meal:r.meal,recipe:r.recipe,lights:r.lights,tv:r.tv,objects:hints().map(h=>h.label),...(actual==="cinema"&&r.tv&&mirror&&video&&movieFrame.current?.element===video&&movieFrame.current.src===video.currentSrc?{media:readPersonalCinemaMedia(video)}:{})};const visibleMedia=actual==="cinema"&&r.tv&&mirror&&video&&!video.paused&&movieFrame.current?.element===video&&movieFrame.current.src===video.currentSrc&&hints().some(h=>h.label==="television frame");
+     const t=movieSurvey.current,now=performance.now(),refreshMedia=!!visibleMedia&&now-t.at>=30000&&(t.src!==video!.currentSrc||Math.abs(video!.currentTime-t.time)>=20);
+     if(refreshMedia){t.src=video!.currentSrc;t.time=video!.currentTime;t.at=now;}
+     onSurvey(viewpoint(),refreshMedia);
+   }
+   const screen=display||video;
+   if(screen&&domesticRef.current.tv&&!stop&&performance.now()-lastMovie.current>=80){
+      lastMovie.current=performance.now();
+      try{const c=movieSurface.ctx,w=screen instanceof HTMLVideoElement?screen.videoWidth:screen.width,h=screen instanceof HTMLVideoElement?screen.videoHeight:screen.height;
+      if(w>0&&h>0){const scale=Math.min(512/w,288/h);c.fillStyle="#11171b";c.fillRect(0,0,512,288);c.drawImage(screen,(512-w*scale)/2,(288-h*scale)/2,w*scale,h*scale);movieSurface.texture.needsUpdate=true;
+      // Only local, verified video is eligible for existing observation/retention.
+      if(screen===video&&video){movieTime.current=video.currentTime;movieFrame.current={element:video,src:video.currentSrc};}else movieFrame.current=null;}}
+      catch{movieFrame.current=null;movieSurface.ctx.fillStyle="#11171b";movieSurface.ctx.fillRect(0,0,512,288);movieSurface.texture.needsUpdate=true;}
+   }
+   if(firstPerson){
+    if(!view.current.first){yaw.current=state.yaw;pitch.current=0;if(camera instanceof THREE.PerspectiveCamera){savedCamera.current={near:camera.near,fov:camera.fov};camera.near=EMBODIED_VISION.near*homeHeight/WORLD_HUMAN_HEIGHT;camera.fov=EMBODIED_VISION.fov;camera.updateProjectionMatrix();}}
+    camera.position.copy(eyeCamera.position);camera.quaternion.copy(eyeCamera.quaternion);
+   }else if(controls){const dest=new THREE.Vector3(state.x,floor+1.55,state.z);if(!view.current.initialized||view.current.first){if(savedCamera.current&&camera instanceof THREE.PerspectiveCamera){camera.near=savedCamera.current.near;camera.fov=savedCamera.current.fov;camera.updateProjectionMatrix();savedCamera.current=null;}camera.position.copy(dest).add(new THREE.Vector3(actual==="cinema"?3.6:0,1.8,state.z>1.65?-5.8:5.8));controls.target.copy(dest);}else{const offset=dest.clone().sub(followOrigin.current);camera.position.add(offset);controls.target.add(offset);camera.position.y=Math.max(floor+.2,camera.position.y);}followOrigin.current.copy(dest);controls.update();}
+   if(observerSeatRequest!==lastSeatRequest.current){
+    lastSeatRequest.current=observerSeatRequest;
+    if(!firstPerson&&controls&&actual==="cinema"&&["sitting","watching"].includes(m.phase)&&m.blend>.7){
+      const seat=local("cinema",-.89,-1.36),tv=local("cinema",-3.1,2.768);
+      camera.position.set(seat[0],floor+2.02,seat[1]);
+      controls.target.set(tv[0],floor+2.28,tv[1]);camera.lookAt(controls.target);controls.update();
+    }
+   }
+   view.current={first:firstPerson,initialized:true};
+   const showSelf=actual==="office"&&!!call&&m.phase==="working"&&!stop;
+   if(selfPreviewActive.current!==showSelf){selfPreviewActive.current=showSelf;onSelfPreview(showSelf);}
+   if(showSelf&&performance.now()-lastSelf.current>450&&gl.getRenderTarget()===null){
+     lastSelf.current=performance.now();const hidden:THREE.Object3D[]=[];
+     const previousClipping=gl.localClippingEnabled;
+     try{renderScene.traverse(o=>{if((o.name==="home-self-preview"||o.name==="home-private-screen")&&o.visible){o.visible=false;hidden.push(o);}});
+       const [cx,cz]=local("office",1.55,-2.12);selfCamera.position.set(cx,floor+2.30,cz);selfCamera.lookAt(state.x,floor+eye-.20,state.z);
+       gl.localClippingEnabled=false;gl.setRenderTarget(selfTarget);gl.render(renderScene,selfCamera);
+       const canvas=selfPreviewCanvas.current,ctx=canvas?.getContext("2d");
+       if(canvas&&ctx){gl.readRenderTargetPixels(selfTarget,0,0,320,180,selfPixels);const img=ctx.createImageData(320,180);for(let row=0;row<180;row++)img.data.set(selfPixels.subarray((179-row)*1280,(180-row)*1280),row*1280);ctx.putImageData(img,0,0);}
+     
+     }catch{onSelfPreview(false);selfPreviewActive.current=false;}finally{gl.setRenderTarget(null);gl.localClippingEnabled=previousClipping;hidden.forEach(o=>o.visible=true);}
+   }
+   if(scanRequest!==lastScan.current){lastScan.current=scanRequest;let capture:WorldVisionCapture|null=null;const hidden:THREE.Object3D[]=[];
+    const oldTarget=gl.getRenderTarget(),oldViewport=gl.getViewport(new THREE.Vector4()),oldScissor=gl.getScissor(new THREE.Vector4()),oldScissorTest=gl.getScissorTest();
+    try{if(stop||lying||gl.getContext().isContextLost()||oldTarget!==null)throw Error("Private or unavailable view");
+      renderScene.traverse(o=>{const mediaAllowed=actual==="cinema"&&domesticRef.current.tv&&mirror&&!!video&&movieFrame.current?.element===video&&movieFrame.current.src===video.currentSrc&&hints().some(h=>h.label==="television frame");if((o.name==="home-private-screen"||o.name==="home-self-preview"||o.name==="home-cinema-media"&&!mediaAllowed)&&o.visible){o.visible=false;hidden.push(o);}});
+      if(g.visible){g.visible=false;hidden.push(g);}
+      scanTarget.viewport.set(0,0,480,270);scanTarget.scissorTest=false;gl.setRenderTarget(scanTarget);gl.clear();gl.render(renderScene,eyeCamera);
+      gl.readRenderTargetPixels(scanTarget,0,0,480,270,scanPixels);
+      const c=document.createElement("canvas");c.width=480;c.height=270;const ctx=c.getContext("2d");if(!ctx)throw Error("Capture unavailable");
+      const img=ctx.createImageData(480,270);for(let row=0;row<270;row++)img.data.set(scanPixels.subarray((269-row)*1920,(270-row)*1920),row*1920);ctx.putImageData(img,0,0);
+      const dataUrl=c.toDataURL("image/jpeg",.65);if(!dataUrl.startsWith("data:image/jpeg;base64,")||dataUrl.length>200000)throw Error("Invalid frame");
+      capture={request:scanRequest,dataUrl,width:480,height:270,capturedAtMs:Date.now(),tick:0,surface:"home",sceneHints:hints(),viewpoint:viewpoint()};
+    }catch{/* no physical sensor fallback */}finally{gl.setRenderTarget(oldTarget);gl.setViewport(oldViewport);gl.setScissor(oldScissor);gl.setScissorTest(oldScissorTest);hidden.forEach(o=>o.visible=true);}onScan(scanRequest,capture);
+   }
+ },-1);
+ return <><color attach="background" args={["#b8c3cc"]}/>
+ <group position={[0,floor-.07,0]}><mesh receiveShadow><boxGeometry args={[37,.13,3.35]}/><meshStandardMaterial color="#a78b6c"/></mesh></group>
+ {HOME_ROOMS.map(r=>{const [x,z]=HOME_CENTERS[r];return <group key={r} position={[x,0,z]} rotation={[0,z<0?0:Math.PI,0]}><PersonalRoom scene={r} floor={floor} active={room===r} firstPerson={firstPerson} videoTexture={movieTexture} screenTexture={callTexture??chatTexture.t} selfTexture={room==="office"&&call&&phase.current==="working"?selfTarget.texture:null} steam={steam} spoon={spoon} domestic={domestic}/></group>;})}
+ <group position={[HOME_FRONT[0],floor,0]} rotation={[0,Math.PI/2,0]}><mesh position={[0,1.4,0]}><boxGeometry args={[2.5,2.8,.12]}/><meshStandardMaterial color="#624732"/></mesh><mesh position={[1,1.4,-.10]}><sphereGeometry args={[.07,12,8]}/><meshStandardMaterial color="#d8b974"/></mesh><Html position={[0,3.2,0]} center style={{pointerEvents:"none",whiteSpace:"nowrap",color:"white",background:"#263e48",padding:"3px"}}>FRONT DOOR · WORLD MATRIX</Html></group>
+ <group ref={actor} position={[position.current.x,0,position.current.z]}><group ref={avatarVisual}><EmbodiedAvatar active={firstPerson} clipHeight={()=>eyeCamera.position.y-.30-(avatarVisual.current?.position.y??0)}>{children}</EmbodiedAvatar><group ref={readingBook} visible={false} position={[0,1.10,.55]} rotation={[-.47,0,0]}><mesh><boxGeometry args={[.50,.06,.34]}/><meshStandardMaterial color="#274950"/></mesh><mesh name="home-private-screen" position={[0,.035,0]} rotation={[-Math.PI/2,0,Math.PI]}><planeGeometry args={[.46,.30]}/><meshBasicMaterial map={callTexture??chatTexture.t} toneMapped={false}/></mesh></group></group></group>
+ </>;
+}
+
 function GltfAvatar({
   url,
   lookAt,
@@ -935,6 +1473,7 @@ function GltfAvatar({
   selfStudio,
   mouseTarget = { x: 0, y: 0 },
   mediaDance = false,
+  personalMotion,personalPhase,
 }: {
   url: string;
   lookAt?: { x: number; y: number; z: number };
@@ -961,6 +1500,8 @@ function GltfAvatar({
   selfStudio?: AvatarSelfStudio;
   mouseTarget?: { x: number; y: number };
   mediaDance?: boolean;
+  personalMotion?: React.MutableRefObject<PersonalMotionState>;
+  personalPhase?:PersonalObserved;
 }) {
   const groupRef = useRef<THREE.Group>(null);
   const reducedMusicMotion = useRef(true);
@@ -989,6 +1530,7 @@ function GltfAvatar({
       if (obj.type === "Bone" || /^(root|pelvis|spine|neck|head|jaw|eye|clavicle|upper_arm|forearm|hand|thigh|shin|foot|toe)/i.test(obj.name)) {
         bones[obj.name] = obj;
         bones[obj.name.toLowerCase()] = obj;
+        bones[obj.name.toLowerCase().replace(/[._-]/g,"")] = obj;
       }
 
       if (anyObj.isMesh || anyObj.isSkinnedMesh) {
@@ -1111,10 +1653,39 @@ function GltfAvatar({
   useEffect(() => {lastReview.current={time:0,context:"",request:-1,preference:0};acceptedWardrobe.current=undefined;return restoreStyle;}, [restoreStyle]);
   const appearance=selfStudio?.appearance;
   const appearanceKey=JSON.stringify([appearance??{},selfStudio?.enabled===true]);
-  const studioEnabled = (selfStudio?.enabled === true || !!appearance?.hair || !!appearance?.skin) && !localAtlasUrl;
+  const studioEnabled = (selfStudio?.enabled === true || !!appearance?.hair || !!appearance?.skin) && !localAtlasUrl && !texturePreview && !(selfStudio?.personal&&(isNanoStyle(selfStudio.personal.outfit)||selfStudio.personal.catalogue));
   const studioContext = selfStudio?.context;
   const studioRequest = selfStudio?.request ?? -1;
   const studioPreference = selfStudio?.preference ?? 0;
+  useEffect(()=>{
+    if(!selfStudio||!/(?:\/high\/SarahMemory_AvatarBootstrap\.glb)(?:[?#]|$)/i.test(url)||!selfMaterials.bodyMesh||selfMaterials.bodyMesh.geometry.attributes.position.count!==148419||selfMaterials.bodyMesh.skeleton.bones.length!==68||!prepared.scene.getObjectByName("headfront"))return;
+    return registerSelfPortraitReader(()=>{
+      if(!groupRef.current||gl.getContext().isContextLost()||gl.xr.isPresenting||gl.getRenderTarget()!==null)return null;
+      const resolution=768,target=new THREE.WebGLRenderTarget(resolution,resolution,{depthBuffer:true});
+      const oldViewport=gl.getViewport(new THREE.Vector4()),oldScissor=gl.getScissor(new THREE.Vector4()),oldScissorTest=gl.getScissorTest(),clip=gl.localClippingEnabled;
+      try{
+        const clone=SkeletonUtils.clone(prepared.scene);clone.position.set(0,0,0);clone.rotation.set(0,0,0);clone.scale.set(1,1,1);
+        const scene=new THREE.Scene();scene.background=new THREE.Color("#26353e");scene.add(clone,new THREE.AmbientLight(0xffffff,2.5));const light=new THREE.DirectionalLight(0xffffff,2);light.position.set(2,4,4);scene.add(light);
+        // Evaluate a neutral authored pose on the isolated clone, not the live body.
+        const neutral=prepared.clipsByName.get("r32_breathe");
+        if(neutral){const mixer=new THREE.AnimationMixer(clone);mixer.clipAction(neutral).play();mixer.update(0);}
+        scene.updateMatrixWorld(true);clone.traverse(o=>{if(o instanceof THREE.SkinnedMesh)o.skeleton.update();});
+        const bounds=new THREE.Box3().setFromObject(clone,true),center=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3());if(size.y<.2||size.y>4)return null;
+        const half=Math.max(size.y*.62,size.x*.62),cam=new THREE.OrthographicCamera(-half,half,half,-half,.02,20);
+        cam.position.set(center.x,center.y,center.z+Math.max(size.y,1)*3);cam.lookAt(center);cam.updateMatrixWorld(true);
+        gl.localClippingEnabled=false;target.viewport.set(0,0,resolution,resolution);target.scissorTest=false;gl.setRenderTarget(target);gl.clear();gl.render(scene,cam);
+        const data=new Uint8Array(resolution*resolution*4);gl.readRenderTargetPixels(target,0,0,resolution,resolution,data);
+        // Reject empty, clipped or leg-only reference frames before using diffusion.
+        let minX=resolution,minY=resolution,maxX=-1,maxY=-1,count=0;
+        for(let y=0;y<resolution;y++)for(let x=0;x<resolution;x++){const i=(y*resolution+x)*4;
+          if(Math.abs(data[i]-data[0])+Math.abs(data[i+1]-data[1])+Math.abs(data[i+2]-data[2])>45){minX=Math.min(minX,x);minY=Math.min(minY,y);maxX=Math.max(maxX,x);maxY=Math.max(maxY,y);count++;}}
+        if(count<resolution*resolution*.025||minX<8||minY<8||maxX>resolution-9||maxY>resolution-9||maxY-minY<resolution*.56)return null;
+        const c=document.createElement("canvas");c.width=resolution;c.height=resolution;const ctx=c.getContext("2d");if(!ctx)return null;const img=ctx.createImageData(resolution,resolution);
+        const stride=resolution*4;for(let row=0;row<resolution;row++)img.data.set(data.subarray((resolution-1-row)*stride,(resolution-row)*stride),row*stride);ctx.putImageData(img,0,0);
+        const uri=c.toDataURL("image/png"),bytes=atob(uri.split(",")[1]);if(bytes.length>4_000_000)return null;return new File([Uint8Array.from(bytes,x=>x.charCodeAt(0))],"Sarah-avatar-self-reference.png",{type:"image/png"});
+      }catch{return null;}finally{gl.setRenderTarget(null);gl.setViewport(oldViewport);gl.setScissor(oldScissor);gl.setScissorTest(oldScissorTest);gl.localClippingEnabled=clip;target.dispose();}
+    });
+  },[selfStudio,prepared,gl,url]);
   const studioReport = selfStudio?.onInspection;
   const studioProfile=selfStudio?.wardrobeProfile, studioSaved=selfStudio?.savedRecipe;
   const studioKey=studioContext+":"+(studioProfile||"")+":"+(studioSaved?JSON.stringify(studioSaved):"")+":"+appearanceKey;
@@ -1135,7 +1706,7 @@ function GltfAvatar({
       clips:[...prepared.clipsByName.values()].map(c=>c.name),morphs:Object.keys(mesh.morphTargetDictionary||{}),
       height:1.7,parts:mesh.skeleton.bones.map(b=>b.name)};
     if (localAtlasUrl) {studioReport({status:"Manual atlas override active.",body});return;}
-    if (!studioEnabled || !studioContext) {studioReport({status:"Automatic wardrobe paused; authored texture restored.",body});return;}
+    if (!studioEnabled || !studioContext) {studioReport({status:selfStudio?.personal?.catalogue?"Approved catalogue preview controls the garment atlas.":selfStudio?.personal&&isNanoStyle(selfStudio.personal.outfit)?"Personal nano-material preview controls the garment atlas.":"Automatic wardrobe paused; authored texture restored.",body,reportedHair:appearance?.hair?undefined:"#632740"});return;}
     let cancelled=false;
     let timer:number|undefined;
     const requestChanged=studioRequest!==lastReview.current.request;
@@ -1185,10 +1756,11 @@ function GltfAvatar({
           restoreStyle();for(const [mat] of selfMaterials.maps){mat.map=tex;if(line&&mat.isMeshStandardMaterial){savedEmission.current.set(mat,{map:mat.emissiveMap,color:mat.emissive.clone(),intensity:mat.emissiveIntensity});mat.emissiveMap=line;mat.emissive.set('#ffffff');mat.emissiveIntensity=1.8;}mat.needsUpdate=true;}
           generatedAtlas.current=tex;created.delete(tex);if(line){generatedGlow.current=line;created.delete(line);}
           appliedAppearance.current=appearanceKey;
-          studioReport({status:manualAppearance?'Saved user appearance applied to the active 3D avatar.':'Original hair and skin restored.',body});
+          studioReport({status:manualAppearance?'Saved user appearance applied to the active 3D avatar.':'Original hair and skin restored.',body,reportedHair:appearance?.hair??"#632740"});
           if(appearanceOnly){lastReview.current={time:performance.now(),context:studioKey,request:studioRequest,preference:studioPreference};return;}
         }
         const clone=SkeletonUtils.clone(prepared.scene) as THREE.Group;clone.position.set(0,0,0);clone.rotation.set(0,0,0);clone.scale.set(1,1,1);
+        const layers:THREE.Object3D[]=[];clone.traverse(o=>{if(o.name.startsWith("Sarah_Personal_"))layers.push(o);});layers.forEach(o=>o.removeFromParent());
         clone.traverse(obj=>{const m=obj as THREE.Mesh;if(!m.isMesh)return;const mat=new THREE.MeshBasicMaterial({map:original,side:THREE.DoubleSide,toneMapped:false});inspectionMaterials.push(mat);m.material=mat;m.castShadow=false;m.receiveShadow=false;m.frustumCulled=false;});
         scene.add(clone);scene.updateMatrixWorld(true);
         const box=new THREE.Box3().setFromObject(clone,true);const center=box.getCenter(new THREE.Vector3()), extent=box.getSize(new THREE.Vector3());
@@ -1198,7 +1770,7 @@ function GltfAvatar({
           for(const mat of inspectionMaterials){mat.map=map;mat.needsUpdate=true;}
           camera.position.set(center.x+Math.sin(angle)*4,center.y,center.z+Math.cos(angle)*4);camera.lookAt(center);camera.updateProjectionMatrix();
           const previous=gl.getRenderTarget(),viewport=gl.getViewport(new THREE.Vector4()),scissor=gl.getScissor(new THREE.Vector4()),scissorTest=gl.getScissorTest();
-          try{gl.shadowMap.enabled=false;gl.setRenderTarget(target);gl.setViewport(0,0,256,384);gl.setScissorTest(false);gl.clear();gl.render(scene,camera);const out=new Uint8Array(256*384*4);gl.readRenderTargetPixels(target,0,0,256,384,out);return out;}
+          try{gl.shadowMap.enabled=false;target.viewport.set(0,0,256,384);target.scissorTest=false;gl.setRenderTarget(target);gl.clear();gl.render(scene,camera);const out=new Uint8Array(256*384*4);gl.readRenderTargetPixels(target,0,0,256,384,out);return out;}
           finally{gl.setRenderTarget(previous);gl.setViewport(viewport);gl.setScissor(scissor);gl.setScissorTest(scissorTest);gl.shadowMap.enabled=shadowState;}
         };
         const baseFront=frame(0,original),baseBack=frame(Math.PI,original);
@@ -1244,13 +1816,68 @@ function GltfAvatar({
           if(!manual&&!appearanceOnly){learnedPreference=Math.max(-1,Math.min(1,.75*learnedPreference+.25*preference));styleLearning.current[studioContext]=learnedPreference;}
         }
         lastReview.current={time:performance.now(),context:studioKey,request:studioRequest,preference:studioPreference};
-        studioReport({atlasUrl:generatedDownload.current,learnedPreference,status:winner?(manualAppearance?"User appearance applied with conservative atlas masks.":manual?"User garment and line glow applied.":"Contextual wardrobe self-review passed."):manualAppearance&&appliedAppearance.current===appearanceKey?"User appearance applied; no automatic textile passed review.":"No design passed both self-view checks; current clothing preserved.",body,image,design:winner?.id,recipe:appearanceOnly?undefined:winner?.recipe,reason:winner?`Selected ${studioContext} textile after evaluating front and back renders. Original UVs and mesh remain unchanged; appearance changes are local presentation only.`:"Candidate appearance changes did not meet bounded visual criteria.",candidates});
+        studioReport({reportedHair:!appearance?.hair||appliedAppearance.current===appearanceKey?(appearance?.hair??"#632740"):undefined,reportedGarment:winner&&!appearanceOnly?"#"+winner.recipe.rgb.map(v=>Math.round(v).toString(16).padStart(2,"0")).join(""):undefined,atlasUrl:generatedDownload.current,learnedPreference,status:winner?(manualAppearance?"User appearance applied with conservative atlas masks.":manual?"User garment and line glow applied.":"Contextual wardrobe self-review passed."):manualAppearance&&appliedAppearance.current===appearanceKey?"User appearance applied; no automatic textile passed review.":"No design passed both self-view checks; current clothing preserved.",body,image,design:winner?.id,recipe:appearanceOnly?undefined:winner?.recipe,reason:winner?`Selected ${studioContext} textile after evaluating front and back renders. Original UVs and mesh remain unchanged; appearance changes are local presentation only.`:"Candidate appearance changes did not meet bounded visual criteria.",candidates});
       } catch (error) {if(!cancelled)studioReport({status:`${manualAppearance&&appliedAppearance.current===appearanceKey?"User appearance applied; optional self-review unavailable":"Self-review unavailable"}: ${error instanceof Error?error.message:"unknown error"}`,body});}
       finally {for(const t of created)t.dispose();for(const m of inspectionMaterials)m.dispose();target.dispose();}
     };
     timer=window.setTimeout(()=>void run(),delay);
     return()=>{cancelled=true;if(timer!==undefined)window.clearTimeout(timer);};
   },[prepared,selfMaterials,gl,gltf.parser,studioEnabled,studioContext,studioRequest,studioPreference,studioReport,localAtlasUrl,restoreStyle,studioProfile,studioSaved,studioKey,appearanceKey,selfStudio?.enabled]);
+
+  const personal=selfStudio?.personal,reportPersonal=selfStudio?.onPersonalInspection;
+  const soleIndices=useMemo(()=>{const p=selfMaterials.bodyMesh?.geometry.attributes.position;if(!p)return [];const ids:number[]=[];for(let i=0;i<p.count;i+=3)if(p.getY(i)<.035)ids.push(i);return ids.filter((_,i)=>i%Math.max(1,Math.ceil(ids.length/96))===0);},[selfMaterials]);
+  useEffect(()=>{
+    if(!personal||!reportPersonal||localAtlasUrl)return;
+    const body=selfMaterials.bodyMesh,marker=selfMaterials.marker;
+    const report=(status:string,ready:boolean,dimensions?:ReturnType<typeof measurePersonalBody>)=>reportPersonal({outfit:personal.outfit,glasses:personal.glasses,shoes:personal.shoes,status,ready,dimensions,catalogue:ready?personal.catalogue:undefined,hairstyle:ready?personal.hairstyle:undefined,accessories:ready?personal.accessories:undefined});
+    if(!body?.parent||!/\/high\/SarahMemory_AvatarBootstrap\.glb(?:[?#]|$)/i.test(url)||marker?.schema!=="SarahMemory.avatar.body.v1"||marker.sourceSha256!=="bfa25561ba79bb10d809bf8b7952833d520bca70747ef37f5a873a64e7466f18"||marker.maskTexture!==3||marker.atlasWidth!==2048||marker.atlasHeight!==2048||body.skeleton.bones.length!==68){
+      report("Select the installed high-detail Sarah body for fitted garment previews.",false);return;
+    }
+    let active=true;const parts:THREE.SkinnedMesh[]=[];
+    let nanoTexture:THREE.CanvasTexture|undefined;let hairGeometry:THREE.BufferGeometry|undefined;const originalGeometry=body.geometry;
+    const previous=new Map<THREE.MeshStandardMaterial,{map:THREE.Texture|null;normal:THREE.Texture|null;rough:THREE.Texture|null;metal:THREE.Texture|null;emission:THREE.Texture|null;color:THREE.Color;roughness:number;metalness:number;intensity:number}>();
+    const clear=()=>{if(hairGeometry){body.geometry=originalGeometry;hairGeometry.dispose();hairGeometry=undefined;}for(const [mat,old] of previous){mat.map=old.map;mat.normalMap=old.normal;mat.roughnessMap=old.rough;mat.metalnessMap=old.metal;mat.emissiveMap=old.emission;mat.emissive?.copy(old.color);mat.roughness=old.roughness;mat.metalness=old.metalness;mat.emissiveIntensity=old.intensity;mat.needsUpdate=true;}previous.clear();nanoTexture?.dispose();nanoTexture=undefined;for(const part of parts.splice(0)){part.removeFromParent();part.geometry.dispose();(part.material as THREE.Material).dispose();}};
+    const run=async()=>{try{
+      const dimensions=measurePersonalBody(body.geometry.attributes.position);
+      const look=getLook(personal.catalogue);
+      const read=(tex:THREE.Texture)=>{const image=tex.image as CanvasImageSource&{width:number;height:number};if(image.width!==2048||image.height!==2048)throw Error("Texture dimensions mismatch");const c=document.createElement("canvas");c.width=2048;c.height=2048;const ctx=c.getContext("2d",{willReadFrequently:true});if(!ctx)throw Error("Atlas unavailable");ctx.drawImage(image,0,0);return ctx.getImageData(0,0,2048,2048).data;};
+      if(look||isNanoStyle(personal.outfit)){
+        const mask=await gltf.parser.getDependency("texture",3) as THREE.Texture;if(!active)return;
+        const original=[...selfMaterials.maps.values()][0];if(!original||!mask)throw Error("Nano material atlas missing");
+        const garmentColor=selfStudio?.savedRecipe?"#"+selfStudio.savedRecipe.rgb.map(v=>Math.round(THREE.MathUtils.clamp(v,0,255)).toString(16).padStart(2,"0")).join(""):undefined;
+        const base=read(original),mapped=read(mask),colored=look?catalogueWardrobePixels(base,mapped,look,selfStudio?.appearance??{}):nanoSuitPixels(base,mapped,personal.outfit as Parameters<typeof nanoSuitPixels>[2],selfStudio?.appearance??{},garmentColor);
+        const pixels=makeAvatarAppearancePixels(base,mapped,colored,selfStudio?.appearance??{}).pixels;
+        const c=document.createElement("canvas");c.width=2048;c.height=2048;c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(pixels),2048,2048),0,0);
+        nanoTexture=new THREE.CanvasTexture(c);nanoTexture.colorSpace=original.colorSpace;nanoTexture.flipY=original.flipY;nanoTexture.wrapS=original.wrapS;nanoTexture.wrapT=original.wrapT;
+        for(const [mat] of selfMaterials.maps){previous.set(mat,{map:mat.map,normal:mat.normalMap,rough:mat.roughnessMap,metal:mat.metalnessMap,emission:mat.emissiveMap,color:mat.emissive?.clone()??new THREE.Color(0),roughness:mat.roughness,metalness:mat.metalness,intensity:mat.emissiveIntensity});mat.map=nanoTexture;mat.normalMap=null;mat.roughnessMap=null;mat.metalnessMap=null;mat.emissiveMap=null;mat.emissive?.set("#000000");mat.emissiveIntensity=0;mat.roughness=.84;mat.metalness=0;mat.needsUpdate=true;}
+        if(look?.hem){const skirt=personalSkin(body,personalSkirtGeometry(body,"dress",look),"#ffffff","catalogue-skirt");(skirt.material as THREE.MeshStandardMaterial).vertexColors=true;parts.push(skirt);}
+        if(look&&(["coat","jumpsuit"].includes(look.cut)||look.cut==="trousers"&&!["look-14","look-21","look-22","look-39"].includes(look.id)||["look-06","look-10","look-18"].includes(look.id))){parts.push(personalSkin(body,personalUpperGeometry(body,mapped,"business",mask.flipY,true),look.primary,"catalogue-upper"));}
+      }else if(personal.outfit!=="default"){
+        const color=personal.outfit==="dress"?"#854c79":personal.outfit==="business"?"#23384f":"#3d9794";
+        if(personal.outfit==="dress"||personal.outfit==="business"){
+          const mask=await gltf.parser.getDependency("texture",3) as THREE.Texture;
+          if(!active)return;
+          const image=mask.image as CanvasImageSource & {width:number;height:number};
+          if(image.width!==2048||image.height!==2048)throw Error("Mask size mismatch");
+          const canvas=document.createElement("canvas");canvas.width=2048;canvas.height=2048;
+          const ctx=canvas.getContext("2d",{willReadFrequently:true});if(!ctx)throw Error("Garment mask unavailable");
+          ctx.drawImage(image,0,0);parts.push(personalSkin(body,personalUpperGeometry(body,ctx.getImageData(0,0,2048,2048).data,personal.outfit,mask.flipY),color,"upper"));
+        }
+        if(personal.outfit!=="business")parts.push(personalSkin(body,personalSkirtGeometry(body,personal.outfit),color,"skirt"));
+      }
+      if(personal.hairstyle&&getHair(personal.hairstyle)){
+        const mask=await gltf.parser.getDependency("texture",3) as THREE.Texture;if(!active)return;
+        const original=[...selfMaterials.maps.values()][0];if(!original)throw Error("Hair source atlas unavailable");
+        hairGeometry=catalogueHairGeometry(body,read(original),read(mask),personal.hairstyle,original.flipY);body.geometry=hairGeometry;
+      }
+      catalogueAccessories(body,personal.accessories??[],parts);
+      if(personal.glasses&&!personal.accessories?.includes("accessory-13"))personalEyewear(body).forEach((g,i)=>parts.push(personalSkin(body,g,"#322b30","glasses"+i)));
+      if(personal.shoes==="contrast"){const shoes=personalSkin(body,personalFootwear(body),"#ffffff","footwear");(shoes.material as THREE.MeshStandardMaterial).vertexColors=true;parts.push(shoes);}
+      if(active)report(look||personal.hairstyle||personal.accessories?.length?"Approved reference-based 3D preview applied; live motion fit not independently verified.":isNanoStyle(personal.outfit)?"Reversible opaque nano-material preview applied; baked geometry retained.":personal.outfit==="default"&&!personal.glasses&&personal.shoes!=="contrast"?"Original installed body measured.":"Removable fitted preview attached; original suit retained underneath. Animation fit not independently verified.",true,dimensions);
+    }catch(e){clear();if(active)report("Personal preview unavailable: "+(e instanceof Error?e.message:"fit check failed"),false);}};
+    void run();return()=>{active=false;clear();};
+  },[prepared,selfMaterials,gltf.parser,url,worldHeight,localAtlasUrl,personal?.outfit,personal?.catalogue,personal?.hairstyle,JSON.stringify(personal?.accessories??[]),personal?.glasses,personal?.shoes,reportPersonal,selfStudio?.appearance,selfStudio?.savedRecipe]);
+
 
   // Optional user-selected atlas for compatible UVs. Cloned materials only;
   // original GLB textures and cached shared material objects are never mutated.
@@ -1283,10 +1910,12 @@ function GltfAvatar({
     ([...BODY_MOTION_CLIPS,"R32_Breathe","R32_Nod","R32_LookAround","R32_HandFlex","R32_Stretch"] as string[]).includes(selfStudio.motion)
     ? clipNames.find(n=>n===selfStudio.motion) : undefined;
   const rideClip = riding && prepared.clipsByName.has("r35_ride") ? "R35_Ride" : undefined;
-  const selectedClip = rideClip || manualMotion || hintedClip || selectAvatarClip(clipNames, coreBase ? {} : {pose, gesture, speaking, listening, thinking, expression, currentAction});
+  const waveClip=selfStudio?.gestureRequest&&personalPhase!=="walking"&&personalPhase!=="sleeping"&&personalPhase!=="paused"&&pose!=="walk"&&gesture!=="walk"&&embodiment?.motion?.context!=="paused"&&!riding&&!document.hidden&&!window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ?clipNames.find(n=>n==="Wave_One_Hand")??clipNames.find(n=>n==="Big_Wave_Hello"):undefined;
+  const selectedClip = waveClip || (personalMotion&&personalPhase==="walking"?clipNames.find(n=>n==="Walking"):undefined) || rideClip || manualMotion || (personalMotion?clipNames.find(n=>n==="R32_Breathe"):undefined) || hintedClip || selectAvatarClip(clipNames, coreBase ? {} : {pose, gesture, speaking, listening, thinking, expression, currentAction});
   const activeAction = useRef<THREE.AnimationAction | null>(null);
   const [activeClipName, setActiveClipName] = useState("");
-  const hintedPlanId=!manualMotion&&hintedClip?embodiment?.motion?.id:undefined;
+  const hintedPlanId=!waveClip&&!manualMotion&&hintedClip?embodiment?.motion?.id:undefined;
   useEffect(() => {
     const mixer = prepared.mixer;
     const clip = selectedClip && prepared.clipsByName.get(selectedClip.toLowerCase());
@@ -1310,6 +1939,7 @@ function GltfAvatar({
     mixer.update(0); // apply initial authored pose before the next frame
     const finished = (event: {action: THREE.AnimationAction}) => {
       if (event.action !== activeAction.current) return;
+      if(waveClip&&selfStudio?.gestureRequest)selfStudio.onGestureComplete?.(selfStudio.gestureRequest);
       const idle = selectAvatarClip((gltf.animations || []).map(c => c.name), {});
       const next = idle && prepared.clipsByName.get(idle.toLowerCase());
       if (next && next !== clip) play(next, false);
@@ -1317,7 +1947,7 @@ function GltfAvatar({
     };
     mixer.addEventListener("finished", finished);
     return () => { mixer.removeEventListener("finished", finished); };
-  }, [prepared, selectedClip, gltf.animations, hintedPlanId, manualMotion, rideClip, selfStudio?.motionRequest]);
+  }, [prepared, selectedClip, gltf.animations, hintedPlanId, waveClip?undefined:manualMotion, rideClip, waveClip?undefined:selfStudio?.motionRequest,waveClip,selfStudio?.gestureRequest]);
   useEffect(() => () => { activeAction.current = null; }, [prepared]);
   useEffect(() => {
     onRigStatus?.({riderSupported:prepared.clipsByName.has("r35_ride"),assetUrl:url,clip: activeClipName, clips: prepared.clipsByName.size, morphs: prepared.morphs,
@@ -1347,13 +1977,14 @@ function GltfAvatar({
   const portraitControls=useThree(state=>state.controls) as unknown as ({target:THREE.Vector3;update:()=>void;saveState?:()=>void;addEventListener:(type:"start",listener:()=>void)=>void;removeEventListener:(type:"start",listener:()=>void)=>void})|null;
   const portraitSize=useThree(state=>state.size);
   const portraitManual=useRef(false);
-  useLayoutEffect(()=>{portraitManual.current=false;},[url,worldHeight]);
+  useLayoutEffect(()=>{portraitManual.current=false;},[url,worldHeight,Boolean(personalMotion)]);
   useEffect(()=>{if(worldHeight||!portraitControls)return;const mark=()=>{portraitManual.current=true;};portraitControls.addEventListener("start",mark);return()=>portraitControls.removeEventListener("start",mark);},[portraitControls,worldHeight]);
   useLayoutEffect(()=>{
     if(worldHeight||portraitManual.current||!(portraitCamera instanceof THREE.PerspectiveCamera)||!portraitControls||!portraitSize.width||!portraitSize.height)return;
     const frame=avatarPortraitFrame(fit.height*fit.scale,fit.width*fit.scale,fit.depth*fit.scale,avatarOffsetY,portraitSize.width/portraitSize.height,portraitCamera.fov);
+    if(personalMotion)return;/* home camera owns follow */
     portraitCamera.position.set(0,frame.target,frame.distance);portraitControls.target.set(0,frame.target,0);portraitCamera.lookAt(portraitControls.target);portraitCamera.updateProjectionMatrix();portraitControls.update();portraitControls.saveState?.();
-  },[url,worldHeight,portraitCamera,portraitControls,portraitSize.width,portraitSize.height,fit,avatarOffsetY]);
+  },[url,worldHeight,portraitCamera,portraitControls,portraitSize.width,portraitSize.height,fit,avatarOffsetY,personalMotion]);
 
   const setMorph = useCallback(
     (name: string, value: number) => {
@@ -1387,7 +2018,7 @@ function GltfAvatar({
 
   const bone = useCallback((...names: string[]) => {
     for (const name of names) {
-      const found = prepared.bones[name] || prepared.bones[name.toLowerCase()];
+      const found = prepared.bones[name] || prepared.bones[name.toLowerCase()] || prepared.bones[name.toLowerCase().replace(/[._-]/g,"")];
       if (found) return found;
     }
     return null;
@@ -1405,13 +2036,13 @@ function GltfAvatar({
     const bounded = (value: unknown, limit: number) => typeof value === "number" && Number.isFinite(value) ? THREE.MathUtils.clamp(value, -limit, limit) : 0;
     const authoredMotion = Boolean(activeAction.current && prepared.mixer);
     const mediaState=useSarahStore.getState();
-    const dance=(!live?.motion||live.motion.context==="idle"||live.motion.context==="rest")&&mediaDance&&mediaState.mediaMusicPlaying&&!mediaState.isTyping&&!speaking&&!listening&&!thinking&&!riding&&(pose==="stand"||pose==="idle")&&gesture==="none"&&!manualMotion&&!rideClip&&!document.hidden&&!reducedMusicMotion.current;
+    const dance=(!live?.motion||live.motion.context==="idle"||live.motion.context==="rest")&&mediaDance&&mediaState.mediaMusicPlaying&&!mediaState.isTyping&&!speaking&&!listening&&!thinking&&!riding&&(pose==="stand"||pose==="idle")&&gesture==="none"&&!waveClip&&!manualMotion&&!rideClip&&!document.hidden&&!reducedMusicMotion.current;
     const rhythm=getMediaMusicRhythm();
     const bpm=rhythm&&rhythm.bpm>=50&&rhythm.bpm<=200&&performance.now()-rhythm.beatAt<5000?rhythm.bpm:0;
     const phase=bpm&&rhythm?.beatAt ? (performance.now()-rhythm.beatAt)/1000*bpm/60*Math.PI*2 : t*2.4;
     const danceStrength=dance?(bpm?Math.min(1,.35+(rhythm?.energy||0)):0.45):0;
     const danceOffsets = () => {
-      if(!danceStrength)return;
+      if(!danceStrength||personalMotion)return;
       const pulse=Math.sin(phase*.5)*danceStrength;
       const nod=Math.cos(phase)*danceStrength;
       const entries:[THREE.Object3D|null,number,number][]=[
@@ -1470,8 +2101,8 @@ function GltfAvatar({
     const thermalFrown = live?.thermal?.execution_authority === false && live.thermal.visual_cue === "thermal_concern" ? (live.thermal.status === "hot" ? 0.35 : 0.16) : 0;
     const frown = Math.max(thermalFrown, /sad|worried|concerned|frustrated|angry|anger/i.test(expression) ? 0.58 : 0);
     const brows = listening || thinking || /thinking|pondering|wondering|surprise/i.test(expression) ? 0.42 : 0.07;
-    setMorphAny(["Blink_L", "blinkLeft", "Blink.Left"], blinkLeft);
-    setMorphAny(["Blink_R", "blinkRight", "Blink.Right"], blinkRight);
+    setMorphAny(["Blink_L", "blinkLeft", "Blink.Left"], ["sleeping","resting"].includes(personalMotion?.current.phase??"")?1:blinkLeft);
+    setMorphAny(["Blink_R", "blinkRight", "Blink.Right"], ["sleeping","resting"].includes(personalMotion?.current.phase??"")?1:blinkRight);
     setMorphAny(["BlinkBoth", "Blink", "EyesClosed"], Math.min(blinkLeft, blinkRight) * 0.35);
     setMorphAny(["JawOpen", "jawOpen", "MouthOpen"], jaw);
     setMorphAny(["Smile", "MouthSmile"], smile);
@@ -1483,8 +2114,48 @@ function GltfAvatar({
     // CORE-owned additive visual motion over the authored base pose. The original
     // quaternions are restored on the next frame; no accumulating rotation drift.
     if (authoredMotion) {
+      const pm=personalMotion?.current, group=groupRef.current;
+      if(pm&&group){
+        // Presentation-only pose correction, reapplied after the authored mixer.
+        // Direction targets are in avatar space and transformed into each parent frame.
+        const blend=pm.blend, seated=["sitting","reading","watching","eating","working"].includes(pm.phase);
+        if(blend>0&&seated)group.position.y=avatarOffsetY-.30*blend;
+        group.updateWorldMatrix(true,true);
+        const aim=(name:string,end:string,dir:THREE.Vector3)=>{
+          const j=bone(name),tip=bone(end);if(!j?.parent||!tip)return;
+          group.updateWorldMatrix(true,true);
+          const from=tip.getWorldPosition(new THREE.Vector3()).sub(j.getWorldPosition(new THREE.Vector3())).normalize();
+          const parentQ=j.parent.getWorldQuaternion(new THREE.Quaternion());
+          const to=dir.clone().applyQuaternion(group.getWorldQuaternion(new THREE.Quaternion())).normalize();
+          const rot=new THREE.Quaternion().setFromUnitVectors(from,to);
+          if(!additive.has(j))additive.set(j,j.quaternion.clone());
+          const local=parentQ.clone().invert().multiply(rot).multiply(parentQ);
+          j.quaternion.premultiply(new THREE.Quaternion().slerp(local,blend)).normalize();
+        };
+        if(blend>.001&&["sleeping","resting"].includes(pm.phase)){for(const side of ["L","R"]){const x=side==="L"?1:-1;aim("upper_arm"+side,"forearm"+side,new THREE.Vector3(x*.12,-1,.05));aim("forearm"+side,"hand"+side,new THREE.Vector3(x*.07,-1,.08));aim("thigh"+side,"shin"+side,new THREE.Vector3(x*.08,-1,0));aim("shin"+side,"foot"+side,new THREE.Vector3(0,-1,0));}}else if(blend>.001&&seated){for(const side of ["L","R"]){const x=side==="L"?1:-1;
+          const watching=pm.phase==="watching",shift=watching?Math.sin(pm.time*.13)*.09:0;
+          aim("thigh"+side,"shin"+side,new THREE.Vector3(x*.13+shift,-.12,1));
+          aim("shin"+side,"foot"+side,new THREE.Vector3(0,-1,.05));
+          if(!waveClip){const relax=watching?.5+.5*Math.sin(pm.time*.19+ (side==="R"?1.5:0)):0;
+          aim("upper_arm"+side,"forearm"+side,new THREE.Vector3(x*(.24+.15*relax),-1,.36-.20*relax));
+          aim("forearm"+side,"hand"+side,new THREE.Vector3(-x*.12,-.2-.64*relax,1-.57*relax));}}
+        }else if(!waveClip&&blend>.001&&(["cooking","working","refrigerator","closing_refrigerator","checking_stove","opening_window","closing_window","adjusting_lighting","arranging_plants","gathering_ingredients"].includes(pm.phase))){
+          for(const side of ["L","R"]){const x=side==="L"?1:-1,stir=pm.phase==="cooking"&&side==="R"?Math.sin(pm.time*4)*.20:0;
+            aim("upper_arm"+side,"forearm"+side,new THREE.Vector3(x*.10,-1,.6));
+            aim("forearm"+side,"hand"+side,new THREE.Vector3(-x*.32+stir,-.15,1));}
+        }
+        const grip=pm.phase==="cooking"?Math.min(.65,virtualGrip(.075,.45,3).force/3):pm.phase==="working"?.18:pm.phase==="reading"?.35:["cooking","opening_window","closing_window","refrigerator","closing_refrigerator","gathering_ingredients","eating"].includes(pm.phase)?.48:0;
+        if(!waveClip&&grip>0&&blend>.01)for(const side of ["L","R"])for(const finger of ["f_index","f_middle","f_ring","f_pinky","thumb"])for(const segment of ["01","02","03"]){
+          const joint=bone(finger+"."+segment+"."+side);if(!joint)continue;
+          if(!additive.has(joint))additive.set(joint,joint.quaternion.clone());
+          const typing=pm.phase==="working"?.45+.55*Math.abs(Math.sin(pm.time*7+Number(segment)*.7+(side==="L"?0:1))):1;
+          joint.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0),grip*blend*typing*(side==="L"?1:-1))).normalize();
+        }
+        if(seated&&blend>.01){group.updateWorldMatrix(true,true);const hip=bone("thighL");if(hip){const y=hip.getWorldPosition(new THREE.Vector3()).y;group.position.y+=THREE.MathUtils.clamp(avatarOffsetY+1.04-y,-.9,.5)*blend;}}
+        return;
+      }
       const motion = live?.motion;
-      if (!rideClip && !manualMotion && motion && pose === "stand" && gesture === "none" && motion.context !== "paused") {
+      if (!rideClip && !manualMotion && !waveClip && motion && pose === "stand" && gesture === "none" && motion.context !== "paused") {
         const elapsed = bounded(motion.elapsed, 30) + packetAge;
         const duration = Math.max(0.5, bounded(motion.duration, 8));
         const phase = THREE.MathUtils.clamp(elapsed / duration, 0, 1);
@@ -1653,7 +2324,7 @@ function GltfAvatar({
           <primitive object={prepared.stageScene} position={[-fit.center.x, -fit.bottomY, -fit.center.z]} />
         </group>
       )}
-      <group ref={groupRef} position={[0, avatarOffsetY, 0]} scale={fit.scale}>
+      <group ref={groupRef} name={selfStudio?"sarah-primary-avatar":undefined} position={[0, avatarOffsetY, 0]} scale={selfStudio&&selfMaterials.marker?.schema==="SarahMemory.avatar.body.v1"&&selfMaterials.bodyMesh?.geometry.attributes.position.count===148419&&selfMaterials.bodyMesh.skeleton.bones.length===68?[fit.scale*(selfStudio.appearance?.figureWidth??1),fit.scale,fit.scale*(selfStudio.appearance?.figureDepth??1)]:fit.scale}>
         <primitive object={prepared.scene} position={[-fit.center.x, -fit.bottomY, -fit.center.z]} />
       </group>
     </>
@@ -1777,10 +2448,15 @@ function bindViewportWheel(canvas:HTMLCanvasElement,camera:THREE.Camera,controls
     finish();
   };
 }
-function ViewportOrbitControls({world=false,mesh,pan}:{world?:boolean;mesh:boolean;pan:boolean}) {
+function ViewportOrbitControls({world=false,mesh,pan,focusRequest,focusPoint}:{world?:boolean;mesh:boolean;pan:boolean;focusRequest?:number;focusPoint?:()=>{target:THREE.Vector3;yaw:number}}) {
   const gl=useThree(state=>state.gl),camera=useThree(state=>state.camera),invalidate=useThree(state=>state.invalidate);
   const controls=useThree(state=>state.controls) as unknown as ViewportZoomControls|null;
   const target=useMemo<[number,number,number]|undefined>(()=>world?[0,0,0]:mesh?undefined:[0,-.22,0],[world,mesh]);
+  const lastFocus=useRef(0);
+  useEffect(()=>{if(!controls||!focusRequest||focusRequest===lastFocus.current||!focusPoint)return;
+    lastFocus.current=focusRequest;const p=focusPoint();controls.dispatchEvent({type:"start"});controls.target.copy(p.target);
+    camera.position.copy(p.target).add(new THREE.Vector3(Math.sin(p.yaw)*1.7,.10,Math.cos(p.yaw)*1.7));controls.update();controls.dispatchEvent({type:"end"});invalidate();
+  },[focusRequest,controls,camera,invalidate,focusPoint]);
   useLayoutEffect(()=>{
     if(!controls)return;
     return bindViewportWheel(gl.domElement,camera,controls,invalidate);
@@ -1790,7 +2466,7 @@ function ViewportOrbitControls({world=false,mesh,pan}:{world?:boolean;mesh:boole
     domElement={gl.domElement}
     enablePan={pan}
     enableZoom={true}
-    minDistance={world?2:mesh?1.4:2.45}
+    minDistance={world?2:mesh?.30:2.45}
     maxDistance={world?350:mesh?40:8}
     enableRotate={mesh}
     maxPolarAngle={world?Math.PI*.48:Math.PI}
@@ -2100,17 +2776,18 @@ function WorldVisionCockpit({stats,selection,inspectTerrain,onMode,onClear,onAsk
    <p className="tabular-nums">{vision?worldVisionHeading(vision.yaw)+" · X "+vision.eye.x.toFixed(1)+" / Y "+vision.eye.y.toFixed(1)+" / Z "+vision.eye.z.toFixed(1):"Waiting for eye telemetry"} · Tick {obs?.tick??"—"}</p>
    <div className="pointer-events-auto mt-1 flex max-w-full gap-1 overflow-x-auto">
     <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2" aria-pressed={inspectTerrain} onClick={onMode}>{inspectTerrain?"Inspect terrain":"Travel on terrain"}</button>
-    <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2 disabled:opacity-50" disabled={busy||!localScan} onClick={onScan}>{busy?"Scanning…":"SOBJE scan"}</button>
+    <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2 disabled:opacity-50" disabled={busy||!localScan} onClick={onScan}>{busy?"Scanning…":"Scan now"}</button>
     <button type="button" className="min-h-11 shrink-0 rounded border border-cyan-500/50 px-2" aria-expanded={showSystem} onClick={()=>setShowSystem(v=>!v)}>World telemetry</button>
    </div>
+   {localScan&&<p className="mt-1 text-cyan-100/65">Automatic local SOBJE survey of new viewpoints; manual scanning remains available.</p>}
    {showSystem&&<div className="grid grid-cols-2 gap-x-3 gap-y-1 pt-1">
     {metric("Census / scene",`${obs?.citizens??"—"} / ${obs?.observed??"—"}`)}{metric("Travel / wait",`${obs?.traveling??"—"} / ${obs?.waiting??"—"}`)}
     {metric("Food / ore",`${obs?.ecosystem?.food??"—"} / ${obs?.ecosystem?.ore??"—"}`)}{metric("World status",obs?(obs.worldPaused?"Paused":"Scene active"):"Not observed")}
-    {metric("Live goal",stats?.primaryGoal??"Not observed")}{metric("Weather",obs?.weather??"Not observed")}
+    {metric("Owned civilian cars",stats?.embodiment?.cars??"—")}{metric("Live goal",stats?.primaryGoal??"Not observed")}{metric("Weather",obs?.weather??"Not observed")}
     <div className="col-span-2 space-y-1 border-t border-cyan-500/30 pt-1">
      {env&&<><p>District {WORLD_ZONES[env.zone-1]?.name} · food {env.food} · unmet rations {env.shortages}</p>
       <p>Road traffic: {env.traffic.moving}/{env.traffic.drivers} moving · {env.traffic.longWait} prolonged waits · {env.traffic.reroutes} detours</p>
-      <p>Leviathan: zone {env.patrol.zone} → {env.patrol.target||"next"} · {env.patrol.visited.length}/25 reached · {env.patrol.rounds} circuits</p></>}
+      <p>Leviathan: zone {env.patrol.zone} → {env.patrol.target||"next"} · {env.patrol.visited.length}/49 reached · {env.patrol.rounds} circuits</p></>}
      <div className="flex flex-wrap gap-1">
       <button type="button" className="min-h-10 rounded border border-cyan-500/50 px-2" onClick={()=>onQuestion("Describe the selected environment")}>Ask Sarah about environment</button>
       <button type="button" disabled={!env||obs?.worldPaused||obs?.avatarPaused} className="min-h-10 rounded border border-cyan-500/50 px-2 disabled:opacity-50" onClick={()=>env&&onTravel("investigate:"+env.zone)}>Investigate district</button>
@@ -2184,7 +2861,8 @@ function WorldVisionCockpit({stats,selection,inspectTerrain,onMode,onClear,onAsk
       <img src={scan.capture.dataUrl} alt="Captured synthetic first-person view" className="block h-auto w-full"/>
       {scan.result.targets.map(t=><div key={t.id} className="pointer-events-none absolute border border-cyan-300 text-[9px] text-white" style={{left:`${t.bbox[0]*100}%`,top:`${t.bbox[1]*100}%`,width:`${(t.bbox[2]-t.bbox[0])*100}%`,height:`${(t.bbox[3]-t.bbox[1])*100}%`}}><span className="bg-slate-950/90 px-0.5">{t.id}</span></div>)}
      </div>
-     {scan.result.targets.length?scan.result.targets.map(t=><p key={t.id}>{t.id} · {t.label} · {t.color}{t.confidence!==null?` · ${Math.round(t.confidence*100)}%`:""}</p>):<p>No qualifying regions found in this frame.</p>}
+     {scan.result.targets.length?scan.result.targets.map(t=>{const hints=scan.result!.method==="pixel_regions"?sceneHintsForRegion(t.bbox,scan.capture?.sceneHints??[]):[];return <p key={t.id}>{t.id} · {t.label} · {t.color}{t.confidence!==null?` · ${Math.round(t.confidence*100)}%`:""}{hints.length>0&&<span className="block text-cyan-200">Scene geometry candidates: {hints.join(", ")}</span>}</p>}):<p>No qualifying regions found in this frame.</p>}
+     {Boolean(scan.capture.sceneHints?.length)&&<p className="text-cyan-100/65">Geometry candidates come from the captured virtual viewpoint and approximate scene bounds, not pixel-model recognition. Unmatched regions remain unclassified.</p>}
      <p className="break-all text-cyan-100/60">Ledger {scan.result.audit_id} · no learning or physical authority.</p>
     </>}
    </section>}
@@ -2192,7 +2870,7 @@ function WorldVisionCockpit({stats,selection,inspectTerrain,onMode,onClear,onAsk
  </div>;
 }
 
-export function Avatar3D({ speaking = false, listening = false, expression = "neutral", spec, selfStudio, clientGraphics, onGraphicsLost, onUse2D }: Avatar3DProps) {
+export function Avatar3D({ speaking = false, listening = false, expression = "neutral", spec, selfStudio, clientGraphics, onGraphicsLost, onUse2D, onHomeExit, onHomeEnter }: Avatar3DProps) {
   const { avatarSpeaking, speechCues, speechStartTime, avatarPose, setAvatarPose, triggerWave } = useSarahStore();
   const [worldResolution,setWorldResolution]=useState<WorldResolutionMode>(()=>clientGraphics?.resolution??"quality");
   const [worldAdaptive,setWorldAdaptive]=useState(true);
@@ -2202,7 +2880,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   const [worldMenu,setWorldMenu]=useState(false),[worldLabels,setWorldLabels]=useState(false);
   const [worldTransferTarget,setWorldTransferTarget]=useState("");
   const [randomTronDrills,setRandomTronDrills]=useState(false);
-  const [worldTab,setWorldTab]=useState<"controls"|"travel"|"graphics"|"population"|"stats"|"economy"|"utilities"|"learning"|"social"|"computer"|"audio"|"quests"|"government"|"architecture"|"retirement"|"inspect"|"help">("controls");
+  const [worldTab,setWorldTab]=useState<"controls"|"travel"|"graphics"|"population"|"stats"|"economy"|"utilities"|"learning"|"social"|"computer"|"audio"|"quests"|"government"|"architecture"|"retirement"|"inspect"|"help"|"conversation">("controls");
   const [worldCutaway,setWorldCutaway]=useState("");
   const [worldFirstPerson,setWorldFirstPerson]=useState(false),worldVisionYaw=useRef(0);
   // Session-local, explicitly selected display experimentation. No persistence or authority.
@@ -2222,21 +2900,31 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   const [visionInspectTerrain,setVisionInspectTerrain]=useState(true);
   const [visionScanRequest,setVisionScanRequest]=useState(0),[visionScan,setVisionScan]=useState<CockpitScan>({status:""}),[visionBusy,setVisionBusy]=useState(false);
   const visionCounter=useRef(0),visionPending=useRef(0),visionAbort=useRef<AbortController|null>(null),visionTimer=useRef<number|undefined>(undefined);
+  const surveyTracker=useRef(new WorldSurveyTracker()),homeSurveyTracker=useRef(new WorldSurveyTracker()),surveyPending=useRef<string|null>(null),surveySurface=useRef<"home"|"world">("world");
   const cancelVisionScan=useCallback(()=>{
+    if(surveyPending.current){(surveySurface.current==="home"?homeSurveyTracker:surveyTracker).current.finish(surveyPending.current,false);surveyPending.current=null;}
     worldObservationChannel.clearVisionReceipt();visionPending.current=0;visionAbort.current?.abort();visionAbort.current=null;
     if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);
     visionTimer.current=undefined;setVisionBusy(false);setVisionScan({status:""});
   },[]);
   let localVisionScan=false;try{localVisionScan=typeof window!=="undefined"&&isLocalWorldHardwareOrigin(getApiBase(),window.location.href);}catch{/* no local authorization inferred */}
-  const requestVisionScan=()=>{
-    if(!localVisionScan||visionPending.current||document.hidden)return;
+  const requestVisionScan=useCallback((surveyKey?:string,surface:"world"|"home"="world")=>{
+    if(!localVisionScan||visionPending.current||document.hidden){
+      if(surveyKey)(surface==="home"?homeSurveyTracker:surveyTracker).current.finish(surveyKey,false);
+      return;
+    }
+    surveyPending.current=surveyKey??null;surveySurface.current=surface;
     const id=++visionCounter.current;visionPending.current=id;setVisionBusy(true);setVisionScan({status:"Capturing synthetic viewpoint…"});
     visionTimer.current=window.setTimeout(()=>{if(visionPending.current===id){cancelVisionScan();setVisionScan({status:"Scan timed out; no result released."});}},22000);
     setVisionScanRequest(id);
-  };
+  },[localVisionScan,cancelVisionScan]);
   const receiveVisionCapture=useCallback(async(id:number,capture:WorldVisionCapture|null)=>{
     if(visionPending.current!==id||document.hidden)return;
     if(!capture){cancelVisionScan();setVisionScan({status:"Synthetic viewport capture unavailable."});return;}
+    const tracker=capture.surface==="home"?homeSurveyTracker:surveyTracker;const pose=capture.viewpoint,actualView=pose?WorldSurveyTracker.viewKey(pose.zone,pose.eye,pose.yaw,pose.pitch):null;
+    // Manual scans remain available. Automatic survey never transmits a second
+    // capture of an already verified view, including camera motion after scheduling.
+    if(surveyPending.current&&(!actualView||tracker.current.has(actualView))){cancelVisionScan();setVisionScan({status:"View already surveyed or viewpoint unavailable."});return;}
     const controller=new AbortController();visionAbort.current=controller;
     setVisionScan({status:"Local SOBJE analysis in progress…"});
     try{
@@ -2245,10 +2933,12 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
       if(visionPending.current!==id||controller.signal.aborted)return;
       const result=readWorldVisionScan(raw,capture);
       if(!result){const err=raw&&typeof raw==="object"?(raw as Record<string,unknown>).error:undefined;throw new Error(typeof err==="string"&&/^[a-z0-9_]{1,100}$/.test(err)?err:"Unverified scan response");}
-      worldObservationChannel.offerVisionReceipt(result.audit_id,capture);
+      if(capture.surface!=="home")worldObservationChannel.offerVisionReceipt(result.audit_id,capture);
+      if(surveyPending.current){tracker.current.finish(surveyPending.current,true,actualView);surveyPending.current=null;}
+      else if(actualView)tracker.current.record(actualView);
       setVisionScan({status:"Observation recorded",capture,result});
     }catch(e){if(visionPending.current===id&&!controller.signal.aborted)setVisionScan({status:e instanceof Error?e.message:"Scan unavailable"});}
-    finally{if(visionPending.current===id){visionPending.current=0;visionAbort.current=null;if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);visionTimer.current=undefined;setVisionBusy(false);}}
+    finally{if(visionPending.current===id){if(surveyPending.current){(surveySurface.current==="home"?homeSurveyTracker:surveyTracker).current.finish(surveyPending.current,false);surveyPending.current=null;}visionPending.current=0;visionAbort.current=null;if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);visionTimer.current=undefined;setVisionBusy(false);}}
   },[cancelVisionScan]);
   useEffect(()=>{const hidden=()=>{if(document.hidden)cancelVisionScan();};document.addEventListener("visibilitychange",hidden);return()=>{document.removeEventListener("visibilitychange",hidden);visionAbort.current?.abort();visionPending.current=0;if(visionTimer.current!==undefined)window.clearTimeout(visionTimer.current);};},[cancelVisionScan]);
   const [worldInspectionQuery,setWorldInspectionQuery]=useState("");
@@ -2273,14 +2963,17 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   const [worldTrafficPolicy,setWorldTrafficPolicy]=useState(1);
   const capacityMonitor=useRef<WorldCapacityMonitor|null>(null),hardwareObservedAt=useRef(-Infinity);
   if(!capacityMonitor.current)capacityMonitor.current=new WorldCapacityMonitor();
+  const [worldRenderCeiling,setWorldRenderCeiling]=useState(256);
+  const [worldRenderBudget,setWorldRenderBudget]=useState(()=>typeof navigator!=="undefined"&&((navigator.hardwareConcurrency||4)<=4||((navigator as Navigator&{deviceMemory?:number}).deviceMemory??4)<=4)?64:128);
+  const renderHeadroom=useRef({fast:0,slow:0,at:0});
   const [capacityAssessment,setCapacityAssessment]=useState<WorldCapacityAssessment|null>(null),[populationWitness,setPopulationWitness]=useState<WorldPopulationWitness|null>(null);
   const observePopulation=useCallback((next:WorldPopulationWitness)=>setPopulationWitness(current=>current?.roster===next.roster&&current.observed===next.observed?current:next),[]);
-  const worldRemember=useSarahStore(s=>(resolveThemeScene(s.settings.selectedTheme)==="light"||s.settings.themeSceneLearning===true)&&s.settings.themeSceneRememberLearning!==false);
+  const worldRemember=useSarahStore(s=>s.settings.themeSceneRememberLearning!==false);
   const [worldMoving,setWorldMoving]=useState(false),[worldStatus,setWorldStatus]=useState("Select terrain or a destination.");
   const [worldGreeting,setWorldGreeting]=useState(false),greetTimer=useRef<number|undefined>(undefined);
   const greetWorld=useCallback(()=>{if(greetTimer.current!==undefined)window.clearTimeout(greetTimer.current);setWorldGreeting(true);greetTimer.current=window.setTimeout(()=>setWorldGreeting(false),2500);},[]);
   useEffect(()=>()=>{if(greetTimer.current!==undefined)window.clearTimeout(greetTimer.current);},[]);
-  const [worldPaused,setWorldPaused]=useState(false),[worldLocate,setWorldLocate]=useState(0),[citizenActivity,setCitizenActivity]=useState("Waiting for citizen positions"),[worldAuto,setWorldAuto]=useState(true),[worldFollow,setWorldFollow]=useState(true),[worldDestination,setWorldDestination]=useState("home");
+  const [worldLocate,setWorldLocate]=useState(0),[citizenActivity,setCitizenActivity]=useState("Waiting for citizen positions"),[worldAuto,setWorldAuto]=useState(true),[worldFollow,setWorldFollow]=useState(true),[worldDestination,setWorldDestination]=useState("home");
   const worldObjectCatalog=useMemo(()=>worldInspectionCatalog(worldStats?.society.profiles,worldStats?.buildings),[worldStats?.society.profiles,worldStats?.buildings]);
   const matchingWorldObjects=useMemo(()=>filterWorldInspection(worldObjectCatalog,worldInspectionQuery),[worldObjectCatalog,worldInspectionQuery]);
   const selectedObjectKey=worldInspection?worldInspectionKey(worldInspection):"";
@@ -2405,13 +3098,49 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   }, [activeModelUrl]);
 
   const worldMode=effective.settlementWorld&&safeRenderMode==="gltf_model";
-  useEffect(()=>{if(!worldMode||!worldFirstPerson||worldMenu)cancelVisionScan();},[worldMode,worldFirstPerson,worldMenu,cancelVisionScan]);
+  useEffect(()=>{cancelVisionScan();},[worldMode,worldFirstPerson,cancelVisionScan]);
   useEffect(()=>{if(!worldMode){setWorldCutaway("");setWorldStereoEnabled(false);setWorldStereoTest(false);setWorldStereoSignal(null);setWorldStereoEvidence(null);setWorldStereoError("");}},[worldMode]);
-  const lightSelected=useSarahStore(s=>resolveThemeScene(s.settings.selectedTheme)==="light");
   const lightRunning=useSarahStore(s=>s.settings.lightWorldRunning!==false);
-  const sharedPaused=worldPaused||(lightSelected&&!lightRunning);
+  const sharedPaused=!lightRunning;
   const worldPause=resolveWorldPause(sharedPaused,effective.currentAction,effective.embodiment?.motion?.context);
+  const [autoWorldRealism,setAutoWorldRealism]=useState(()=>{try{return localStorage.getItem("sarah-world-material-generation-v1")!=="off";}catch{return true;}});
+  const [showWorldMaterials,setShowWorldMaterials]=useState(true);
+  const [worldShadowEnabled,setWorldShadowEnabled]=useState(()=>{try{return localStorage.getItem("sarah-world-shadows")!=="off";}catch{return true;}});
+  const [worldShadowAdaptive,setWorldShadowAdaptive]=useState(1024);
+  const shadowHeadroom=useRef({slow:0,fast:0,changed:0});
+  useEffect(()=>{
+    if(!worldMode||!worldAdaptive||!worldMetrics||sharedPaused)return;
+    const h=shadowHeadroom.current;
+    if(worldMetrics.p95>45){h.slow++;h.fast=0;}
+    else if(worldMetrics.p95<23){h.fast++;h.slow=0;}
+    else{h.slow=0;h.fast=0;}
+    const now=performance.now();
+    if(now-h.changed<15000)return;
+    if(h.slow>=3){h.changed=now;h.slow=0;setWorldShadowAdaptive(v=>Math.max(512,v/2));}
+    else if(h.fast>=5){h.changed=now;h.fast=0;setWorldShadowAdaptive(v=>Math.min(2048,v*2));}
+  },[worldMode,worldAdaptive,worldMetrics,sharedPaused]);
+  const worldShadowSize=worldShadowEnabled&&effective.shadowQuality!=="off"?
+    Math.min(worldAdaptive?worldShadowAdaptive:2048,worldResources.level==="conservative"?1024:2048,worldResolution==="performance"?512:2048):0;
+
+  const worldRealism=useWorldRealism(worldMode,sharedPaused,autoWorldRealism);
+  // The bounded view index survives closing and reopening World within this mounted session.
+  // It is never written to the user database.
+  useEffect(()=>{if((sharedPaused||worldStereoTest)&&surveyPending.current)cancelVisionScan();},[sharedPaused,worldStereoTest,cancelVisionScan]);
+  useEffect(()=>{
+    if(!worldMode||!worldFirstPerson||worldMenu||worldStereoTest||sharedPaused||!localVisionScan||document.hidden||visionPending.current)return;
+    if(worldRealism.status.startsWith("Studying and generating")||worldRealism.status.includes("world_material_workload_busy"))return;
+    const observation=worldObservationChannel.read(),view=worldStats?.vision;
+    if(!observation||observation.cameraMode!=="first_person"||observation.worldPaused||!observation.avatarZone||!view)return;
+    const key=surveyTracker.current.consider(observation.avatarZone,view.eye,view.yaw,view.pitch,performance.now());
+    if(key)requestVisionScan(key);
+  },[worldMode,worldFirstPerson,worldMenu,worldStereoTest,sharedPaused,localVisionScan,worldStats,visionBusy,requestVisionScan,worldRealism.status]);
   
+  const considerOrbitSurvey=useCallback((view:NonNullable<WorldVisionCapture["viewpoint"]>)=>{
+    if(!worldMode||worldFirstPerson||sharedPaused||worldStereoTest||worldStereoEnabled||!localVisionScan||document.hidden||visionPending.current)return;
+    if(worldRealism.status.startsWith("Studying and generating")||worldRealism.status.includes("world_material_workload_busy"))return;
+    const key=surveyTracker.current.consider(view.zone,view.eye,view.yaw,view.pitch,performance.now());
+    if(key)requestVisionScan(key);
+  },[worldMode,worldFirstPerson,worldAuto,autoWorldRealism,sharedPaused,worldStereoTest,worldStereoEnabled,localVisionScan,requestVisionScan,worldRealism.status]);
   const liveDiagnostics=useSarahStore(s=>s.settings.themeSceneLiveActivity===true);
   const musicVolume=useSarahStore(s=>s.settings.worldMusicVolume??65),effectsVolume=useSarahStore(s=>s.settings.worldEffectsVolume??45),desktopEffects=useSarahStore(s=>s.settings.themeSceneVolume??35),updateAudioSettings=useSarahStore(s=>s.updateSettings);
   const audioViewOwner=useRef(Symbol('World viewport'));
@@ -2419,7 +3148,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   useEffect(()=>{publishWorldView(audioViewOwner.current,{active:worldMode,paused:worldPause.worldPaused,moving:worldMoving&&!worldRiding&&!worldPause.avatarPaused});},[worldMode,worldPause.worldPaused,worldMoving,worldRiding,worldPause.avatarPaused]);
   useEffect(()=>{if(!worldMode||!worldMoving||worldRiding||worldPause.worldPaused||worldPause.avatarPaused)return;const id=window.setInterval(()=>worldAudioCommand('step'),420);return()=>window.clearInterval(id);},[worldMode,worldMoving,worldRiding,worldPause.worldPaused,worldPause.avatarPaused]);
 
-  useEffect(()=>{worldManual.current=null;worldKey.current="";worldSprint.current=false;setWorldStats(null);if(!worldMode)setPopulationWitness(null);if(worldMode){setWorldAuto(true);setWorldPaused(false);}else{setWorldTravel(null);setWorldGreeting(false);setWorldRiding(false);setWorldMenu(false);setWorldFirstPerson(false);setWorldInspection(null);setFollowCitizen(null);}},[worldMode]);
+  useEffect(()=>{worldManual.current=null;worldKey.current="";worldSprint.current=false;setWorldStats(null);if(!worldMode)setPopulationWitness(null);if(worldMode){setWorldAuto(true);}else{setWorldTravel(null);setWorldGreeting(false);setWorldRiding(false);setWorldMenu(false);setWorldFirstPerson(false);setWorldInspection(null);setFollowCitizen(null);}},[worldMode]);
   useEffect(()=>{
     setWorldHardware(null);hardwareObservedAt.current=-Infinity;
     if(!worldMode){setWorldGraphics(null);return;}
@@ -2438,6 +3167,18 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   const interruptWorldFrame=useCallback(()=>{capacityMonitor.current?.reset();setCapacityAssessment(null);setWorldMetrics(null);},[]);
   const reportWorldFrame=useCallback((value:FrameMetrics)=>{setWorldMetrics(value);const input=capacityInputs.current;if(document.hidden||input.paused){capacityMonitor.current?.reset();setCapacityAssessment(null);return;}const sample=capacityMonitor.current?.observe({population:input.population,rosterPopulation:input.roster,fps:value.fps,p95:value.p95,p99:value.p99,width:value.width,height:value.height,sampledAt:performance.now(),sampledWallAt:Date.now(),hardwareAt:hardwareObservedAt.current,hardware:input.hardware},input.limit);if(sample)setCapacityAssessment(sample);},[]);
   useEffect(()=>{const reset=()=>{capacityMonitor.current?.reset();setCapacityAssessment(null);};reset();document.addEventListener("visibilitychange",reset);return()=>document.removeEventListener("visibilitychange",reset);},[worldMode,sharedPaused,worldAdaptive,worldResolution,populationWitness,worldStereoEnabled]);
+  useEffect(()=>{
+    if(!worldMode||sharedPaused||!worldMetrics||document.hidden)return;
+    const h=renderHeadroom.current,now=performance.now(),hw=worldHardware;
+    const fresh=!!hw?.inventory_available&&now-hardwareObservedAt.current>=0&&now-hardwareObservedAt.current<45000&&!!hw.compute_timestamp&&Math.abs(Date.now()-Date.parse(hw.compute_timestamp))<45000;
+    const localHeadroom=!!(fresh&&hw?.resource_policy.level==="normal"&&hw.cpu.load_percent!==null&&hw.cpu.load_percent<60&&hw.ram.load_percent!==null&&hw.ram.load_percent<65&&hw.ram.available_mb!==null&&hw.ram.available_mb>=2048);
+    if(worldMetrics.fps>=55&&worldMetrics.p95<=20&&worldMetrics.p99<=25){h.fast++;h.slow=0;}
+    else if(worldMetrics.p95>38||worldMetrics.fps<28){h.slow++;h.fast=0;}
+    else{h.fast=0;h.slow=0;}
+    if(now-h.at<15000)return;
+    const next=chooseWorldRenderBudget(worldRenderBudget,worldRenderCeiling,populationWitness?.roster??0,h.fast,h.slow,localHeadroom&&worldAdaptive);
+    if(next!==worldRenderBudget){h.at=now;h.fast=0;h.slow=0;setWorldRenderBudget(next);capacityMonitor.current?.reset();setCapacityAssessment(null);}
+  },[worldMode,sharedPaused,worldMetrics,worldHardware,worldAdaptive,worldRenderBudget,worldRenderCeiling,populationWitness?.roster]);
   const worldDirection=(key:string):GridCell|undefined=>worldFirstPerson?worldViewDirection(worldVisionYaw.current,key):({w:{x:0,z:-1},arrowup:{x:0,z:-1},s:{x:0,z:1},arrowdown:{x:0,z:1},a:{x:-1,z:0},arrowleft:{x:-1,z:0},d:{x:1,z:0},arrowright:{x:1,z:0}}[key]);
   const toggleWorldVision=()=>{clearWorldKeys();cancelVisionScan();setWorldCutaway("");setWorldInspection(null);setFollowCitizen(null);setWorldFollow(true);setWorldFirstPerson(v=>!v);setWorldMenu(false);containerRef.current?.focus({preventScroll:true});};
   const toggleWorldStereo=()=>{clearWorldKeys();setWorldStereoError("");setWorldStereoTest(false);setWorldStereoSignal(null);setWorldStereoEvidence(null);setWorldStereoEnabled(!worldStereoEnabled);};
@@ -2453,10 +3194,51 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
   // Camera props are configuration, not per-render position commands.
   const viewportCamera=useMemo(()=>({position:[0,0.72,2.65] as [number,number,number],fov:worldMode?45:safeRenderMode==="gltf_model"?(cinematicViewport?22:28):34}),[worldMode,safeRenderMode,cinematicViewport]);
 
+  const personalScene=!worldMode&&/\/high\/SarahMemory_AvatarBootstrap\.glb(?:[?#]|$)/i.test(activeModelUrl??"")?selfStudio?.personal?.scene:undefined;
+  const [personalPhase,setPersonalPhase]=useState<PersonalObserved>("idle");
+  const personalMotion=useRef<PersonalMotionState>({phase:"idle",blend:0,time:0});
+  const [personalOverride,setPersonalOverride]=useState<{activity:PersonalActivity;request:number}|null>(null);
+  const [personalMedia,setPersonalMedia]=useState("");
+  const [worldTablet,setWorldTablet]=useState(false);
+  const [domesticUI,setDomesticUI]=useState<DomesticState>(initialDomestic);
+  const [observerSeatRequest,setObserverSeatRequest]=useState(0);
+  const [mirror,setMirror]=useState(true),[homeWebcam,setHomeWebcam]=useState(true),[homeVR,setHomeVR]=useState(false),[homeExitRequest,setHomeExitRequest]=useState(0);
+  const [faceFocusRequest,setFaceFocusRequest]=useState(0);
+  const homePos=useRef<HomePos>({x:HOME_CENTERS.home[0],z:HOME_CENTERS.home[1],yaw:0});
+  const [actualRoom,setActualRoom]=useState<HomeRoom|null>("home");
+  const [homeRoomOverride,setHomeRoomOverride]=useState<HomeRoom|null>(null);
+  const homeKeys=useRef(new Set<string>()),selfPreviewCanvas=useRef<HTMLCanvasElement>(null);
+  const [selfPreviewActive,setSelfPreviewActive]=useState(false);
+  useEffect(()=>{if(worldMode||!homeVR)homeKeys.current.clear();if(worldMode)setSelfPreviewActive(false);},[worldMode,homeVR]);
+  const [homeEye,setHomeEye]=useState<NonNullable<WorldVisionCapture["viewpoint"]>|null>(null);
+  const considerHomeSurvey=useCallback((v:NonNullable<WorldVisionCapture["viewpoint"]>,mediaFrame=false)=>{
+    setHomeEye(v);
+    if(worldMode||sharedPaused||!localVisionScan||visionPending.current||document.hidden)return;
+    if(mediaFrame){requestVisionScan(undefined,"home");return;}
+    const key=homeSurveyTracker.current.consider(v.zone,v.eye,v.yaw,v.pitch,performance.now());
+    if(key)requestVisionScan(key,"home");
+  },[worldMode,sharedPaused,localVisionScan,requestVisionScan]);
+  useEffect(()=>{cancelVisionScan();},[homeVR,cancelVisionScan]);
+  const goOutside=()=>{setWorldTablet(true);if(homeVR)setWorldFirstPerson(true);const old=getRegionalPresence();publishRegionalPresence({...old,cell:{...HOME_WORLD_CELL},mode:"manual",last:"Exited Sarah’s front door"});onHomeExit?.();};
+  const goInside=()=>{setHomeVR(worldFirstPerson);setActualRoom(null);homePos.current={x:HOME_FRONT[0]-.35,z:0,yaw:-Math.PI/2};setHomeRoomOverride("home");onHomeEnter?.();};
+  const personalRequest=selfStudio?.personal?.motionRequest??0;
+  useEffect(()=>{setPersonalOverride(null);setHomeRoomOverride(null);},[personalScene,personalRequest]);
+  useEffect(()=>{selfStudio?.onPersonalRoom?.(personalScene&&personalScene!=="portrait"?actualRoom:null);},[actualRoom,personalScene,selfStudio?.onPersonalRoom]);
+  useEffect(()=>{selfStudio?.onPersonalActivity?.(personalScene&&personalScene!=="portrait"?personalPhase:"idle");},[personalPhase,personalScene,selfStudio?.onPersonalActivity]);
+  const publisherAnchor=useRef<HTMLDivElement|null>(null);
+  const mediaMinimized=useWindowStore(s=>s.windows.find(w=>w.id==="media")?.isMinimized===true);
+  const [publisherActive,setPublisherActive]=useState(false);
+  useEffect(()=>{if(actualRoom!=="cinema"||!mirror||!mediaMinimized){setPublisherActive(false);return;}const refresh=()=>setPublisherActive(readPersonalPublisherActive());refresh();const t=setInterval(refresh,500);return()=>clearInterval(t);},[actualRoom,mirror,mediaMinimized]);
+  useLayoutEffect(()=>{const el=publisherAnchor.current;if(el)return registerHomePublisherAnchor(el);},[publisherActive,actualRoom,mirror,domesticUI.tv,homeVR,mediaMinimized]);
+  useEffect(()=>{if(actualRoom!=="cinema"&&actualRoom!=="office")return;
+    const refresh=()=>setPersonalMedia(readPersonalMediaStatus());refresh();const timer=window.setInterval(refresh,2500);return()=>window.clearInterval(timer);
+  },[actualRoom]);
   const primaryMesh = activeModelUrl ? (
             <GltfAvatar
               url={activeModelUrl}
               mediaDance={!worldMode}
+              personalMotion={!worldMode&&personalScene&&personalScene!=="portrait"?personalMotion:undefined}
+              personalPhase={worldMode?"idle":personalPhase}
               lookAt={effective.lookAt}
               speaking={effective.speaking}
               listening={effective.listening}
@@ -2467,9 +3249,9 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               gesture={worldMode?worldMoving&&!worldRiding?"walk":worldGreeting&&!worldRiding?"wave":"none":effective.gesture}
               bodyProfile={effective.bodyProfile}
               avatarOffsetY={worldMode?0:effective.avatarOffsetY}
-              worldHeight={worldMode?WORLD_HUMAN_HEIGHT:undefined}
+              worldHeight={worldMode?WORLD_HUMAN_HEIGHT:personalScene&&personalScene!=="portrait"?2.87:undefined}
               stageOffsetY={effective.stageOffsetY}
-              useRuntimeStage={!worldMode&&effective.useRuntimeStage}
+              useRuntimeStage={!worldMode&&(!personalScene||personalScene==="portrait")&&effective.useRuntimeStage}
               materialMode={effective.materialMode === "balanced" ? "balanced" : "high_end"}
               mouseTarget={mouseTarget}
               currentAction={effective.currentAction}
@@ -2501,11 +3283,26 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
       }}
       title={effective.settlementWorld?"SarahMemory World":"SarahMemory 3D avatar runtime"}
     >
+      {!worldMode&&personalScene&&personalScene!=="portrait"&&safeRenderMode==="gltf_model"&&<div className="flex flex-wrap gap-1 items-center shrink-0 text-xs bg-slate-950 text-cyan-100 p-1">
+        <span className="font-medium">{actualRoom??"Hall"} · {personalPhase}</span>
+        <select aria-label="Walk to room" className="border rounded bg-slate-950" value={homeRoomOverride??homeRoom(personalScene)} onChange={e=>{setHomeRoomOverride(e.target.value as HomeRoom);setPersonalOverride({activity:"idle",request:Date.now()});}}>{HOME_ROOMS.map(r=><option key={r} value={r}>{r}</option>)}</select>
+        <button type="button" className="border rounded px-2 py-1" aria-pressed={homeVR} onClick={()=>setHomeVR(v=>!v)}>{homeVR?"Exit VR":"VR Vision"}</button>
+        <button type="button" className="border rounded px-2 py-1" disabled={!localVisionScan||visionBusy} onClick={()=>requestVisionScan(undefined,"home")}>SOBJE scan</button><span role="status">{visionScan?.status|| (localVisionScan?"Local eye survey enabled":"Local eye survey unavailable")}</span>{homeVR&&<span>Click view · WASD / arrows · drag to look</span>}
+        <button type="button" className="border rounded px-2 py-1" onClick={()=>setHomeExitRequest(v=>v+1)}>Walk out front door</button>
+        <label className="flex gap-1 items-center"><input type="checkbox" checked={homeWebcam} onChange={e=>setHomeWebcam(e.target.checked)}/> Show active webcam on home screen</label>
+        {(["walk","idle",...(actualRoom==="kitchen"?["cook","pasta",domesticUI.fridge?"close_fridge":"fridge","stove"]:actualRoom==="office"?["work"]:actualRoom==="cinema"?[domesticUI.tv?"tv_off":"watch","sit"]:actualRoom==="home"?["sit","read",domesticUI.window?"close_window":"window","plants","eat"]:actualRoom==="bedroom"?["nap"]:[])] as PersonalActivity[]).map(a=><button type="button" key={a} className="border border-cyan-500/40 rounded px-2 py-1" onClick={()=>{if(actualRoom)setHomeRoomOverride(actualRoom);setPersonalOverride({activity:a,request:Date.now()});}}>{a==="idle"?"Stop":a==="walk"?"Walk":a==="sit"?"Sit":a==="cook"?"Cook":a==="read"?"Read":a==="watch"?"Watch":a==="work"?"Work":a==="fridge"?"Fridge":a==="stove"?"Check stove":a==="window"?"Open window":a==="close_window"?"Close window":a==="close_fridge"?"Close fridge":a==="pasta"?"Cook pasta":a==="tv_off"?"Turn off TV":a==="plants"?"Arrange plants":a==="nap"?"Rest":"Eat"}</button>)}
+        {actualRoom&&<button type="button" className="border rounded px-2 py-1" onClick={()=>{setHomeRoomOverride(actualRoom);setPersonalOverride({activity:domesticUI.lights?"light_off":"light_on",request:Date.now()});}}>{domesticUI.lights?"Dim lights":"Brighten lights"}</button>}
+        {actualRoom==="cinema"&&!homeVR&&<button type="button" className="border rounded px-2 py-1" disabled={!["sitting","watching"].includes(personalPhase)} onClick={()=>setObserverSeatRequest(n=>n+1)}>View from adjacent couch seat</button>}
+        {actualRoom==="cinema"&&<label className="flex gap-1 items-center"><input type="checkbox" checked={mirror} onChange={e=>setMirror(e.target.checked)}/> Mirror active video</label>}
+        {(actualRoom==="office"||actualRoom==="cinema")&&<><span className="truncate max-w-[18rem]">{personalMedia}</span><button className="border rounded px-2 py-1" onClick={()=>useWindowStore.getState().openWindow("media")}>Open Media Player</button></>}
+        {actualRoom==="office"&&<button className="border rounded px-2 py-1" onClick={()=>useWindowStore.getState().openWindow("nailde")}>Open NAILDE</button>}
+      </div>}
+      {!worldMode&&actualRoom==="cinema"&&publisherActive&&mirror&&domesticUI.tv&&!homeVR&&mediaMinimized&&<div className="shrink-0 bg-black text-xs text-white"><div className="px-2 py-1">Official publisher player · shared session (not a captured 3D texture)</div><div ref={publisherAnchor} className="mx-auto aspect-video w-full max-w-[420px] max-h-[32vh]"/></div>}
       {worldMode&&<nav aria-label="SarahMemory World menu" className="z-30 shrink-0 border-b border-cyan-500/25 bg-slate-950 text-xs text-cyan-100" onPointerDown={e=>e.stopPropagation()}>
         <div className="flex h-9 min-w-0 items-center gap-2 overflow-x-auto whitespace-nowrap px-2">
           <button type="button" aria-expanded={worldMenu} aria-controls="world-menu-controls" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1 font-medium" onClick={()=>{clearWorldKeys();setWorldMenu(v=>!v);if(worldMenu)containerRef.current?.focus({preventScroll:true});}}>{worldMenu?"Close menu":"Menu (Esc)"}</button>
           <span className="min-w-0 flex-1 truncate font-semibold tracking-wide">SarahMemory World</span>
-          <button type="button" aria-pressed={worldFirstPerson} title="First-person virtual world vision" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" onClick={toggleWorldVision}>{worldFirstPerson?"Exit VR Vision":"VR Vision"}</button>
+          <button type="button" className="shrink-0 border rounded px-2 py-1" onClick={()=>travelTo("home")}>Travel home</button><button type="button" className="shrink-0 border rounded px-2 py-1" onClick={()=>travelTo("home-door")}>Enter home</button><button type="button" className="shrink-0 border rounded px-2 py-1" onClick={()=>travelTo("coast-beach")}>Coastal beach</button><button type="button" className="shrink-0 border rounded px-2 py-1" onClick={()=>travelTo("zone-lightcycle_stadium")}>Lightcycle Stadium</button><button type="button" aria-pressed={worldTablet} className="shrink-0 border rounded px-2 py-1" onClick={()=>setWorldTablet(v=>!v)}>{worldTablet?"Hide tablet":"Local chat tablet"}</button><button type="button" aria-pressed={worldFirstPerson} title="First-person virtual world vision" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" onClick={toggleWorldVision}>{worldFirstPerson?"Exit VR Vision":"VR Vision"}</button>
           <button type="button" aria-pressed={worldStereoEnabled} title="Experimental REAL-3D stereo output; lens compatibility requires calibration" className={`shrink-0 rounded border px-2 py-1 ${worldStereoEnabled?"border-cyan-300 bg-cyan-900 text-white":"border-cyan-500/40"}`} onClick={toggleWorldStereo}>REAL-3D</button>
           <button type="button" className="shrink-0 rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{setWorldMenu(true);setWorldTab('audio');}}>Audio</button>
           <span className={`shrink-0 rounded px-2 py-1 text-[10px] font-medium ${sharedPaused?'bg-amber-950 text-amber-200':worldAuto?'bg-emerald-950 text-emerald-200':'bg-slate-800 text-slate-200'}`}>{sharedPaused?"Paused":worldAuto?"Autonomous":"Manual"}</span>
@@ -2518,15 +3315,15 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
         {!worldStereoEnabled&&worldStereoError&&<p role="status" className="px-2 py-1 text-[10px] text-amber-200">{worldStereoError}</p>}
         <div id="world-menu-controls" hidden={!worldMenu} className="border-t border-slate-800">
           <div className="flex max-w-full gap-1 overflow-x-auto whitespace-nowrap px-2 py-1" role="group" aria-label="World menu categories">
-            {([['controls','Control'],['travel','Travel'],['graphics','Graphics'],['audio','Audio'],['population','Population'],['stats','World stats'],['economy','Economy'],['utilities','Utilities'],['learning','Learning'],['social','Society'],['quests','Quests'],['government','Government'],['architecture','Buildings'],['retirement','TRON Retirement'],['inspect','Inspect'],['computer','Computer'],['help','Help']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={worldTab===id} className={`shrink-0 rounded px-2 py-1 ${worldTab===id?'bg-cyan-900 text-white':'hover:bg-slate-800'}`} onClick={()=>setWorldTab(id)}>{label}</button>)}
+            {([['controls','Control'],['travel','Travel'],['graphics','Graphics'],['audio','Audio'],['population','Population'],['stats','World stats'],['economy','Economy'],['utilities','Utilities'],['learning','Learning'],['social','Society'],['conversation','ChatThread'],['quests','Quests'],['government','Government'],['architecture','Buildings'],['retirement','TRON Retirement'],['inspect','Inspect'],['computer','Computer'],['help','Help']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={worldTab===id} className={`shrink-0 rounded px-2 py-1 ${worldTab===id?'bg-cyan-900 text-white':'hover:bg-slate-800'}`} onClick={()=>setWorldTab(id)}>{label}</button>)}
           </div>
-          <div className="overflow-auto border-t border-slate-800 px-2 py-2" style={{maxHeight:'min(30vh, 230px)'}}>
+          <div className="overflow-auto border-t border-slate-800 px-2 py-2" style={{maxHeight:worldTab==='conversation'?'min(54vh, 460px)':'min(30vh, 230px)'}}>
             {worldMenu&&<>
             {worldTab==='controls'&&<div className="space-y-1">        <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" aria-pressed={worldAuto} onClick={()=>{clearWorldKeys();setWorldAuto(v=>!v);}}>{worldAuto?"Autonomous: on":"Manual control"}</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" disabled={worldFirstPerson} aria-pressed={worldFollow||!!followCitizen} onClick={()=>{if(followCitizen){setFollowCitizen(null);setWorldFollow(false);}else setWorldFollow(v=>!v);}}>{followCitizen?`Following C${followCitizen.id+1} G${followCitizen.generation} · release`:worldFollow?"Follow Sarah":"Free camera"}</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{setWorldFirstPerson(false);setFollowCitizen(null);setWorldFollow(true);setWorldLocate(v=>v+1);}}>Find Sarah</button>
-          <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" aria-pressed={sharedPaused} onClick={()=>{clearWorldKeys();if(lightSelected){setWorldPaused(false);updateAudioSettings({lightWorldRunning:sharedPaused});}else setWorldPaused(v=>!v);}}>{sharedPaused?"Resume world":"Pause world"}</button>
+          <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" aria-pressed={sharedPaused} onClick={()=>{clearWorldKeys();updateAudioSettings({lightWorldRunning:sharedPaused});}}>{sharedPaused?"Resume world":"Pause world"}</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{clearWorldKeys();setWorldAuto(false);travelTo("stop");}}>Stop</button>
         </div>
 <span role="status" className="text-[11px] text-slate-300">{worldPause.reason} · {citizenActivity} · Click citizen to follow; Shift-click to request meeting.</span></div>}
@@ -2537,10 +3334,18 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>travelTo("dragon-mount")}>Mount / dismount</button>
           <button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>travelTo("dragon-home")}>Return dragon home</button>
         </div>}
-            {worldTab==='travel'&&<section className="rounded border border-slate-700 p-2 space-y-2" aria-label="Twenty-five-zone World map"><h4 className="font-medium">World Matrix · north at top</h4><p className="text-[11px] text-slate-400">Select a region to request travel. Select any of the 25 contiguous regions. Resource types and discoveries are synthetic; measured reserve counts appear under Stats.</p><div className="grid grid-cols-5 gap-1">{[...WORLD_ZONES].sort((a,b)=>a.cell.z-b.cell.z||a.cell.x-b.cell.x).map(zone=><button key={zone.id} type="button" className="min-h-12 min-w-0 rounded border border-slate-500 px-1 py-2 text-xs break-words text-white bg-slate-800" onClick={()=>{const id=zone.id===5?'home':`zone-${zone.key}`;setWorldDestination(id);travelTo(id);}} title={`${zone.resources.join(', ')}; ${zone.discoveries.join(', ')}`}><span className="block font-semibold">{zone.id} · {zone.name}</span><span className="block text-[10px] text-slate-300">{zone.resources[0]}</span>{worldStats&&(()=>{const w=sampleZoneWeather(worldStats.tick,zone.id);return <span className="block text-[10px] text-cyan-200">{w.snow?"snow":w.name} · {w.temperature}°C</span>;})()}</button>)}</div><details><summary>Regional resource and discovery catalogue</summary>{WORLD_ZONES.map(z=><p className="mt-1 text-xs" key={z.id}><strong>{z.name}:</strong> {z.resources.join(', ')} · {z.discoveries.join(', ')}</p>)}</details></section>}
+            {worldTab==='travel'&&<section className="rounded border border-slate-700 p-2 space-y-2" aria-label="Forty-nine-zone World map"><h4 className="font-medium">World Matrix · north at top</h4>{worldStats&&<p>World day {worldStats.environment.clock.day} · {worldStats.environment.clock.text} · 5 active real minutes per simulation day · {worldVisitorWindow(worldStats.tick).active?"Local visitor permits active":"No local visitor permits"}</p>}<p className="text-[11px] text-slate-400">Select a region to request travel. Select any of the 49 contiguous regions. Resource types and discoveries are synthetic; measured reserve counts appear under Stats.</p><div className="grid grid-cols-7 gap-1">{[...WORLD_ZONES].sort((a,b)=>a.cell.z-b.cell.z||a.cell.x-b.cell.x).map(zone=><button key={zone.id} type="button" className="min-h-12 min-w-0 rounded border border-slate-500 px-1 py-2 text-xs break-words text-white bg-slate-800" onClick={()=>{const id=zone.id===5?'home':`zone-${zone.key}`;setWorldDestination(id);travelTo(id);}} title={`${zone.resources.join(', ')}; ${zone.discoveries.join(', ')}`}><span className="block font-semibold">{zone.id} · {zone.name}</span><span className="block text-[10px] text-slate-300">{zone.resources[0]}</span>{worldStats&&(()=>{const w=sampleZoneWeather(worldStats.tick,zone.id);return <span className="block text-[10px] text-cyan-200">{w.condition} · {w.temperature}°C</span>;})()}</button>)}</div><details><summary>Regional resource and discovery catalogue</summary>{WORLD_ZONES.map(z=><p className="mt-1 text-xs" key={z.id}><strong>{z.name}:</strong> {z.resources.join(', ')} · {z.discoveries.join(', ')}</p>)}</details></section>}
             {worldTab==='travel'&&<section className="space-y-2 rounded border border-slate-700 p-2" aria-label="Simulated traffic controls"><h4 className="font-medium">Road traffic &amp; Pathfinder flight</h4><p>Bounded simulated vehicles and flight path. No real vehicle control. Dedicated road drivers are separate from the existing passenger shuttle.</p><div className="flex flex-wrap items-center gap-2"><label>Traffic signal policy <select className="min-h-10 rounded border border-border bg-background text-foreground" value={worldTrafficPolicy} onChange={e=>setWorldTrafficPolicy(Number(e.target.value))}><option value={0}>Round robin</option><option value={1}>Longest queue / wait</option><option value={2}>Weighted queue</option></select></label></div><p role="status">{worldStats?.traffic?`${worldStats.traffic.drivers} drivers · ${worldStats.traffic.moving} moving · ${worldStats.traffic.waiting} waiting · ${worldStats.traffic.signals} signals · ${worldStats.traffic.pedestrianStops} pedestrian yields · ${worldStats.traffic.cellTransitions} road cells traversed · ${worldStats.traffic.longWait} prolonged waits · ${worldStats.traffic.reroutes} detours · ${worldStats.traffic.observedZones.length} zones traversed` : "Waiting for live road observations…"}</p><div className="flex flex-wrap gap-1"><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" onClick={()=>askWorldQuestion("What is the traffic situation?")}>Analyze traffic</button><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" disabled={worldPause.worldPaused||worldPause.avatarPaused||worldStats?.environmentEvidence?.trial?.status==="running"} onClick={runTrafficTrial}>Test alternate signals</button><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" onClick={()=>askWorldQuestion("What did the traffic trial find?")}>Review trial</button><button type="button" className="rounded border border-cyan-500/50 px-2 py-2" onClick={()=>askWorldQuestion("Where is the dinosaur?")}>Locate Leviathan</button></div></section>}
             {worldTab==='travel'&&worldStats&&<details className="rounded border border-slate-700 p-2"><summary>Regional facility activity</summary><div className="grid grid-cols-2 gap-1 text-[11px]">{worldStats.siteActivity.sites.filter(s=>s.visits>0).map(s=><div key={s.id}>{s.name}: {s.visits} visits · {s.work} occupational tasks</div>)}</div><div className="text-[10px] text-slate-400">Observed completed local activity this World session, not additional production or real transactions.</div>{worldStats.siteActivity.recent.slice(-4).reverse().map((receipt,i)=><div key={i} className="text-[11px]">Citizen {receipt.citizen+1} · {receipt.activity} · tick {receipt.tick}</div>)}</details>}
-            {worldTab==='graphics'&&<div className="space-y-2"><div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {worldTab==='graphics'&&<div className="space-y-2"><section aria-label="Local World material enhancement" className="space-y-1 rounded border border-cyan-500/40 p-2">
+          <strong>Local material enhancement</strong>
+          <p role="status">{worldRealism.rows.filter(r=>r.status==="ready").length}/{worldRealism.rows.length||12} materials ready · {worldRealism.status}</p>
+          <div className="flex flex-wrap items-center gap-3"><label><input type="checkbox" checked={autoWorldRealism} onChange={e=>{const v=e.target.checked;setAutoWorldRealism(v);try{localStorage.setItem("sarah-world-material-generation-v1",v?"on":"off");}catch{}}}/> Automatically study and refine materials</label><label><input type="checkbox" checked={showWorldMaterials} onChange={e=>setShowWorldMaterials(e.target.checked)}/> Use generated surfaces</label><button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={worldRealism.refresh}>Refresh material status</button></div>
+          <p className="text-[10px] text-slate-400">One local job at a time. Up to eight recorded candidates per material; accepted surfaces survive later proposals. Pixel scores measure detail and seams, not semantic realism.</p>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={worldShadowEnabled} onChange={e=>{setWorldShadowEnabled(e.target.checked);try{localStorage.setItem("sarah-world-shadows",e.target.checked?"on":"off");}catch{}}}/> Dynamic sunlight shadows · {worldShadowSize?String(worldShadowSize)+" px":"off"}</label>
+          <details><summary className="cursor-pointer">Material study and revision evidence</summary><div className="text-[10px]">Synthetic scene survey: {visionScan.status||"Waiting for new viewpoints"}</div><div className="grid grid-cols-2 gap-1 text-[10px]">{worldRealism.rows.map(r=><div key={r.key} className="rounded border border-slate-700 p-1"><b>{r.key}</b> · {r.revision_state??r.status}<div>{r.accepted_attempt?"Accepted "+r.accepted_attempt+"; pixel score "+(r.score?.toFixed(3)??"unknown"):"Authored fallback"} · {r.attempts??0}/{r.capacity??8} reviewed</div>{r.knowledge?.status&&<div>Research: {r.knowledge.status.replace(/_/g," ")}{r.knowledge.recognized_concepts?.length?" · "+r.knowledge.recognized_concepts.join(", "):""}</div>}{r.knowledge?.scene_observation?.knowledge_gap&&<div>Scene gap: {r.knowledge.scene_observation.knowledge_gap.replace(/_/g," ")}</div>}{r.reason&&<div className="text-amber-200">{r.reason}</div>}</div>)}</div></details>
+
+        </section><div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <select aria-label="World resolution" disabled={worldStereoEnabled} value={worldResolution} onChange={e=>{setWorldMetrics(null);setWorldResolution(e.target.value as WorldResolutionMode);}} className="rounded bg-slate-900 p-1">{(["native","quality","balanced","performance"] as const).map(m=><option key={m} value={m}>{m}</option>)}</select>
           <label><input type="checkbox" checked={worldAdaptive} disabled={worldStereoEnabled||worldResolution==="native"} onChange={e=>{setWorldMetrics(null);setWorldAdaptive(e.target.checked);}} /> Adaptive resolution</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={worldLabels} onChange={e=>setWorldLabels(e.target.checked)}/> Show location labels</label>
@@ -2567,6 +3372,9 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
                 <div className="rounded border border-slate-700 p-2"><span className="block text-[10px] text-slate-400">Rendered citizens</span><strong className="text-lg">{worldStats?.population??'—'}</strong></div>
                 <div className="rounded border border-slate-700 p-2"><span className="block text-[10px] text-slate-400">AgentX</span><strong className="text-sm">Separate avatar</strong></div>
               </div><p className="text-slate-300">Citizens have independent simulated identities; births depend on available resources and checkpoint headroom. The primary avatar is separate from the census.</p>
+              <label className="flex flex-wrap gap-2 items-center">Visual cohort ceiling <select value={worldRenderCeiling} onChange={e=>{const n=Number(e.target.value);setWorldRenderCeiling(n);setWorldRenderBudget(v=>Math.min(v,n));renderHeadroom.current={fast:0,slow:0,at:performance.now()};}} className="rounded bg-slate-900 p-1"><option value={64}>64</option><option value={128}>128</option><option value={256}>Adaptive up to 256</option></select><strong>Current render budget: {worldRenderBudget}</strong></label>
+              <p className="text-[10px] text-slate-400">Adaptive mode tests in increments of 32 only after measured stable frame windows and fresh local CPU/RAM headroom; backs down under pressure. GPU headroom and the full unrendered census are not inferred.</p>
+              <CitizenCognitionPanel compact/>
               <section className="rounded border border-slate-700 p-2" aria-label="Population capacity assessment"><h4 className="font-medium text-cyan-100">Live population headroom</h4><p className="mt-1 text-xs">{capacityAssessment?.reason??'Waiting for live frame and local CORE evidence.'}</p><div className="mt-1 grid grid-cols-2 gap-1 text-xs"><span>Current-generation scene evidence: {populationWitness?`${populationWitness.observed}/${populationWitness.roster}`:"Waiting for scene activity"}</span><span>Observed stable population: {capacityAssessment?.observedPopulation??'Not established'}</span><span>Population ceiling: {worldPolicy.active_population_ceiling??"None configured"}</span><span>Stable windows: {capacityAssessment?.stableWindows??0}/5</span><span>Next test candidate: {capacityAssessment?.nextCandidate??'Hold'}</span></div><p className="mt-1 text-[10px] text-slate-400">No maximum hardware population has been measured. Live GPU/VRAM headroom is not verified. Rendering and checkpoint budgets are independent of the census. This assessment is advisory, not a birth authorization. No crash probing or automatic deletion.</p></section>
               {worldStats?.civicLife&&<section className="rounded border border-slate-700 p-2 space-y-1"><h4 className="font-medium text-cyan-100">Individual lifecycles</h4><p>{worldStats.civicLife.deathCount} deaths · {worldStats.civicLife.people.filter(p=>p.phase==='Childhood'||p.phase==='Education').length} children and students · {worldStats.civicLife.people.filter(p=>p.illness>0||p.injury>0).length} ill or injured · {worldStats.civicLife.people.filter(p=>p.phase==='Retired').length} retired</p><p>{worldStats.civicLife.professionCount} occupational specializations across 12 functional work families. Simulated aging, health and careers; no real medical model.</p><details><summary>Recent historical identities</summary>{worldStats.civicLife.deaths.slice().reverse().map(d=><p key={d.id}>{societyIdentityName(d.id,d.generation)} · age {d.age} · {d.causeName} · {WORLD_ZONES[d.zone-1].name} · estate {d.estate}</p>)}</details></section>}
               {worldProfile&&<details><summary className="cursor-pointer text-slate-400">Initial population objective · {worldProfile.population_target.toLocaleString()} agents (not a permanent cap)</summary><div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">{worldProfile.embodiments.map(row=><div key={row.id} className="rounded border border-slate-800 p-1"><span className="block text-[10px] text-slate-400">{row.id} · {row.classification}</span>{row.count.toLocaleString()}</div>)}</div></details>}
@@ -2574,7 +3382,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
             {worldTab==='stats'&&<div className="space-y-2">
               {worldStats?.ecosystem&&<section className="rounded border border-slate-700 p-2 text-xs space-y-2"><h4 className="font-medium text-cyan-100">Civilization resource ledger</h4><p>{worldStats.ecosystem.growthHold}</p><p>Resource-qualified births: {worldStats.ecosystem.births} · construction projects: {worldStats.ecosystem.building} · research units: {worldStats.ecosystem.research} · retained family lineages: {worldStats.ecosystem.families.length}</p><p>Recent utility trials: {worldStats.ecosystem.experiments.length} · adopted: {worldStats.ecosystem.experiments.filter(e=>e.adopted).length}</p>{worldStats.ecosystem.experiments.slice(-3).map(e=><p key={`${e.tick}:${e.faction}:${e.kind}`}>Faction {e.faction+1} · {e.kind}: {e.baseline} → {e.candidate} · {e.adopted?'implemented':e.balanced?'not adopted':'rejected: imbalance'}</p>)}<div className="grid gap-1 grid-cols-1 sm:grid-cols-3">{worldStats.ecosystem.zones.map(z=><div key={z.id} className="rounded border border-slate-700 p-1">{WORLD_ZONES[z.id-1]?.name??`Zone ${z.id}`} · food {z.food} · timber {z.wood} · ore {z.ore}</div>)}</div><p className="text-slate-400">Synthetic reserve units; no real-world evidence or execution authority.</p></section>}
               {!worldStats?<div className="text-slate-400">Waiting for the live World projection…</div>:<>
-              <div className="flex flex-wrap items-center gap-2 text-slate-300"><span className="font-semibold text-cyan-100">{worldStats.era}</span><span>Simulation tick {worldStats.tick.toLocaleString()}</span><span>· {worldStats.policySource}</span><span className="capitalize">· {(["spring","summer","autumn","winter"] as const)[worldStats.environment.season]} · daylight {Math.round(worldStats.environment.daylight*100)}%</span><span>· {"zone" in worldStats.environment.weather&&"temperature" in worldStats.environment.weather?`Zone ${worldStats.environment.weather.zone} · ${worldStats.environment.weather.temperature}°C · `:""}{"snow" in worldStats.environment.weather&&worldStats.environment.weather.snow?"snow":worldStats.environment.weather.name} · synthetic cloud {Math.round(worldStats.environment.weather.cover*100)}%</span></div>
+              <div className="flex flex-wrap items-center gap-2 text-slate-300"><span className="font-semibold text-cyan-100">{worldStats.era}</span><span>World day {worldStats.environment.clock.day} · {worldStats.environment.clock.text}</span><span>Simulation tick {worldStats.tick.toLocaleString()}</span><span>· {worldStats.policySource}</span><span className="capitalize">· {(["spring","summer","autumn","winter"] as const)[worldStats.environment.season]} · daylight {Math.round(worldStats.environment.daylight*100)}%</span><span>· {"zone" in worldStats.environment.weather&&"temperature" in worldStats.environment.weather?`Zone ${worldStats.environment.weather.zone} · ${worldStats.environment.weather.temperature}°C · `:""}{worldStats.environment.weather.condition} · wind {worldStats.environment.weather.wind} km/h (modeled) · synthetic cloud {Math.round(worldStats.environment.weather.cover*100)}%</span></div>
               <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-6">{[
                 ['Citizens',worldStats.citizenCount],['Outside central town',worldStats.remoteCitizens],['Research guest jobs',worldStats.researchComputer.completed],['Regional visits',worldStats.siteActivity.sites.reduce((n,s)=>n+s.visits,0)],['Regional occupational tasks',worldStats.siteActivity.sites.reduce((n,s)=>n+s.work,0)],['Moving',worldStats.moving],['Traveling',worldStats.traveling],['Avoiding / waiting',worldStats.blocked],['Encounters',worldStats.meetings],['Central homes',worldStats.homes],['Food stock',worldStats.food],['Goods stock',worldStats.goods],['Treasury credits',worldStats.wealth],['Knowledge stock',worldStats.knowledge],['Trade events',worldStats.trade],['Disputes',worldStats.disputes],['Choices',worldStats.decisionCount],['Goals completed',worldStats.completedGoals],['Goals failed',worldStats.failedGoals],['Exploration choices',worldStats.explorationChoices],['Avoidance steps',worldStats.avoidanceSteps],['Reroutes',worldStats.reroutes]
               ].map(([name,value])=><div key={String(name)} className="rounded border border-slate-700/80 bg-slate-900/50 px-2 py-1"><span className="block text-[10px] text-slate-400">{name}</span><strong className="text-sm tabular-nums">{Number(value).toLocaleString()}</strong></div>)}</div>
@@ -2582,7 +3390,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               <p className="text-[10px] text-slate-400">Local simulated economy and observed session activity. Not real financial, physical or GPU metrics.</p></>}
             </div>}
             {worldTab==='economy'&&<div className="space-y-2">
-              {worldStats?.civicLife&&<section className="space-y-2 rounded border border-slate-700 p-2"><h4 className="font-medium text-cyan-100">25 regional accounts</h4><p>Tax and retail settlements: {worldStats.civicLife.checks} checked · {worldStats.civicLife.failures} residual failures · Recorded thefts {worldStats.civicLife.crimeCount}</p><div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">{worldStats.civicLife.districts.map(d=><article key={d.id} className="rounded border border-slate-700 p-2"><strong>{WORLD_ZONES[d.id-1].name} · {d.community}</strong><p>{d.residents} residents · {d.homes} homes · {d.businesses} businesses</p><p>Food {d.food} · estimated unit price {d.foodPrice} · unmet rations {d.shortages}</p><p>Treasury {d.treasury} cr · wage tax {d.taxRate}% · collected {d.taxes} · spent {d.spending}</p><p>Health service {d.service}% · thefts {d.crimes} · restitutions {d.cases}</p></article>)}</div><details><summary>Commercial enterprises ({worldStats.civicLife.businesses.filter(b=>!b.closed).length} operating)</summary><div className="max-h-48 overflow-y-auto">{worldStats.civicLife.businesses.slice(-80).reverse().map(b=><p key={b.id} className="border-b border-slate-800 p-1">{b.name} #{b.id+1} · {WORLD_ZONES[b.zone-1].name} · Citizen {b.owner+1} · capital {b.capital} · stock {b.stock} · sales {b.sales} · {b.closed?'Closed':'Operating'}</p>)}</div></details><details><summary>Regional transportation services ({worldStats.civicLife.routes.length})</summary><div className="max-h-48 overflow-y-auto">{worldStats.civicLife.routes.map(r=><p key={r.from+':'+r.to+':'+r.mode}>{r.name} · {WORLD_ZONES[r.from-1].name} → {WORLD_ZONES[r.to-1].name} · {r.trips} service trips · {r.cargo} cargo units · level {r.level}</p>)}</div><p>Economic transit accounts are synthetic service settlements, not observed vehicle or passenger journeys.</p></details></section>}
+              {worldStats?.civicLife&&<section className="space-y-2 rounded border border-slate-700 p-2"><h4 className="font-medium text-cyan-100">49 regional accounts</h4><p>Economic conservation and settlement checks: {worldStats.civicLife.checks} checked · {worldStats.civicLife.failures} residual failures · Recorded thefts {worldStats.civicLife.crimeCount}</p><div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">{worldStats.civicLife.districts.map(d=><article key={d.id} className="rounded border border-slate-700 p-2"><strong>{WORLD_ZONES[d.id-1].name} · {d.community}</strong><p>{d.residents} residents · {d.homes} homes · {d.businesses} businesses</p><p>Food {d.food} · estimated unit price {d.foodPrice} · goods {d.goods} · unmet rations {d.shortages}</p><p>Treasury {d.treasury} cr · wage tax {d.taxRate}% · collected {d.taxes} · spent {d.spending}</p><p>Health service {d.service}% · thefts {d.crimes} · restitutions {d.cases}</p></article>)}</div><details><summary>Commercial enterprises ({worldStats.civicLife.businesses.filter(b=>!b.closed).length} operating)</summary><div className="max-h-48 overflow-y-auto">{worldStats.civicLife.businesses.slice(-80).reverse().map(b=><p key={b.id} className="border-b border-slate-800 p-1">{b.name} #{b.id+1} · {WORLD_ZONES[b.zone-1].name} · Citizen {b.owner+1} · capital {b.capital} · stock {b.stock} · sales {b.sales} · {b.closed?'Closed':'Operating'}</p>)}</div></details><details><summary>Regional transportation services ({worldStats.civicLife.routes.length})</summary><div className="max-h-48 overflow-y-auto">{worldStats.civicLife.routes.map(r=><p key={r.from+':'+r.to+':'+r.mode}>{r.name} · {WORLD_ZONES[r.from-1].name} → {WORLD_ZONES[r.to-1].name} · {r.trips} service trips · {r.cargo} cargo units · level {r.level}</p>)}</div><p>Economic transit accounts are synthetic service settlements, not observed vehicle or passenger journeys.</p></details></section>}
               {worldStats&&<details><summary>Production, payroll and transaction accounting</summary><p>Balanced transfer checks: {worldStats.society.checks.toLocaleString()} · Residual failures: {worldStats.society.failures}</p><div className="overflow-x-auto"><table className="w-full text-left text-xs"><thead><tr><th>Actual cumulative activity</th>{[1,2,3].map(n=><th key={n}>Faction {n}</th>)}</tr></thead><tbody>{SOCIETY_AUDIT_LABELS.map((label,i)=><tr key={label} className="border-t border-slate-800"><td>{label}</td>{worldStats.society.audit.map((r,f)=><td key={f}>{r[i].toLocaleString()}</td>)}</tr>)}</tbody></table></div><p className="text-[10px] text-slate-400">Recorded by the existing economic owner at the actual stock or credit mutation. Work input/output records are normalized simulated units; not a complete double-entry general ledger or physical resource model.</p></details>}
               {!worldStats?.infrastructure?<div className="text-slate-400">Waiting for the existing civilization economy…</div>:<>
                 <div className="flex flex-wrap gap-x-4 gap-y-1"><strong>Regional exchange</strong><span>Traded units: {worldStats.infrastructure.volume.toLocaleString()}</span><span>Settled credits: {worldStats.infrastructure.credits.toLocaleString()}</span></div>
@@ -2638,7 +3446,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
                 <span className="block text-slate-400" role="status">{matchingWorldObjects.length} matches{!worldStats?" · Waiting for simulated citizen and building evidence":""}</span>
               </label>
               {selectedObject&&<p className="break-words text-slate-400">World ID: <code>{selectedObject.id}</code> · {selectedObject.description}</p>}
-              {worldInspection?.kind==='citizen'&&(()=>{const a=worldStats?.society.profiles.find(p=>p.id===worldInspection.id&&p.generation===worldInspection.generation);const profile=a?worldObservationChannel.readCitizen(a.id,a.generation):undefined;return a?<article className="rounded border border-slate-700 p-2"><strong>{a.name}</strong><div className="flex flex-wrap gap-2 py-1"><button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>askCitizen(a.name)}>Ask Sarah in Chat</button></div>{profile?<div className="space-y-1 border-y border-slate-700 py-1"><p>Academy rank {profile.rank} · {profile.xp} XP · {profile.council?"Elected faction council member":"No elected council office"}</p>{profile.scene?<><p>Observed: {profile.scene.motion} · {profile.scene.kind} · {WORLD_ZONES[profile.scene.zone-1].name}</p><p>Grid X {profile.scene.cellX} / Z {profile.scene.cellZ}{profile.scene.destinationZone!==undefined?` · Destination zone ${profile.scene.destinationZone}`:""}{profile.scene.destinationSite?` · ${REGION_SITES.find(site=>site.id===profile.scene?.destinationSite)?.name??"Named site"}`:""}</p></>:<p>Off-screen: current model profile available; live scene activity is not observed.</p>}</div>:<p className="text-amber-200">Waiting for a fresh generation-matched profile.</p>}<p>Faction {a.faction+1} · {WORLD_WORK_LABELS[a.occupation]} · Skill {a.skill??0} · {a.wallet??0} local credits</p>{(()=>{const p=worldStats?.civicLife?.people.find(p=>p.id===a.id&&p.generation===a.generation);return p?<div className="space-y-1 border-y border-slate-700 py-1"><p>{p.phase} · age {p.ageYears} · {p.profession}</p><p>Purpose: {p.aspiration} · motivation {p.motivation}%</p><p>Residence: {WORLD_ZONES[p.zone-1].name} · education {p.education}% · career experience {p.experience}</p><p>Health {p.health}% · hunger {p.hunger}% · illness {p.illness}% · injury {p.injury}%</p><p>Lifetime wage income {p.income} cr · tax {p.tax} · business employer {p.employer<0?'None':p.employer+1} · outstanding regional loan {p.loan} · partner {p.partner<0?'None':`Citizen ${p.partner+1}`}</p></div>:null;})()}<p className="text-cyan-200">Personal quest level {1+Math.floor(Math.sqrt(a.completed))} · {a.completed} completed chains</p><p>Next: {['Discover a different regional site','Complete qualifying work or guest research','Meet another citizen'][a.phase]}</p><p>Observed visits {a.visits} · Qualified work {a.work} · Research {a.research} · Contacts {a.contacts}</p>{a.metric!==255&&<p>Last retained guest result: {['food','water','power'][a.metric]} = {a.result} simulated units</p>}<p className="text-[10px] text-slate-400">Generation-bound local evidence; quest level is separate from existing academy XP and money.</p></article>:<p>Current identity is no longer available. Select again.</p>;})()}
+              {worldInspection?.kind==='citizen'&&(()=>{const a=worldStats?.society.profiles.find(p=>p.id===worldInspection.id&&p.generation===worldInspection.generation);const profile=a?worldObservationChannel.readCitizen(a.id,a.generation):undefined;return a?<article className="rounded border border-slate-700 p-2"><strong>{a.name}</strong><div className="flex flex-wrap gap-2 py-1"><button type="button" className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>askCitizen(a.name)}>Ask Sarah in Chat</button></div>{profile?<div className="space-y-1 border-y border-slate-700 py-1"><p>Academy rank {profile.rank} · {profile.xp} XP · {profile.council?"Elected faction council member":"No elected council office"}</p>{profile.selfModel&&<div className="space-y-1 py-1"><p className="font-medium text-cyan-200">Individual cognitive self-model</p><p>Current objective: {["Awaiting turn","Food","Recovery","Education","Family and relationships","Recreation","Community planning","Research","Knowledge study"][profile.selfModel.goal]} · {profile.selfModel.turns} turns</p><p>Reflective reviews {profile.selfModel.reviews} · Positive outcomes {profile.selfModel.progress}</p><p>Simulated wellbeing {profile.selfModel.wellbeing}% · Stress {profile.selfModel.stress}% · Preference {["Not established","Food","Recovery","Education","Family and relationships","Recreation","Community planning","Research","Knowledge study"][profile.selfModel.preferredGoal]}</p><p className="text-[10px] text-slate-400">Generation-bound simulation at tick {profile.selfModel.observedTick}; not subjective emotion.</p></div>}{profile.scene?<><p>Observed: {profile.scene.motion} · {profile.scene.kind} · {WORLD_ZONES[profile.scene.zone-1].name}</p><p>Grid X {profile.scene.cellX} / Z {profile.scene.cellZ}{profile.scene.destinationZone!==undefined?` · Destination zone ${profile.scene.destinationZone}`:""}{profile.scene.destinationSite?` · ${REGION_SITES.find(site=>site.id===profile.scene?.destinationSite)?.name??"Named site"}`:""}</p></>:<p>Off-screen: current model profile available; live scene activity is not observed.</p>}</div>:<p className="text-amber-200">Waiting for a fresh generation-matched profile.</p>}<p>Faction {a.faction+1} · {WORLD_WORK_LABELS[a.occupation]} · Skill {a.skill??0} · {a.wallet??0} local credits</p>{(()=>{const p=worldStats?.civicLife?.people.find(p=>p.id===a.id&&p.generation===a.generation);return p?<div className="space-y-1 border-y border-slate-700 py-1"><p>{p.phase} · age {p.ageYears} · {p.profession}</p><p>Purpose: {p.aspiration} · motivation {p.motivation}%</p><p>Residence: {WORLD_ZONES[p.zone-1].name} · education {p.education}% · career experience {p.experience}</p><p>Health {p.health}% · hunger {p.hunger}% · illness {p.illness}% · injury {p.injury}%</p><p>Lifetime wage income {p.income} cr · tax {p.tax} · business employer {p.employer<0?'None':p.employer+1} · outstanding regional loan {p.loan} · partner {p.partner<0?'None':`Citizen ${p.partner+1}`}</p></div>:null;})()}<p className="text-cyan-200">Personal quest level {1+Math.floor(Math.sqrt(a.completed))} · {a.completed} completed chains</p><p>Next: {['Discover a different regional site','Complete qualifying work or guest research','Meet another citizen'][a.phase]}</p><p>Observed visits {a.visits} · Qualified work {a.work} · Research {a.research} · Contacts {a.contacts}</p>{a.metric!==255&&<p>Last retained guest result: {['food','water','power'][a.metric]} = {a.result} simulated units</p>}<p className="text-[10px] text-slate-400">Generation-bound local evidence; quest level is separate from existing academy XP and money.</p></article>:<p>Current identity is no longer available. Select again.</p>;})()}
               {worldInspection?.kind==='site'&&(()=>{const site=REGION_SITES.find(s=>s.id===worldInspection.id),facility=REGIONAL_FACILITIES.find(f=>f.id===worldInspection.id),activity=worldStats?.siteActivity.sites.find(s=>s.id===worldInspection.id);return site?<article className="rounded border border-slate-700 p-2">
                 <strong>{site.name}</strong>
                 {facility&&<p>{facility.activity} · Eligible roles: {facility.roles.map(r=>WORLD_WORK_LABELS[r]).join(', ')}</p>}
@@ -2658,6 +3466,8 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               <details><summary>Individual persistent quest chains ({worldStats.society.profiles.reduce((n,a)=>n+a.completed,0)} completed)</summary><div className="grid gap-1 sm:grid-cols-2">{worldStats.society.profiles.map(a=><button type="button" key={`${a.id}:${a.generation}`} onClick={()=>inspectWorld({kind:"citizen",id:a.id,generation:a.generation})} className="rounded border border-slate-700 p-1 text-left"><strong>{a.name}</strong><div>Level {1+Math.floor(Math.sqrt(a.completed))} · {a.completed} chains · {['Discovery','Work / research','Community'][a.phase]}</div></button>)}</div></details>
               <details><summary>Retained civilization events ({worldStats.society.history.length})</summary>{worldStats.society.history.slice().reverse().map((h,i)=><div key={`${h.tick}:${h.kind}:${i}`} className="border-b border-slate-800 p-1 text-xs">Tick {h.tick} · {SOCIETY_EVENT_NAMES[h.kind]} · {h.kind>=5?'Civilization':`Citizen ${h.actor+1} G${h.generation}`} · {h.kind===2?['food','water','power'][h.detail]??'research':`detail ${h.detail}`} · {h.value}</div>)}</details>
               <p className="text-[10px] text-slate-400">Group journal remains session-local. Individual chains and recent civilization events use the existing opt-in checkpoint; no scripted completion. Retention {worldRemember?'enabled':'disabled'} · last save {getThemeCheckpointStatus().replace(/_/g,' ')}.</p></>}</section>}
+            {worldTab==='conversation'&&<CitizenCognitionPanel/>}
+            
             {worldTab==='government'&&<section className="space-y-2" aria-label="Simulated regional government">{!worldStats?<p>Waiting for council evidence…</p>:<>
               <div className="grid gap-2 sm:grid-cols-3">{worldStats.council.offices.map(o=><article key={o.faction} className="rounded border border-slate-700 p-2"><strong>Faction {o.faction+1} council</strong><p className="text-cyan-200">{o.holder===null?'Vacant':`Citizen ${o.holder+1} G${o.generation}`}</p><p>Term {o.term} · {o.votes}/{o.eligible} ballots</p><p>Ends at council time {o.until}s · {o.candidateCount} candidates</p><p className="capitalize">Advisory priority: {o.priority}</p></article>)}</div>
               <details><summary>Advisory departments and local evidence charter</summary><div className="grid gap-2 sm:grid-cols-3">{worldStats.society.departments.map((departments,f)=><div key={f} className="rounded border border-slate-700 p-1"><strong>Faction {f+1}</strong>{departments.map(d=><p key={d.name}>{d.name}: {d.holder?worldStats.society.profiles.find(a=>a.id===d.holder!.id&&a.generation===d.holder!.generation)?.name??'Current delegate':'Vacant'}</p>)}</div>)}</div>{SOCIETY_RULES.map(r=><p key={r.id} className="text-xs p-1">{r.text}</p>)}<p className="text-[10px] text-slate-400">Department delegates are selected by current occupational competency; not additional elected offices or execution privileges.</p></details><details><summary>Election history</summary>{worldStats.council.history.slice().reverse().map((r,i)=><div key={`${r.faction}:${r.term}:${i}`} className="p-1 text-xs">{r.second}s · Faction {r.faction+1} · term {r.term} · {r.holder===null?'Vacant':`Citizen ${r.holder+1}`} · {r.votes}/{r.eligible} · {r.reason}</div>)}</details><p className="text-[10px] text-slate-400">Fictional local elections: 60 active-second terms, maximum two elected terms per current identity. Current tenure and twelve recent election receipts retained when the existing checkpoint is enabled. Advisory only; no authority over CORE, funds or real systems.</p></>}</section>}
@@ -2685,7 +3495,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
       </nav>}
       <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
       {effective.settlementWorld&&!worldMode ? <div role="alert" className="flex h-full items-center justify-center p-4 text-center text-cyan-100">World unavailable: a compatible 3D avatar asset is required. Select an installed 3D model, or return to Avatar and reopen World.</div> : <Canvas
-        shadows={!worldMode&&effective.shadowQuality !== "off"}
+        shadows={worldMode?worldShadowSize>0:effective.shadowQuality !== "off"}
         camera={viewportCamera}
         dpr={worldMode?Math.max(.5,worldDpr(worldStereoEnabled?"native":worldResolution, typeof window === "undefined" ? 1 : window.devicePixelRatio)*(!worldStereoEnabled&&worldAdaptive&&worldResolution!=="native"?worldResources.resolution_scale_ceiling:1)):qualityDpr(effective.quality)}
         gl={{ antialias: effective.quality !== "preview" && !(worldMode&&clientGraphics?.resolution==="performance"), alpha: true, powerPreference: "high-performance", precision: "highp" }}
@@ -2693,7 +3503,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
           gl.outputColorSpace = THREE.SRGBColorSpace;
           gl.toneMapping = THREE.ACESFilmicToneMapping;
           gl.toneMappingExposure = qualityToneExposure(effective.quality);
-          gl.shadowMap.enabled = !worldMode&&effective.shadowQuality !== "off";
+          gl.shadowMap.enabled = worldMode?worldShadowSize>0:effective.shadowQuality !== "off";
           gl.shadowMap.type = THREE.PCFSoftShadowMap;
           if (!worldMode) gl.setPixelRatio(Math.min(window.devicePixelRatio || 1, worldMode?1.5:effective.quality === "preview" ? 1.35 : isCinematicQuality(effective.quality) ? 3.5 : isHighOrBetterQuality(effective.quality) ? 2.75 : 2.0));
         }}
@@ -2707,7 +3517,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
         {(worldMode||safeRenderMode!=="gltf_model")&&<CameraController world={worldMode} />}
 
         {/* Background plane (optional) */}
-        {!worldMode&&<SceneBackground url={effective.backgroundUrl} type={effective.backgroundType} />}
+        {!worldMode&&(!personalScene||personalScene==="portrait")&&<SceneBackground url={effective.backgroundUrl} type={effective.backgroundType} />}
 
         {/* High-end local production lighting rig.  Body/skin/suit readability takes priority over VFX glow. */}
         {!worldMode&&<><hemisphereLight args={["#f7fcff", "#04060a", cinematicViewport ? 1.58 : highViewport ? 1.42 : 1.18]} />
@@ -2715,7 +3525,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
         <directionalLight
           castShadow
           position={[1.15, 3.6, 4.8]}
-          intensity={cinematicViewport ? 3.65 : highViewport ? 3.1 : 2.3}
+          intensity={personalScene&&personalScene!=="portrait"?2.1:cinematicViewport ? 3.65 : highViewport ? 3.1 : 2.3}
           color="#ffffff"
           shadow-mapSize-width={shadowMapSize}
           shadow-mapSize-height={shadowMapSize}
@@ -2759,10 +3569,10 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
               </Html>
             }
           >
-            {worldMode ? <AvatarWorld firstPerson={worldFirstPerson} visionYaw={worldVisionYaw} visionSelection={worldInspection} visionInspectTerrain={visionInspectTerrain&&!worldMenu} visionScanRequest={visionScanRequest} onVisionCapture={receiveVisionCapture} inspectedCitizen={worldInspection?.kind==="citizen"?worldInspection:undefined} followCitizen={followCitizen} onFollowCitizen={setFollowCitizen} randomTronDrills={randomTronDrills} trafficPolicy={worldTrafficPolicy} inspectionOnly={inspectionOnly} onInspect={inspectWorld} sprint={worldSprint} cutaway={worldCutaway||undefined} showLabels={worldLabels&&!worldStereoTest} environment={worldProfile?.environment??undefined} construction={worldProfile?.construction??undefined} policy={worldPolicy} policySource={worldProfile?.autonomy?"CORE policy":"local policy"} onStats={worldMenu||worldFirstPerson?setWorldStats:undefined} onPopulation={observePopulation} riderSupported={Boolean(rigStatus?.riderSupported && rigStatus.assetUrl===activeModelUrl)} proxyCount={effective.quarantineProxyCount} paused={worldPause.worldPaused} avatarPaused={worldPause.avatarPaused} onMount={setWorldRiding} locate={worldLocate} onActivity={setCitizenActivity} autonomous={worldAuto} follow={worldFollow} manual={worldManual} travel={worldTravel} onMoving={setWorldMoving} onStatus={setWorldStatus} onEncounter={greetWorld}
+            {worldMode ? <AvatarWorld renderBudget={worldRenderBudget} contactScreen={worldTablet?<WorldContactTablet webcam={homeWebcam}/>:undefined} onHomeEnter={goInside} shadowSize={worldShadowSize} materialURLs={showWorldMaterials?worldRealism.urls:undefined} firstPerson={worldFirstPerson} visionYaw={worldVisionYaw} visionSelection={worldInspection} visionInspectTerrain={visionInspectTerrain&&!worldMenu} visionScanRequest={visionScanRequest} onVisionCapture={receiveVisionCapture} onSurveyView={considerOrbitSurvey} inspectedCitizen={worldInspection?.kind==="citizen"?worldInspection:undefined} followCitizen={followCitizen} onFollowCitizen={setFollowCitizen} randomTronDrills={randomTronDrills} trafficPolicy={worldTrafficPolicy} inspectionOnly={inspectionOnly} onInspect={inspectWorld} sprint={worldSprint} cutaway={worldCutaway||undefined} showLabels={worldLabels&&!worldStereoTest} environment={worldProfile?.environment??undefined} construction={worldProfile?.construction??undefined} policy={worldPolicy} policySource={worldProfile?.autonomy?"CORE policy":"local policy"} onStats={worldMenu||worldFirstPerson?setWorldStats:undefined} onPopulation={observePopulation} riderSupported={Boolean(rigStatus?.riderSupported && rigStatus.assetUrl===activeModelUrl)} proxyCount={effective.quarantineProxyCount} paused={worldPause.worldPaused} avatarPaused={worldPause.avatarPaused} onMount={setWorldRiding} locate={worldLocate} onActivity={setCitizenActivity} autonomous={worldAuto} follow={worldFollow} manual={worldManual} travel={worldTravel} onMoving={setWorldMoving} onStatus={setWorldStatus} onEncounter={greetWorld}
               guest={effective.guestModelUrl ? <React.Suspense fallback={null}><GltfAvatar url={effective.guestModelUrl} expression="neutral" pose="stand" useRuntimeStage={false} avatarOffsetY={0} worldHeight={WORLD_HUMAN_HEIGHT} materialMode="balanced"/></React.Suspense>:undefined}>
               <React.Suspense fallback={<Html center><span className="whitespace-nowrap rounded bg-slate-950/90 px-2 py-1 text-xs text-cyan-100">Loading AgentX mesh…</span></Html>}>{primaryMesh}</React.Suspense>
-            </AvatarWorld> : primaryMesh}
+            </AvatarWorld> : personalScene&&personalScene!=="portrait"?<PersonalStage observerSeatRequest={observerSeatRequest} scene={homeRoomOverride??personalScene} scanRequest={visionScanRequest} onScan={receiveVisionCapture} onSurvey={considerHomeSurvey} manualKeys={homeKeys} selfPreviewCanvas={selfPreviewCanvas} onSelfPreview={setSelfPreviewActive} onDomestic={setDomesticUI} firstPerson={homeVR} webcam={homeWebcam} exitRequest={homeExitRequest} onExit={goOutside} position={homePos} onRoom={setActualRoom} remSleep={effective.currentAction==="rem_sleep"} studyActive={/^(research|researching|studying|learning|deep_learning)$/.test(effective.currentAction??"")} paused={worldPause.worldPaused||effective.embodiment?.motion?.context==="paused"} floor={effective.avatarOffsetY??-.08} activity={personalOverride?.activity??selfStudio?.personal?.activity??"idle"} ambient={!personalOverride&&selfStudio?.personal?.ambient===true} request={personalOverride?.request??personalRequest} motion={personalMotion} setPhase={setPersonalPhase} mirror={mirror}>{primaryMesh}</PersonalStage>:primaryMesh}
           </React.Suspense>
         ) : safeRenderMode === "video_sprite" && effective.videoUrl ? (
           <VideoSpriteAvatar url={effective.videoUrl} />
@@ -2779,7 +3589,7 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
           />
         )}
 
-        {!worldMode && effective.shadowQuality !== "off" && (
+        {!worldMode && (!personalScene||personalScene==="portrait") && effective.shadowQuality !== "off" && (
           <ContactShadows
             position={[0, (effective.avatarOffsetY ?? -1.16) + 0.02, 0]}
             opacity={cinematicViewport ? 0.66 : highViewport ? 0.56 : 0.38}
@@ -2792,7 +3602,8 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
         )}
 
         {/* True orbit/zoom is active in mesh-inspect mode.  Gold mode keeps subtle parallax so it does not expose a flat card when dragged. */}
-        {(!worldMode||!worldFirstPerson)&&<ViewportOrbitControls world={worldMode} mesh={safeRenderMode==="gltf_model"} pan={safeRenderMode==="gltf_model"&&(!worldMode||(!worldFollow&&!followCitizen))} />}
+        {(!worldMode?!(personalScene&&personalScene!=="portrait"&&homeVR):!worldFirstPerson)&&<ViewportOrbitControls world={worldMode} mesh={safeRenderMode==="gltf_model"} pan={safeRenderMode==="gltf_model"&&(!worldMode||(!worldFollow&&!followCitizen))} focusRequest={worldMode?undefined:faceFocusRequest} focusPoint={()=>{const p=homePos.current,home=!!personalScene&&personalScene!=="portrait",seated=["reading","watching","sitting","eating","working"].includes(personalPhase);return {target:new THREE.Vector3(home?p.x:0,(effective.avatarOffsetY??-.08)+(home?(seated?2.03:2.65):2.65),home?p.z:0),yaw:home?p.yaw:0};}} />}
+        {safeRenderMode==="gltf_model"&&activeModelUrl&&selfStudio&&<SpatialWitnessReader surface={worldMode?"world":personalScene&&personalScene!=="portrait"?"home":"portrait"} embodied={worldMode?worldFirstPerson:!!personalScene&&personalScene!=="portrait"&&homeVR}/>}
         {worldMode&&worldStereoEnabled&&<WorldStereoCompositor pattern={worldStereoPattern} swap={worldStereoSwap} calibration={worldStereoTest} firstPerson={worldFirstPerson} depth={worldStereoDepth} convergence={worldStereoConvergence} report={reportWorldStereo} failed={failWorldStereo}/>}
       </Canvas>}
       {worldMode&&worldStereoEnabled&&worldStereoTest&&<div className="absolute inset-0 z-40 flex items-end pointer-events-auto" onPointerDown={e=>e.stopPropagation()} role="group" aria-label="REAL-3D lens calibration">
@@ -2807,9 +3618,30 @@ export function Avatar3D({ speaking = false, listening = false, expression = "ne
           {worldStereoSignal&&!worldStereoSignal.pixelAligned&&<p className="mt-1 text-[10px] text-amber-200">Native pixel alignment is uncertain. Try native browser zoom and an unscaled viewport.</p>}
         </div>
       </div>}
-      {worldMode&&worldFirstPerson&&!worldMenu&&!worldStereoTest&&<WorldVisionCockpit stats={worldStats} selection={worldInspection} inspectTerrain={visionInspectTerrain} onMode={()=>setVisionInspectTerrain(v=>!v)} onClear={()=>setWorldInspection(null)} onAsk={askCitizen} onQuestion={askWorldQuestion} onTravel={travelTo} onTrial={runTrafficTrial} scan={visionScan} onScan={requestVisionScan} onDismiss={cancelVisionScan} busy={visionBusy} localScan={localVisionScan}/>}
+      <div hidden={worldMode||!selfPreviewActive} className="pointer-events-none absolute bottom-12 left-2 z-20 max-w-[38%] overflow-hidden rounded border border-cyan-400/50 bg-slate-950/90 shadow-lg">
+        <canvas ref={selfPreviewCanvas} width={320} height={180} className="block w-full" aria-label="Live virtual desk camera showing Sarah"/>
+        <div className="px-2 py-1 text-[10px] text-cyan-100">Sarah · Virtual camera</div>
+      </div>
+      {!worldMode&&!homeVR&&safeRenderMode==="gltf_model"&&<button title="Zoom to face; right-drag or Shift-drag to pan vertically" className="absolute right-2 top-2 z-20 rounded border border-cyan-500/50 bg-slate-950/85 px-2 py-1 text-xs text-cyan-100" onClick={()=>setFaceFocusRequest(v=>v+1)}>Face focus</button>}
+      {!worldMode&&homeVR&&personalScene&&personalScene!=="portrait"&&<div className="pointer-events-none absolute inset-0 z-20 overflow-hidden text-[11px] leading-snug text-cyan-100">
+        <div className="absolute left-1/2 top-1/2 h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-300/60"><span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-cyan-200"/></div>
+        <div className="absolute left-2 top-2 max-w-[min(22rem,90%)] rounded-md border border-cyan-400/40 bg-slate-950/90 px-2 py-1.5 shadow-lg">
+          <div className="font-semibold tracking-wide text-cyan-200">SARAH · HOME VISION</div>
+          <p>{actualRoom??"Hall"} · {personalPhase}</p><p className="tabular-nums">{homeEye?worldVisionHeading(homeEye.yaw)+" · X "+homeEye.eye.x.toFixed(1)+" / Y "+homeEye.eye.y.toFixed(1)+" / Z "+homeEye.eye.z.toFixed(1):"Waiting for eye telemetry"}</p>
+          <button className="pointer-events-auto rounded border border-cyan-500/50 px-2 py-1" disabled={!localVisionScan||visionBusy} onClick={()=>requestVisionScan(undefined,"home")}>{visionBusy?"Scanning…":"Scan now"}</button>
+          <p>{visionScan?.status||"Automatic local survey of new viewpoints"}</p>
+        </div>
+        <div className="pointer-events-auto absolute bottom-12 right-2 grid grid-cols-3 gap-1 rounded bg-slate-950/85 p-1" aria-label="Home first-person movement">
+          {(["","w","","a","s","d"] as const).map((key,i)=>key?<button type="button" key={i} aria-label={key==="w"?"Walk forward":key==="s"?"Walk backward":key==="a"?"Walk left":"Walk right"} disabled={sharedPaused} className="min-h-9 min-w-9 touch-none rounded border border-cyan-500/40" onPointerDown={e=>{e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);homeKeys.current.add(key);}} onPointerUp={()=>homeKeys.current.delete(key)} onPointerCancel={()=>homeKeys.current.delete(key)} onLostPointerCapture={()=>homeKeys.current.delete(key)}>{({w:"↑",a:"←",s:"↓",d:"→"})[key]}</button>:<span key={i}/>)}
+        </div>
+        {visionScan?.capture?.surface==="home"&&visionScan.result&&<div className="absolute right-2 top-24 max-w-[48%] max-h-[60%] overflow-auto rounded border border-cyan-500/40 bg-slate-950/90 p-2"><b>Local SOBJE · {visionScan.result.method==="model"?"detector":"pixel regions"}</b><div className="relative"><img src={visionScan.capture.dataUrl} alt="Sanitized local synthetic observation" className="w-full"/>{visionScan.result.targets.slice(0,8).map(t=><span key={t.id} className="absolute border border-cyan-300 text-[9px] text-white" style={{left:`${t.bbox[0]*100}%`,top:`${t.bbox[1]*100}%`,width:`${(t.bbox[2]-t.bbox[0])*100}%`,height:`${(t.bbox[3]-t.bbox[1])*100}%`}}>{t.id}</span>)}</div>{visionScan.result.targets.slice(0,8).map(t=><p key={t.id}>{t.id} · {t.label} · {t.color}{visionScan.result?.method==="pixel_regions"&&<span className="block text-cyan-200">{sceneHintsForRegion(t.bbox,visionScan.capture?.sceneHints??[]).join(", ")}</span>}</p>)}<button className="pointer-events-auto rounded border px-2 py-1" onClick={()=>setVisionScan({status:""})}>Dismiss</button></div>}
+      </div>}
+      {worldMode&&worldFirstPerson&&!worldMenu&&!worldStereoTest&&<WorldVisionCockpit stats={worldStats} selection={worldInspection} inspectTerrain={visionInspectTerrain} onMode={()=>setVisionInspectTerrain(v=>!v)} onClear={()=>setWorldInspection(null)} onAsk={askCitizen} onQuestion={askWorldQuestion} onTravel={travelTo} onTrial={runTrafficTrial} scan={visionScan} onScan={()=>requestVisionScan()} onDismiss={cancelVisionScan} busy={visionBusy} localScan={localVisionScan}/>}
       {worldMode&&worldFirstPerson&&!worldMenu&&!worldStereoTest&&<div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-wrap items-end justify-between gap-2 p-2 text-xs text-cyan-100">
-        <div className="rounded bg-slate-950/85 px-2 py-1">Virtual eye view · Drag to look · WASD / arrows · {visionInspectTerrain?"Tap target to inspect":"Tap terrain to travel"}</div>
+        <div className="rounded bg-slate-950/85 px-2 py-1">{worldStats?.embodiment?.mode==="vehicle"?"Driving · WASD / arrows · "+(worldStats.embodiment.reason??""):worldStats?.embodiment?.mode==="interior"?"Inside · "+(worldStats.embodiment.floor===-1?"Basement / parking":"Floor "+((worldStats.embodiment.floor??0)+1)):"Embodied eye view · Drag down to see your body · WASD / arrows"}</div>
+        <div className="pointer-events-auto flex gap-1 flex-wrap rounded bg-slate-950/85 p-1" aria-label="Physical interactions">
+          {([["drive-board","Enter car"],["drive-exit","Park / exit"],["interior-enter","Enter building"],["interior-exit","Exit building"],["interior-up","Stairs up"],["interior-down","Stairs down"],["garage-open","Open garage"],["garage-close","Close garage"],["garage-take-compact","Take compact"],["garage-take-utility","Take utility"],["garage-take-van","Take van"]] as const).filter(([key])=>worldStats?.embodiment?.mode==="vehicle"?key==="drive-exit":worldStats?.embodiment?.mode==="interior"?(key.startsWith("interior-")&&key!=="interior-enter"||worldStats.embodiment.floor===-1&&key.startsWith("garage-")):key==="drive-board"||key==="interior-enter").map(([key,label])=><button key={key} type="button" disabled={sharedPaused||inspectionOnly} className="rounded border border-cyan-500/40 px-2 py-1" onClick={()=>{clearWorldKeys();setWorldAuto(false);travelTo(key);containerRef.current?.focus({preventScroll:true});}}>{label}</button>)}
+        </div>
         <div className="pointer-events-auto grid grid-cols-3 gap-1 rounded bg-slate-950/85 p-1" role="group" aria-label="First-person movement">
           {(["","w","","a","s","d"] as const).map((key,i)=>key?<button type="button" key={i} aria-label={key==="w"?"Walk forward":key==="s"?"Walk backward":key==="a"?"Walk left":"Walk right"} disabled={sharedPaused} className="min-h-10 min-w-10 touch-none rounded border border-cyan-500/40 text-base disabled:opacity-50" onPointerDown={e=>{e.preventDefault();e.stopPropagation();e.currentTarget.setPointerCapture(e.pointerId);clearWorldKeys();setWorldAuto(false);worldManual.current=worldDirection(key)??null;}} onPointerUp={clearWorldKeys} onPointerCancel={clearWorldKeys} onLostPointerCapture={clearWorldKeys} onKeyDown={e=>{if(e.key===" "||e.key==="Enter"){e.preventDefault();setWorldAuto(false);worldManual.current=worldDirection(key)??null;}}} onKeyUp={clearWorldKeys}>{key==="w"?"↑":key==="s"?"↓":key==="a"?"←":"→"}</button>:<span key={i}/>)}
         </div>

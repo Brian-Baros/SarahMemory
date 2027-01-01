@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { THEME_LEARNING_KEY, advanceLightWorld, getRetainedThemeLearning, getCivilizationVisualSnapshot, createAvatarWorldScene, canvasSize, createBackgroundCurriculum, publishThemeLearning, themeLearningSummary, createScene, createSceneSeed, createThemeLearningSession, loadThemeLearning, saveThemeLearning, type ThemeLearningSession, SCENE_FPS, type ThemeSceneId, type SceneIntensity } from '@/lib/themeScenes';
 
-import { REGION_SITES } from "@/lib/avatarEmbodiment";
+import { REGION_SITES, updateHomeRoutineWitness } from "@/lib/avatarEmbodiment";
 import { initializeRegionProjection } from "@/lib/themeScenes";
 import matrixAvatarGlyph from '@/assets/sarah-goldstandard-idle.png';
 import { createThemeAudio } from '@/lib/themeSceneAudio';
@@ -22,12 +22,13 @@ interface Props {
   visible?: boolean;
   rememberLearning?: boolean;
   observeLight?: boolean;
+  managedLearning?: boolean;
 }
 // Battery Status API is optional and unavailable on some browsers.
 interface BatteryState extends EventTarget { charging: boolean }
 
 /** Decorative canvas only: never owns input events, user data, or execution. */
-export function ThemeScene({ scene, seed, intensity, animated, paused = false, reduceMotion = false, pauseOnBattery = true, sound = false, volume = .35, live = false, learning = false, rememberLearning = false, learningPaused = false, visible = true, observeLight=false }: Props) {
+export function ThemeScene({ scene, seed, intensity, animated, paused = false, reduceMotion = false, pauseOnBattery = true, sound = false, volume = .35, live = false, learning = false, rememberLearning = false, learningPaused = false, visible = true, observeLight=false, managedLearning=false }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const learningSession = useRef<ThemeLearningSession | undefined>(undefined);
   const curriculum = useRef<{bank:ThemeLearningSession;runner:ReturnType<typeof createBackgroundCurriculum>} | undefined>(undefined);
@@ -37,7 +38,8 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
   const sessionSeed = useRef<number | null>(null);
   if (sessionSeed.current === null) sessionSeed.current = createSceneSeed();
   useEffect(() => {
-    if (!learning || !live) { curriculum.current = undefined; learningSession.current = undefined; lastCheckpoint.current = 0; lastSavedRevision.current = 0; }
+    if (managedLearning) { curriculum.current = undefined; learningSession.current = learning ? getRetainedThemeLearning() : undefined; }
+    else if (!learning || !live) { curriculum.current = undefined; learningSession.current = undefined; lastCheckpoint.current = 0; lastSavedRevision.current = 0; }
     else if (!learningSession.current) {
       learningSession.current = getRetainedThemeLearning();
       if (!learningSession.current&&rememberLearning) { try { learningSession.current = loadThemeLearning(window.localStorage); } catch { /* storage unavailable */ } }
@@ -47,7 +49,7 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
     }
     const bank=learningSession.current;
     if(bank&&live&&learning&&scene==='hacktheplanet'&&!bank.htp.enabled){bank.htp.enabled=true;bank.htp.revision++;}
-    if(bank&&curriculum.current?.bank!==bank)curriculum.current={bank,runner:createBackgroundCurriculum(bank,(sessionSeed.current??seed)^0x52423135)};
+    if(!managedLearning&&bank&&curriculum.current?.bank!==bank)curriculum.current={bank,runner:createBackgroundCurriculum(bank,(sessionSeed.current??seed)^0x52423135)};
     const canvas = ref.current;
     if (!canvas) return;
     let context: CanvasRenderingContext2D | null = null;
@@ -60,7 +62,7 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
     if (soundscape) { window.addEventListener('pointerdown', unlock); window.addEventListener('keydown', unlock); }
     let disposed = false, lost = false, failed = false;
     let lastPublish=0;
-    let frame = 0, previous = 0, clock = 0, slowFrames = 0, fps = SCENE_FPS[intensity];
+    let frame = 0, previous = 0, clock = 0, slowFrames = 0, fastFrames = 0, fps = SCENE_FPS[intensity];
     let renderer: ReturnType<typeof createScene> | undefined;
     let battery: BatteryState | undefined;
     const motion = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : undefined;
@@ -73,7 +75,7 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
     }
     function flushLearning() {
       const bank = learningSession.current;
-      if (!live || !learning || !rememberLearning || !bank) return;
+      if (managedLearning || !live || !learning || !rememberLearning || !bank) return;
       const revision = bank.portal.revision + bank.htp.revision + themeLearningSummary(bank).total + bank.ocr.trials + bank.vocabulary.reduce((a,b)=>a+b,0) + bank.civilization.tick + bank.tetrisProgress.bestLines + bank.tetrisProgress.bestLevel + bank.tetrisProgress.bestScore + bank.tetrisProgress.byStart.reduce((a,b)=>a+b,0) + bank.pacProgress.bestScore + bank.pacProgress.byLevel.reduce((a,b)=>a+b,0) + bank.cubeProgress.solved + bank.sudokuProgress.solved + bank.civilization.worldMemory.minds.reduce((n,r)=>n+r.counts[1]+r.counts[2],0) + bank.civilization.worldMemory.relations.reduce((n,r)=>n+r.count,0) + bank.civilization.society.revision;
       if (revision === lastSavedRevision.current) {
         try { if (window.localStorage.getItem(THEME_LEARNING_KEY) !== null) return; } catch { return; }
@@ -84,6 +86,7 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
     function tick(now: number) {
       frame = 0;
       if (!canAnimate()) { soundscape?.setActive(false); return; }
+      if (managedLearning && learning && learningSession.current !== getRetainedThemeLearning()) { learningSession.current = getRetainedThemeLearning(); resize(true); return; }
       if (!previous) previous = now;
       const elapsed = now - previous;
       if (elapsed >= 1000 / fps) {
@@ -93,12 +96,13 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
         const start = performance.now(); draw(dt);
         const cost = performance.now() - start;
         const bank = learningSession.current;
-        if(live && now-lastPublish>=1000){publishThemeLearning(bank);lastPublish=now;}
+        if(!managedLearning && live && now-lastPublish>=1000){publishThemeLearning(bank);lastPublish=now;}
         // Fixed-size overwrite, periodic and lifecycle-triggered. Never delete on pause.
         if (!failed && now - lastCheckpoint.current >= 15000) { lastCheckpoint.current = now; flushLearning(); }
-        if (cost > 1000 / fps * .65 || elapsed > 1000 / fps * 2.5) slowFrames++;
-        else slowFrames = Math.max(0, slowFrames - 1);
-        if (slowFrames >= 8) { fps = Math.max(6, Math.floor(fps / 2)); slowFrames = 0; }
+        if (cost > 1000 / fps * .65 || elapsed > 1000 / fps * 2.5) { slowFrames++; fastFrames = 0; }
+        else { slowFrames = Math.max(0, slowFrames - 1); if (cost < 1000 / fps * .25) fastFrames++; else fastFrames = 0; }
+        if (slowFrames >= 8) { fps = Math.max(6, Math.floor(fps / 2)); slowFrames = fastFrames = 0; }
+        else if (fastFrames >= 90) { fps = Math.min(SCENE_FPS[intensity], fps + 3); fastFrames = 0; }
       }
       if (canAnimate()) frame = requestAnimationFrame(tick);
     }
@@ -137,13 +141,13 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
     }
     // Independent of wallpaper visibility, motion preferences and maximized windows.
     // Honor explicit learning stop, sleep, background-tab suspension and battery policy.
-    const practiceTimer=live&&learning&&bank?window.setInterval(()=>{
+    const practiceTimer=!managedLearning&&live&&learning&&bank?window.setInterval(()=>{
       if(disposed||learningPaused||document.hidden||(pauseOnBattery&&battery&&!battery.charging))return;
       curriculum.current?.runner.tick();
       const now=performance.now();if(now-lastPublish>=1000){publishThemeLearning(bank);lastPublish=now;}
       if(now-lastCheckpoint.current>=15000){lastCheckpoint.current=now;flushLearning();}
     },100):undefined;
-    if(live) publishThemeLearning(learningSession.current);
+    if(!managedLearning&&live) publishThemeLearning(learningSession.current);
     flushLearning();
     resize(true);
     const mapRefresh=(observeLight||scene==='hacktheplanet')?window.setInterval(()=>{if(!canAnimate()&&visible&&!paused&&!document.hidden&&!disposed&&!(pauseOnBattery&&battery&&!battery.charging))draw(0);},1000):undefined;
@@ -151,7 +155,7 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
       if(practiceTimer!==undefined)window.clearInterval(practiceTimer);
       if(mapRefresh!==undefined)window.clearInterval(mapRefresh);
       flushLearning();
-      if(live) publishThemeLearning(learningSession.current);
+      if(!managedLearning&&live) publishThemeLearning(learningSession.current);
       disposed = true; cancel(); observer?.disconnect(); soundscape?.dispose();
       window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock);
       window.removeEventListener('resize', onResize);
@@ -162,27 +166,86 @@ export function ThemeScene({ scene, seed, intensity, animated, paused = false, r
       canvas.removeEventListener('contextrestored', onRestored);
       battery?.removeEventListener('chargingchange', sync);
     };
-  }, [scene, seed, intensity, animated, paused, reduceMotion, pauseOnBattery, sound, volume, live, learning, rememberLearning, learningPaused, visible, observeLight]);
+  }, [scene, seed, intensity, animated, paused, reduceMotion, pauseOnBattery, sound, volume, live, learning, rememberLearning, learningPaused, visible, observeLight, managedLearning]);
   return <div className="sarah-theme-scene" data-scene={scene} aria-hidden="true"><canvas ref={ref} /></div>;
 }
 
-/** One foreground simulation owner, mounted above desktop/mobile shell. Wallpaper and 3D view are observers. */
+/** A single shell-owned clock per workstation document. Theme and WebGL views are consumers.
+ * Preserve the same civic engine and checkpoint; never run the optional academy as a second civic clock.
+ * Browser/OS suspension cannot be defeated: at most two due ticks per wake, no unbounded backlog.
+ */
 export function LightWorldRuntime({enabled,running,learning,remember,pauseOnBattery,sleeping,cryptology=false}:{enabled:boolean;running:boolean;learning:boolean;remember:boolean;pauseOnBattery:boolean;sleeping:boolean;cryptology?:boolean}){
+ const config=useRef({running,learning,remember,pauseOnBattery,sleeping,cryptology});
+ config.current={running,learning,remember,pauseOnBattery,sleeping,cryptology};
+ const reconcile=useRef<(()=>void)|undefined>(undefined);
  useEffect(()=>{
-  if(!enabled)return;initializeRegionProjection(REGION_SITES.map(site=>({id:site.id,name:site.name,kind:site.kind,...site.cell})));let bank=getRetainedThemeLearning();
-  if(!bank&&remember){try{bank=loadThemeLearning(window.localStorage);}catch{/* storage unavailable */}}
-  bank??=createThemeLearningSession();if(cryptology&&learning&&!bank.htp.enabled){bank.htp.enabled=true;bank.htp.revision++;}let disposed=false,battery:BatteryState|undefined,revision=-1;
-  const curriculum=learning?createBackgroundCurriculum(bank,bank.civilization.seed^0x533237,false):undefined;
-  const permitted=()=>!disposed&&running&&!sleeping&&!document.hidden&&!(pauseOnBattery&&battery&&!battery.charging);
-  const flush=()=>{if(!remember||!bank)return;const next=bank.portal.revision+bank.htp.revision+bank.civilization.tick+themeLearningSummary(bank).total+bank.civilization.society.revision;if(next===revision)return;try{if(saveThemeLearning(bank,window.localStorage))revision=next;}catch{/* retain existing checkpoint */}};
-  const tick=()=>{if(permitted()&&bank){advanceLightWorld(bank,true);publishThemeLearning(bank);}};
-  if(running&&bank.civilization.tick===0&&permitted())advanceLightWorld(bank,true);
+  if(!enabled)return;
+  initializeRegionProjection(REGION_SITES.map(site=>({id:site.id,name:site.name,kind:site.kind,...site.cell})));
+  let bank=getRetainedThemeLearning();
+  if(!bank&&config.current.remember){try{bank=loadThemeLearning(window.localStorage);}catch{/* storage unavailable */}}
+  bank??=createThemeLearningSession();
+  let disposed=false,battery:BatteryState|undefined,revision=-1;
+  let curriculum:ReturnType<typeof createBackgroundCurriculum>|undefined;
+  const interval=1000; // R12: 300 civic ticks per five-minute world day.
+  let next=performance.now()+interval,wasPermitted=false;
+  const permitted=()=>!disposed&&config.current.running&&!config.current.sleeping&&!(config.current.pauseOnBattery&&battery&&!battery.charging);
+  const ensureCurrent=()=>{
+    const retained=getRetainedThemeLearning();
+    if(bank!==retained){
+      bank=retained??createThemeLearningSession();
+      curriculum=undefined;
+      revision=-1;
+      publishThemeLearning(bank);
+    }
+    if(config.current.cryptology&&config.current.learning&&!bank.htp.enabled){bank.htp.enabled=true;bank.htp.revision++;}
+    return bank;
+  };
+  const flush=()=>{
+    // Forget invalidates the old session; never resurrect it during cleanup.
+    if(!config.current.remember||!bank||getRetainedThemeLearning()!==bank)return;
+    const value=bank.portal.revision+bank.htp.revision+bank.civilization.tick+themeLearningSummary(bank).total+bank.ocr.trials+bank.vocabulary.reduce((a,b)=>a+b,0)+bank.civilization.society.revision+bank.tetrisProgress.bestScore+bank.pacProgress.bestScore+bank.cubeProgress.solved+bank.sudokuProgress.solved;
+    if(value===revision)return;
+    try{if(saveThemeLearning(bank,window.localStorage))revision=value;}catch{/* retain existing checkpoint */}
+  };
+  const sync=()=>{
+    const active=permitted();
+    if(active!==wasPermitted){
+      wasPermitted=active;next=performance.now()+interval;
+      if(!active){updateHomeRoutineWitness(false);flush();}
+    }
+    if(!config.current.learning)curriculum=undefined;
+  };
+  const tick=()=>{
+    sync();
+    if(!wasPermitted)return;
+    const now=performance.now();
+    if(now<next)return;
+    updateHomeRoutineWitness(true);
+    const current=ensureCurrent();
+    const due=Math.min(2,1+Math.floor((now-next)/interval));
+    // Drop excess elapsed time rather than create a backlog after browser throttling or OS sleep.
+    next=now-next>=2*interval?now+interval:next+due*interval;
+    for(let i=0;i<due;i++)advanceLightWorld(current,true);
+    publishThemeLearning(current);
+  };
+  const practice=()=>{
+    if(!permitted()||!config.current.learning||document.hidden)return;
+    const current=ensureCurrent();
+    curriculum??=createBackgroundCurriculum(current,current.civilization.seed^0x533237,false);
+    curriculum.tick();
+  };
   publishThemeLearning(bank);
-  const clock=window.setInterval(tick,2000),practice=curriculum?window.setInterval(()=>{if(permitted())curriculum.tick();},100):undefined,save=window.setInterval(flush,15000);
-  if(pauseOnBattery){try{(navigator as Navigator&{getBattery?:()=>Promise<BatteryState>}).getBattery?.().then(value=>{if(!disposed)battery=value;}).catch(()=>{});}catch{/* optional API */}}
+  sync();
+  if(wasPermitted&&bank.civilization.tick===0){advanceLightWorld(ensureCurrent(),true);publishThemeLearning(bank);}
+  const clock=window.setInterval(tick,500),practiceTimer=window.setInterval(practice,100),save=window.setInterval(flush,15000);
+  if(config.current.pauseOnBattery||typeof (navigator as Navigator&{getBattery?:()=>Promise<BatteryState>}).getBattery==='function'){
+    try{(navigator as Navigator&{getBattery?:()=>Promise<BatteryState>}).getBattery?.().then(value=>{if(!disposed){battery=value;battery.addEventListener('chargingchange',sync);sync();}}).catch(()=>{});}catch{/* optional API */}
+  }
+  reconcile.current=sync;
   window.addEventListener('pagehide',flush);document.addEventListener('visibilitychange',flush);
-  return()=>{disposed=true;window.clearInterval(clock);window.clearInterval(save);if(practice!==undefined)window.clearInterval(practice);flush();window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',flush);};
- },[enabled,running,learning,remember,pauseOnBattery,sleeping,cryptology]);
+  return()=>{disposed=true;updateHomeRoutineWitness(false);reconcile.current=undefined;window.clearInterval(clock);window.clearInterval(save);window.clearInterval(practiceTimer);flush();battery?.removeEventListener('chargingchange',sync);window.removeEventListener('pagehide',flush);document.removeEventListener('visibilitychange',flush);};
+ },[enabled]);
+ useEffect(()=>{reconcile.current?.();},[running,learning,remember,pauseOnBattery,sleeping,cryptology]);
  return null;
 }
 

@@ -586,10 +586,10 @@ export function DesktopShell() {
             filter: "brightness(var(--wallpaper-brightness)) blur(var(--wallpaper-blur))",
             transform: backgroundBlur > 0 ? "scale(1.02)" : undefined,
           }}>
-            <ThemeScene scene={themeScene ?? (selectedScene==="hacktheplanet"?"hacktheplanet":"matrix")} visible={!!themeScene} learningPaused={sleepModeActive} seed={sceneSeed(settings.themeSceneSeed)} intensity={sceneIntensity(settings.themeSceneIntensity)}
+            <ThemeScene managedLearning scene={themeScene ?? (selectedScene==="hacktheplanet"?"hacktheplanet":"matrix")} visible={!!themeScene} learningPaused={sleepModeActive} seed={sceneSeed(settings.themeSceneSeed)} intensity={sceneIntensity(settings.themeSceneIntensity)}
               animated={settings.themeSceneAnimated !== false} paused={pauseThemeScene}
               reduceMotion={settings.themeSceneReduceMotion === true} pauseOnBattery={settings.themeScenePauseOnBattery !== false}
-              learning={selectedScene!=="light" && selectedScene!=="hacktheplanet" && settings.themeSceneLearning === true} rememberLearning={settings.themeSceneRememberLearning === true} sound={themeScene==="light"?settings.worldAmbientEnabled!==false&&settings.soundEffects!==false&&settings.lightWorldRunning!==false:settings.themeSceneSound === true} volume={(settings.themeSceneVolume ?? 35) / 100 * (settings.masterVolume ?? 78) / 100 * (settings.outputVolume ?? 82) / 100} live={selectedScene!=="light" && selectedScene!=="hacktheplanet"} observeLight={themeScene==="light"} />
+              learning={selectedScene!=="light" && settings.themeSceneLearning === true} rememberLearning={settings.themeSceneRememberLearning === true} sound={themeScene==="light"?settings.worldAmbientEnabled!==false&&settings.soundEffects!==false&&settings.lightWorldRunning!==false:settings.themeSceneSound === true} volume={(settings.themeSceneVolume ?? 35) / 100 * (settings.masterVolume ?? 78) / 100 * (settings.outputVolume ?? 82) / 100} live={selectedScene!=="light" && selectedScene!=="hacktheplanet"} observeLight={themeScene==="light"} />
           </div>
         )}
         {!themeScene && wallpaperUrl && (

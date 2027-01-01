@@ -1,6 +1,6 @@
 import { getThemeLearningSummary, getCivilizationVisualSnapshot, CIVILIZATION_ROLES, CITIZEN_COURSES, verifiedSimulationCount, getThemePracticeWords, type ThemeSceneId } from '@/lib/themeScenes';
 // AvatarPanel.tsx
-import React, { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Camera, ExternalLink, Maximize2, Monitor, UserRound, Settings2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -10,10 +10,10 @@ import { toast } from "sonner";
 import { useSarahStore, getMediaMusicTempo, subscribeMediaMusicTempo } from "@/stores/useSarahStore";
 import { usePreviewStore } from "@/stores/usePreviewStore";
 import { probeWorldClient, type WorldClientGraphics } from "@/lib/worldResolution";
-import { api } from "@/lib/api";
+import { api, registerConversationalSelfBody, takeConversationalOutfitProposal, takePersonalPresentationProposal, type PersonalProfile, type AvatarEvolutionStatus, type AvatarEvolutionCandidate } from "@/lib/api";
 import { apiFetch, getApiBase } from "@/lib/config";
 import { useGLTF } from "@react-three/drei";
-import { inspectLocalAvatarGlb, trainMotorTracking, motorTrackingLoss, inferStyleContext, type SelfInspection, type AvatarSelfStudio, type StyleContext, WARDROBE_PROFILES, contextualWardrobe, customWardrobeColor, readAvatarAppearancePreference, writeAvatarAppearancePreference, avatarAppearanceNeedsHigh, AVATAR_APPEARANCE_KEY, type AvatarAppearance, restoreCloset, retainCloset, type WardrobeProfile, type TextileDesign } from "@/lib/avatarEmbodiment";
+import { inspectLocalAvatarGlb, trainMotorTracking, motorTrackingLoss, inferStyleContext, type SelfInspection, type AvatarSelfStudio, type StyleContext, WARDROBE_PROFILES, contextualWardrobe, customWardrobeColor, readAvatarAppearancePreference, writeAvatarAppearancePreference, avatarAppearanceNeedsHigh, AVATAR_APPEARANCE_KEY, type AvatarAppearance, restoreCloset, retainCloset, type WardrobeProfile, type TextileDesign, restorePersonal, PERSONAL_KEY, PERSONAL_SCENES, PERSONAL_OUTFITS, choosePersonalPresentation, type PersonalPreferences, type PersonalInspection, type PersonalObserved, type PersonalScene, PERSONAL_ACTIVITIES } from "@/lib/avatarEmbodiment";
 
 import { AvatarBackground } from "./AvatarBackground";
 import { WebcamOverlay } from "./WebcamOverlay";
@@ -556,7 +556,7 @@ function useSessionAvatarAsset(kind:"glb"|"atlas"){
       }
       if(token!==revision.current)return;
       const url=URL.createObjectURL(new Blob([file],{type:kind==="glb"?"model/gltf-binary":"image/png"}));
-      setAsset({url,name:file.name.slice(0,120),detail});setError("");
+      setAsset({url,name:file.name.slice(0,120),detail});setError("");return true;
     }catch(e){if(token===revision.current)setError(e instanceof Error?e.message:"Asset inspection failed.");}
   }
   return {asset,error,choose,clear};
@@ -564,10 +564,77 @@ function useSessionAvatarAsset(kind:"glb"|"atlas"){
 
 function isLocalAvatarService(){try{const u=new URL(getApiBase(),window.location.href);return u.origin===window.location.origin&&["127.0.0.1","localhost","[::1]"].includes(u.hostname)&&u.pathname==="/"&&!u.username&&!u.password;}catch{return false;}}
 
+const AVATAR_AUTO_RETAIN_KEY="sarah.avatar.autoRetain.v1";
+let avatarAutoRetainSession:boolean|undefined;
+function readAvatarAutoRetain():boolean {
+  if(avatarAutoRetainSession!==undefined)return avatarAutoRetainSession;
+  try{return localStorage.getItem(AVATAR_AUTO_RETAIN_KEY)!=="0";}catch{return true;}
+}
+
+const AVATAR_OPTION_SECTIONS = [
+  ["display", "Display & graphics"],
+  ["appearance", "Appearance"],
+  ["wardrobe", "Wardrobe & closet"],
+  ["environment", "Rooms & activities"],
+  ["world", "World & citizens"],
+  ["learning", "Learning & cognition"],
+  ["studio", "Avatar studio"],
+  ["diagnostics", "Diagnostics"],
+] as const;
+type AvatarOptionSection = typeof AVATAR_OPTION_SECTIONS[number][0];
+
+function AvatarOptionGroup({title, children}: {title:string; children:React.ReactNode}) {
+  return <section className="min-w-0 space-y-2.5 rounded-lg border border-border bg-card p-3">
+    <h3 className="text-sm font-semibold text-card-foreground">{title}</h3>
+    {children}
+  </section>;
+}
+
 export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {acceptWorldLaunch?:boolean;onWorldViewChange?:(visible:boolean)=>void} = {}) {
   const worldRef=useRef<HTMLCanvasElement>(null);
   const [optionsOpen,setOptionsOpen]=useState(false);
+  const [optionsSection,setOptionsSection]=useState<AvatarOptionSection>("display");
+  const optionsId=React.useId();
+  const optionsButtonRef=useRef<HTMLButtonElement>(null);
+  const optionsCloseRef=useRef<HTMLButtonElement>(null);
+  const closeOptions=useCallback(()=>{setOptionsOpen(false);optionsButtonRef.current?.focus();},[]);
+  useEffect(()=>{
+    if(!optionsOpen)return;
+    optionsCloseRef.current?.focus();
+    const onKey=(event:KeyboardEvent)=>{if(event.key==="Escape"&&!event.defaultPrevented){event.preventDefault();closeOptions();}};
+    window.addEventListener("keydown",onKey);
+    return()=>window.removeEventListener("keydown",onKey);
+  },[optionsOpen,closeOptions]);
   const [selfStyleEnabled,setSelfStyleEnabled]=useState(true);
+  const [personal,setPersonal]=useState<PersonalPreferences>(()=>{try{return restorePersonal(localStorage.getItem(PERSONAL_KEY));}catch{return restorePersonal(null);}});
+  const personalRef=useRef(personal);
+  const [personalProposal,setPersonalProposal]=useState<PersonalProfile>();
+  const [worldBuildJob,setWorldBuildJob]=useState<string>();
+  const [worldBuildBusy,setWorldBuildBusy]=useState(false);
+  const [personalNote,setPersonalNote]=useState("");
+  const [waveRequest,setWaveRequest]=useState(0);
+  const waveSequence=useRef(0);
+  const finishWave=useCallback((id:number)=>setWaveRequest(current=>current===id?0:current),[]);
+  useEffect(()=>{if(!waveRequest)return;const timer=window.setTimeout(()=>finishWave(waveRequest),12000);return()=>window.clearTimeout(timer);},[waveRequest,finishWave]);
+  const [personalInspection,setPersonalInspection]=useState<PersonalInspection>();
+  const [personalActivity,setPersonalActivity]=useState<PersonalObserved>("idle");
+  const [observedPersonalRoom,setObservedPersonalRoom]=useState<PersonalScene|null>(null);
+  const savePersonal=(next:PersonalPreferences)=>{
+    const clean=restorePersonal(JSON.stringify(next));const old=personalRef.current;personalRef.current=clean;setPersonal(clean);
+    if(old.outfit!==clean.outfit||old.scene!==clean.scene||old.glasses!==clean.glasses||old.shoes!==clean.shoes)setPersonalInspection(undefined);
+    try{localStorage.setItem(PERSONAL_KEY,JSON.stringify(clean));setPersonalNote("Local wardrobe preference saved.");}
+    catch{setPersonalNote("Storage unavailable; preference retained in this session.");}
+  };
+  useEffect(()=>{const receive=()=>{
+    const profile=takePersonalPresentationProposal();if(!profile)return;
+    if(!isLocalAvatarService())return;
+    if(profile==="wave"){setWaveRequest(++waveSequence.current);setPersonalNote("Local wave animation requested.");return;}
+    if(profile==="world_build"){setPersonalProposal(profile);setOptionsSection("world");setOptionsOpen(true);setPersonalNote("Review the original botanical pavilion design before generating a mesh.");return;}
+    const current=personalRef.current,plan=choosePersonalPresentation(profile,current);
+    if(!plan){setPersonalNote("Suggested outfit is not allowed by your wardrobe preferences.");return;}
+    if(current.auto){savePersonal(plan);setPersonalNote("Applied your opt-in contextual presentation preference; waiting for body verification.");}
+    else{setPersonalProposal(profile);setOptionsSection("wardrobe");setOptionsOpen(true);setPersonalNote("Sarah has a presentation suggestion for your review.");}
+  };window.addEventListener("sarah-avatar-personal-proposal",receive);receive();return()=>window.removeEventListener("sarah-avatar-personal-proposal",receive);},[]);
   const [selfReview,setSelfReview]=useState(0);
   const [stylePreference,setStylePreference]=useState(0);
   const [styleOverride,setStyleOverride]=useState<StyleContext|"auto">("auto");
@@ -592,10 +659,28 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   const viewportRef=useRef<HTMLElement>(null),viewportDialog=useRef<HTMLDialogElement>(null);
   const [viewportPopped,setViewportPopped]=useState(false),[viewportFullscreen,setViewportFullscreen]=useState(false);
   useEffect(()=>{const sync=()=>setViewportFullscreen(document.fullscreenElement===viewportRef.current);document.addEventListener("fullscreenchange",sync);return()=>document.removeEventListener("fullscreenchange",sync);},[]);
-  const [autoRetain,setAutoRetain]=useState(true);
-  const [autoStatus,setAutoStatus]=useState("Avatar self-evaluation ready.");
+  // Keep the existing default; a user-selected pause survives panel remounts.
+  const [autoRetain,setAutoRetain]=useState(readAvatarAutoRetain);
+  const saveAutoRetain=(enabled:boolean)=>{
+    avatarAutoRetainSession=enabled;
+    try{localStorage.setItem(AVATAR_AUTO_RETAIN_KEY,enabled?"1":"0");}catch{/* session only */}
+    window.dispatchEvent(new Event("sarah-avatar-auto-retain"));
+  };
+  const [autoStatus,setAutoStatus]=useState(()=>autoRetain?"Avatar self-evaluation ready.":"Automatic learning paused.");
   const autoAttempted=useRef(new Set<string>());
   const autoRunning=useRef(false);
+  useEffect(()=>{
+    const sync=()=>{
+      const next=readAvatarAutoRetain();
+      setAutoRetain(next);
+      if(next){autoAttempted.current.clear();setAutoStatus("Avatar self-evaluation enabled.");}
+      else setAutoStatus("Automatic learning paused; an already accepted CORE request may finish.");
+    };
+    const onStorage=(event:StorageEvent)=>{if(event.key===AVATAR_AUTO_RETAIN_KEY||event.key===null){avatarAutoRetainSession=undefined;sync();}};
+    window.addEventListener("sarah-avatar-auto-retain",sync);
+    window.addEventListener("storage",onStorage);
+    return()=>{window.removeEventListener("sarah-avatar-auto-retain",sync);window.removeEventListener("storage",onStorage);};
+  },[]);
   const modelQuality=useSarahStore(s=>s.settings.avatarModelQuality??"auto");
   const backgroundMode=useSarahStore(s=>s.settings.avatarBackgroundMode??"light");
   const updateSettings=useSarahStore(s=>s.updateSettings);
@@ -603,6 +688,66 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   const [customImage,setCustomImage]=useState<File|null>(null);
   const [avatarImageError,setAvatarImageError]=useState("");
   const bodyAsset=useSessionAvatarAsset("glb"),guestAsset=useSessionAvatarAsset("glb"),atlasAsset=useSessionAvatarAsset("atlas");
+  const [evolutionStatus,setEvolutionStatus]=useState<AvatarEvolutionStatus|null>(null);
+  const [evolutionSelected,setEvolutionSelected]=useState("");
+  const [evolutionConsent,setEvolutionConsent]=useState(false);
+  const [evolutionError,setEvolutionError]=useState("");
+  const [evolutionBusy,setEvolutionBusy]=useState(false);
+  const [evolutionAsset,setEvolutionAsset]=useState<{url:string;id:string}|null>(null);
+  const evolutionRequest=useRef(0),evolutionFetch=useRef<AbortController|null>(null);
+  const evolutionPreference="sarah.avatar.evolution.selected.v1";
+  const savedEvolutionAttempted=useRef(false);
+  useEffect(()=>()=>{evolutionRequest.current++;evolutionFetch.current?.abort();},[]);
+  useEffect(()=>()=>{if(evolutionAsset){useGLTF.clear(evolutionAsset.url);URL.revokeObjectURL(evolutionAsset.url);}},[evolutionAsset]);
+  const evolutionRecord=evolutionStatus?.candidates?.find(c=>c.job_id===evolutionSelected);
+  const evolutionCanUse=isLocalAvatarService()&&!bodyAsset.asset&&!atlasAsset.asset&&modelQuality!=="low";
+  function restoreEvolution(){
+    evolutionRequest.current++;evolutionFetch.current?.abort();setEvolutionBusy(false);setEvolutionAsset(null);setEvolutionError("");
+    try{localStorage.removeItem(evolutionPreference);}catch{}
+  }
+  async function activateEvolution(candidate:AvatarEvolutionCandidate,remember=true){
+    if(!isLocalAvatarService()||bodyAsset.asset||atlasAsset.asset||candidate.status!=="completed"||candidate.evidence?.rig_preserved!==true)return;
+    const art=candidate.artifacts.find(a=>a.filename==="avatar.glb");
+    const token=++evolutionRequest.current;evolutionFetch.current?.abort();const abort=new AbortController();evolutionFetch.current=abort;
+    setEvolutionBusy(true);setEvolutionError("");
+    const timer=window.setTimeout(()=>abort.abort(),90000);
+    try{
+      if(!art||!Number.isSafeInteger(art.size_bytes)||art.size_bytes<20||art.size_bytes>128*1024*1024||!/^[a-f0-9]{64}$/.test(art.sha256))throw Error("Invalid candidate manifest.");
+      const url=api.media.avatarEvolutionArtifactUrl(candidate.job_id,"avatar.glb",true);
+      const response=await fetch(url,{credentials:"include",redirect:"error",cache:"no-store",signal:abort.signal});
+      if(!response.ok||!response.body)throw Error("Candidate unavailable or the installed rig/reference changed.");
+      const reader=response.body.getReader();const chunks:Uint8Array<ArrayBuffer>[]=[];let size=0;
+      try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>art.size_bytes)throw Error("Candidate exceeds expected size.");chunks.push(new Uint8Array(value));}}finally{await reader.cancel().catch(()=>{});}
+      if(size!==art.size_bytes)throw Error("Candidate length mismatch.");
+      const blob=new Blob(chunks,{type:"model/gltf-binary"});const bytes=await blob.arrayBuffer();const view=new DataView(bytes);
+      if(view.getUint32(0,true)!==0x46546c67||view.getUint32(4,true)!==2||view.getUint32(8,true)!==size)throw Error("Invalid candidate GLB.");
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+      if(hash!==art.sha256)throw Error("Candidate SHA-256 mismatch.");
+      if(token!==evolutionRequest.current)return;
+      setAutoHighFailed(false);
+      if(remember){updateSettings({avatarModelQuality:"high"});try{localStorage.setItem(evolutionPreference,candidate.job_id);}catch{}}
+      setEvolutionAsset({url:URL.createObjectURL(blob),id:candidate.job_id});setEvolutionSelected(candidate.job_id);
+    }catch(e){if(token===evolutionRequest.current){setEvolutionError(e instanceof Error?e.message:"Candidate activation failed.");if(!remember){try{localStorage.removeItem(evolutionPreference);}catch{}}}}
+    finally{window.clearTimeout(timer);if(token===evolutionRequest.current)setEvolutionBusy(false);}
+  }
+  async function evolutionAction(action:"start"|"cancel"){
+    if(evolutionBusy||!isLocalAvatarService())return;
+    setEvolutionBusy(true);setEvolutionError("");
+    try{
+      const model=evolutionStatus?.source_model;
+      const active=evolutionStatus?.active_job;
+      if(action==="start"&&(!evolutionConsent||!model||!evolutionStatus?.source_available))return;
+      if(action==="cancel"&&!active)return;
+      const r=action==="start"?await api.media.avatarEvolutionAction({avatar_action:"start",consent:true,model:model!}):await api.media.avatarEvolutionAction({avatar_action:"cancel",job_id:active!});
+      if(!r.ok)throw Error([r.error,r.detail].filter(Boolean).join(" · ")||"Avatar evolution request failed.");
+      if(r.job_id)setEvolutionSelected(r.job_id);
+      setEvolutionConsent(false);
+      const status=await api.media.avatarEvolutionStatus();if(!status.ok)throw Error(status.error||"Status unavailable.");setEvolutionStatus(status);
+    }catch(e){setEvolutionError(e instanceof Error?e.message:"Avatar evolution request failed.");}finally{setEvolutionBusy(false);}
+  }
+  useEffect(()=>{
+    if(!evolutionCanUse&&evolutionAsset){evolutionRequest.current++;evolutionFetch.current?.abort();setEvolutionAsset(null);setEvolutionBusy(false);}
+  },[evolutionCanUse,evolutionAsset]);
   const [settlementWorld,setSettlementWorld]=useState(false);
   const [worldRetry,setWorldRetry]=useState(0);
   const [clientGraphics,setClientGraphics]=useState<WorldClientGraphics|null>(null);
@@ -610,6 +755,34 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   const launchPending=usePreviewStore(s=>s.worldLaunchPending),consumeWorldLaunch=usePreviewStore(s=>s.consumeWorldLaunch);
   const enterWorld=()=>{setCameraFocus(false);setOptionsOpen(false);setWorld2D(false);setSettlementWorld(true);};
   const exitWorld=()=>{setSettlementWorld(false);setWorld2D(false);clearQuarantine();};
+  // Reuse the existing local Creative Studios mesh contract, the verified
+  // artifact download, and the existing removable guest plot. No new routes.
+  const buildWorldPavilion=async()=>{
+    if(worldBuildBusy||!isLocalAvatarService())return;
+    setWorldBuildBusy(true);
+    try{const r=await api.media.studioMeshAction({mesh_action:"start",consent:true,mode:"procedural",kind:"conservatory"});
+      if(r?.ok!==true||r.execution_authority!==false||!/^mesh_[a-f0-9]{32}$/.test(r.job_id))throw Error(r?.error||"Mesh request was not admitted");
+      setWorldBuildJob(r.job_id);setPersonalProposal(undefined);setPersonalNote("Conservatory geometry and blueprint job started. Choose Preview on World plot when ready.");
+    }catch(e){setPersonalNote(e instanceof Error?e.message:"Local mesh unavailable");}finally{setWorldBuildBusy(false);}
+  };
+  const previewWorldPavilion=async()=>{
+    if(!worldBuildJob||worldBuildBusy||guestAsset.asset||!isLocalAvatarService())return;
+    setWorldBuildBusy(true);
+    try{
+      const state=await api.media.studioMeshStatus();const job=state?.jobs?.find((j:any)=>j.job_id===worldBuildJob);
+      if(job?.status!=="completed"||job.kind!=="conservatory"||!job.result_receipt||job.execution_authority!==false)throw Error(job?.status==="running"?"Still generating. Try Preview again when complete.":"No verified completed conservatory job.");
+      const response=await fetch(api.media.studioMeshArtifactUrl(worldBuildJob),{credentials:"same-origin",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
+      if(!response.ok)throw Error("Verified artifact download failed");
+      const blob=await response.blob();
+      if(blob.size!==job.artifact?.size_bytes||blob.size>64*1024*1024)throw Error("Mesh artifact size mismatch");
+      const bytes=await blob.arrayBuffer();const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+      if(digest!==job.artifact.sha256)throw Error("Mesh artifact hash mismatch");
+      const admitted=await guestAsset.choose(new File([bytes],"Conservatory-preview.glb",{type:"model/gltf-binary"}));
+      if(!admitted)throw Error("Guest plot did not admit the mesh");
+      setAgentId("");setPersonalNote("Verified architectural scale model loaded on the existing guest plot. It can be removed in World Options.");enterWorld();
+    }catch(e){setPersonalNote(e instanceof Error?e.message:"Preview unavailable");}finally{setWorldBuildBusy(false);}
+  };
+
   useEffect(()=>{if(acceptWorldLaunch&&launchPending&&consumeWorldLaunch())enterWorld();},[acceptWorldLaunch,launchPending,consumeWorldLaunch]);
   useEffect(()=>{onWorldViewChange?.(settlementWorld);},[settlementWorld,onWorldViewChange]);
   const retryClient=()=>{setClientGraphics(null);setWorld2D(false);setWorldRetry(v=>v+1);};
@@ -667,7 +840,7 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   const [themeLearningStatus, setThemeLearningStatus] = useState(getThemeLearningSummary);
   const [citizenRoster,setCitizenRoster]=useState(getCivilizationVisualSnapshot);
   const [citizenPage,setCitizenPage]=useState(0),citizenPageCount=Math.max(1,Math.ceil(citizenRoster.citizens.length/40)),safeCitizenPage=Math.min(citizenPage,citizenPageCount-1);
-  useEffect(()=>{if(!optionsOpen)return;const refresh=()=>setCitizenRoster(getCivilizationVisualSnapshot());refresh();const timer=window.setInterval(refresh,2000);return()=>window.clearInterval(timer);},[optionsOpen]);
+  useEffect(()=>{if(!optionsOpen||optionsSection!=="world")return;const refresh=()=>setCitizenRoster(getCivilizationVisualSnapshot());refresh();const timer=window.setInterval(refresh,2000);return()=>window.clearInterval(timer);},[optionsOpen,optionsSection]);
   useEffect(() => { const timer = window.setInterval(() => setThemeLearningStatus(getThemeLearningSummary()), 2000); return () => window.clearInterval(timer); }, []);
 
   const rememberLanguage=useSarahStore(s=>s.settings.themeSceneRememberLearning===true);
@@ -796,7 +969,8 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
 
   // The full 3D spec owns installed asset selection. Lite polls cannot replace it.
   const [full3DSpec,setFull3DSpec]=useState<AvatarSpec|null>(null);
-  const [webcamVisible, setWebcamVisible] = useState(false);
+  const [webcamVisible, setWebcamVisible] = useState(mediaState.webcamEnabled);
+  useEffect(()=>{setWebcamVisible(mediaState.webcamEnabled);},[mediaState.webcamEnabled]);
   const [frameTick, setFrameTick] = useState(0);
   const [imageLoadFailed, setImageLoadFailed] = useState(false);
 
@@ -815,6 +989,35 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
   // World is a local presentation override. Exiting restores the user's prior Avatar mode.
   const currentMode = settlementWorld ? "avatar_3d" : baseMode;
   const is3DMode = currentMode === "avatar_3d";
+  useEffect(()=>{
+    if(!optionsOpen||optionsSection!=="studio"||!is3DMode||!isLocalAvatarService())return;
+    const abort=new AbortController();let running=false;
+    const refresh=async()=>{if(running)return;running=true;try{
+      const status=await api.media.avatarEvolutionStatus(abort.signal);
+      if(!status.ok)throw Error(status.error||"Avatar evolution unavailable.");
+      if(abort.signal.aborted)return;
+      setEvolutionStatus(status);
+      setEvolutionSelected(old=>old||status.active_job||status.candidates?.find(c=>c.status==="completed")?.job_id||status.candidates?.[0]?.job_id||"");
+    }catch(e){if(!abort.signal.aborted)setEvolutionError(e instanceof Error?e.message:"Avatar status unavailable.");}finally{running=false;}};
+    void refresh();const timer=window.setInterval(refresh,5000);
+    return()=>{abort.abort();window.clearInterval(timer);};
+  },[optionsOpen,optionsSection,is3DMode]);
+  useEffect(()=>{
+    if(!is3DMode||!evolutionCanUse||savedEvolutionAttempted.current)return;
+    let saved:string|null=null;try{saved=localStorage.getItem(evolutionPreference);}catch{}
+    if(!saved||!/^avevo_[a-f0-9]{32}$/.test(saved)){savedEvolutionAttempted.current=true;return;}
+    const abort=new AbortController();
+    void api.media.avatarEvolutionStatus(abort.signal).then(status=>{
+      if(abort.signal.aborted)return;
+      savedEvolutionAttempted.current=true;
+      if(!status.ok)throw Error(status.error||"Saved avatar status unavailable.");
+      const candidate=status.candidates?.find(c=>c.job_id===saved&&c.status==="completed");
+      if(candidate){setEvolutionStatus(status);void activateEvolution(candidate,false);}
+      else setEvolutionError("Saved avatar candidate unavailable; original retained.");
+    }).catch(e=>{if(!abort.signal.aborted)setEvolutionError(e instanceof Error?e.message:"Saved avatar unavailable.");});
+    return()=>abort.abort();
+  },[is3DMode,evolutionCanUse]);
+
   const isDesktopMirror = currentMode === "desktop_mirror";
   const isCallMode = currentMode === "media" && String(avatarState.current_action || "").toLowerCase().includes("call");
   const apiBase = bootstrapData?.env?.api_base || "";
@@ -865,6 +1068,8 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
       merged.fpsCap=30;
     }
     if(bodyAsset.asset){merged.modelUrl=bodyAsset.asset.url;merged.meshFallbackUrl=bodyAsset.asset.url;merged.renderMode="gltf_model";merged.runtimeVisualPriority="gltf_model";merged.forceMeshRuntime=true;merged.quality="balanced";merged.shadowQuality="medium";}
+    const evolved=evolutionCanUse?evolutionAsset?.url:undefined;
+    if(evolved){merged.modelUrl=evolved;merged.meshFallbackUrl=evolved;merged.renderMode="gltf_model";merged.runtimeVisualPriority="gltf_model";merged.forceMeshRuntime=true;merged.quality="high";merged.shadowQuality="medium";}
     merged.localAtlasUrl=atlasAsset.asset?.url;
     merged.settlementWorld=settlementWorld;
     merged.quarantineProxyCount=settlementWorld?quarantineProxyCount:0;
@@ -901,7 +1106,7 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
 
     return {
       ...merged,
-      modelUrl: bodyAsset.asset?.url || normalizeAssetUrl(merged.modelUrl),
+      modelUrl: bodyAsset.asset?.url || evolved || normalizeAssetUrl(merged.modelUrl),
       videoUrl: normalizeAssetUrl(merged.videoUrl),
       backgroundUrl: normalizeAssetUrl(merged.backgroundUrl),
       goldStandardUrl: normalizeAssetUrl(merged.goldStandardUrl),
@@ -909,17 +1114,41 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
       goldStandardFocusedUrl: normalizeAssetUrl(merged.goldStandardFocusedUrl),
       goldStandardListeningUrl: normalizeAssetUrl(merged.goldStandardListeningUrl),
       goldStandardHappyUrl: normalizeAssetUrl(merged.goldStandardHappyUrl),
-      meshFallbackUrl: bodyAsset.asset?.url || normalizeAssetUrl(merged.meshFallbackUrl),
+      meshFallbackUrl: bodyAsset.asset?.url || evolved || normalizeAssetUrl(merged.meshFallbackUrl),
     };
-  }, [apiBase, avatarState.spec, avatarState.expression, avatarState.speaking, avatarState.listening, avatarState.thinking, avatarState.current_action, avatarState.embodiment, full3DSpec, appearance, modelQuality, autoQuality, autoHighFailed, backgroundMode,bodyAsset.asset,atlasAsset.asset,guestAsset.asset,settlementWorld,agentId,agentRows,quarantineProxyCount]);
+  }, [apiBase, avatarState.spec, avatarState.expression, avatarState.speaking, avatarState.listening, avatarState.thinking, avatarState.current_action, avatarState.embodiment, full3DSpec, appearance, modelQuality, autoQuality, autoHighFailed, backgroundMode,bodyAsset.asset,atlasAsset.asset,guestAsset.asset,settlementWorld,agentId,agentRows,quarantineProxyCount,evolutionAsset,evolutionCanUse]);
 
+  // Chat can request a local wardrobe proposal. It does not click Apply,
+  // mutate textures, persist preferences or grant execution authority.
+  useEffect(()=>{
+    const receive=()=>{
+      const color=takeConversationalOutfitProposal();
+      if(typeof color!=="string"||!/^#[0-9a-f]{6}$/i.test(color))return;
+      setGarmentColor(color);setOptionsSection("wardrobe");setOptionsOpen(true);
+      setClosetStatus("Chat proposed a garment color. Review and select Apply colors to approve.");
+    };
+    window.addEventListener("sarah-avatar-outfit-proposal",receive);receive();
+    return ()=>window.removeEventListener("sarah-avatar-outfit-proposal",receive);
+  },[]);
+  useEffect(()=>registerConversationalSelfBody(()=>{
+    const b=selfInspection.body;
+    const compatible=!!b&&render3DInline&&!bodyAsset.asset&&!atlasAsset.asset&&
+      /\/high\/SarahMemory_AvatarBootstrap\.glb(?:[?#]|$)/i.test(avatar3DSpec.modelUrl??"");
+    const mode=settlementWorld&&is3DMode?"world":currentMode;
+    return {mode,joints:compatible?b!.joints:0,clips:compatible?b!.clips.length:0,morphs:compatible?b!.morphs.length:0,compatible,
+      hair:compatible&&(!appearance.hair||selfInspection.reportedHair===appearance.hair)?selfInspection.reportedHair??null:null,
+      garment:compatible?selfInspection.reportedGarment??null:null,
+      ...(compatible&&personalInspection?.dimensions?{dimensions:personalInspection.dimensions}:{}),
+      ...(compatible&&personalInspection?.ready&&mode==="avatar_3d"&&(observedPersonalRoom||personal.scene==="portrait")?{personal:{outfit:personalInspection.outfit,scene:observedPersonalRoom??"portrait",glasses:personalInspection.glasses,shoes:personalInspection.shoes??"default",activity:personal.scene==="portrait"?"idle":personalActivity}}:{})};
+  }),[currentMode,settlementWorld,is3DMode,render3DInline,bodyAsset.asset,atlasAsset.asset,avatar3DSpec.modelUrl,selfInspection,appearance.hair,personalInspection,personal.scene,personalActivity,observedPersonalRoom]);
   const styleContext = styleOverride==="auto" ? inferStyleContext(avatarState.current_action||"",backgroundMode) : styleOverride;
   const selectedProfile=wardrobeProfile==="auto"?contextualWardrobe(avatarState.current_action||"",styleContext):wardrobeProfile;
   // Only primary installed high-detail avatar receives the autonomous presentation controller.
   const selfStudio=useMemo<AvatarSelfStudio|undefined>(()=>bodyAsset.asset?undefined:{
     enabled:selfStyleEnabled,context:styleContext,request:selfReview,preference:stylePreference,onInspection:setSelfInspection,
-    motion:exercise||undefined,motionRequest:exerciseRequest,wardrobeProfile:selectedProfile,automaticProfile:wardrobeProfile==="auto"&&!savedRecipe,savedRecipe,appearance,
-  },[bodyAsset.asset,selfStyleEnabled,styleContext,selfReview,stylePreference,exercise,exerciseRequest,selectedProfile,savedRecipe,wardrobeProfile,appearance]);
+    motion:exercise||undefined,motionRequest:exerciseRequest,gestureRequest:waveRequest,onGestureComplete:finishWave,wardrobeProfile:selectedProfile,automaticProfile:wardrobeProfile==="auto"&&!savedRecipe,savedRecipe,appearance,
+    personal:!atlasAsset.asset?{outfit:personal.outfit,scene:personal.scene,glasses:personal.glasses,shoes:personal.shoes,activity:personal.activity,ambient:personal.ambient,motionRequest:personal.motionRequest}:undefined,onPersonalInspection:setPersonalInspection,onPersonalActivity:setPersonalActivity,onPersonalRoom:setObservedPersonalRoom,
+  },[bodyAsset.asset,selfStyleEnabled,styleContext,selfReview,stylePreference,exercise,exerciseRequest,waveRequest,finishWave,selectedProfile,savedRecipe,wardrobeProfile,appearance,personal.outfit,personal.scene,personal.glasses,personal.shoes,personal.activity,personal.ambient,personal.motionRequest,settlementWorld,atlasAsset.asset]);
 
   const resolveRoleFile = (role: string, fallback: string): string => {
     const key = String(role || "").toLowerCase();
@@ -1181,69 +1410,155 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
         <div className="flex min-w-0 flex-wrap items-center gap-1">
           {mediaState.webcamEnabled&&<Button size="sm" variant="outline" aria-pressed={cameraFocus} onClick={()=>{setCameraFocus(v=>!v);setWebcamVisible(true);}}>{cameraFocus?"Split view":"Camera focus"}</Button>}
           <Button size="sm" variant="outline" className="min-h-10" aria-pressed={settlementWorld} onClick={settlementWorld?exitWorld:enterWorld}>{settlementWorld?"Return to Avatar":"SarahMemoryWorld"}</Button>
-          <Button size="sm" variant="outline" aria-expanded={optionsOpen} aria-controls="avatar-options" onClick={()=>setOptionsOpen(v=>!v)}><Settings2 className="h-4 w-4"/> Options</Button>
+          <Button ref={optionsButtonRef} size="sm" variant="outline" aria-expanded={optionsOpen} aria-controls={optionsId} onClick={()=>{if(optionsOpen)closeOptions();else setOptionsOpen(true);}}><Settings2 className="h-4 w-4"/> Options</Button>
         </div>
       </div>
       {is3DMode&&!settlementWorld&&clientGraphics&&!clientGraphics.webgl2&&<div role="status" className="shrink-0 flex flex-wrap items-center gap-1 px-2 py-1 text-xs border-b border-border"><span className="min-w-0 break-words">{clientGraphics.reason}. Showing 2D Avatar.</span><Button size="sm" variant="outline" onClick={retryClient}>Rescan device</Button></div>}
-      {optionsOpen&&<aside id="avatar-options" aria-label="Avatar options" className="absolute inset-y-0 right-0 z-50 flex w-[min(100%,22rem)] flex-col overflow-hidden border-l border-border bg-background text-foreground shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2"><strong className="text-sm">Avatar options</strong><Button size="icon" variant="ghost" aria-label="Close avatar options" onClick={()=>setOptionsOpen(false)}><X className="h-4 w-4"/></Button></div>
-        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden text-foreground [overflow-wrap:anywhere]">
-        <div className="space-y-2 border-b border-border p-3 text-xs">
-          <label className="flex items-start gap-2"><input type="checkbox" checked={autoRetain} onChange={e=>{setAutoRetain(e.target.checked);if(e.target.checked){autoAttempted.current.clear();setAutoStatus("Avatar self-evaluation enabled.");}else setAutoStatus("Automatic learning paused; an already accepted CORE request may finish.");}}/> Automatically review and retain eligible learning</label>
-          <p>Avatar-only self-evaluation runs without per-candidate approval. Synapes persistence uses the existing authenticated local bridge; vocabulary requires theme practice. One candidate per 90 seconds.</p><p role="status">{autoStatus}</p>
+      {optionsOpen&&<aside id={optionsId} aria-label="Avatar options" className="absolute inset-y-0 right-0 z-50 flex w-[min(100%,26rem)] flex-col overflow-hidden border-l border-border bg-background text-foreground shadow-2xl">
+        <header className="shrink-0 border-b border-border p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-base font-semibold">Avatar options</h2>
+            <Button ref={optionsCloseRef} size="icon" variant="ghost" aria-label="Close avatar options" onClick={closeOptions}><X className="h-4 w-4"/></Button>
+          </div>
+          <nav aria-label="Avatar option categories" className="grid grid-cols-2 gap-1.5">
+            {AVATAR_OPTION_SECTIONS.map(([id,label])=><Button key={id} size="sm" variant={optionsSection===id?"default":"outline"} aria-pressed={optionsSection===id} onClick={()=>setOptionsSection(id)} className="h-auto min-h-10 min-w-0 justify-start whitespace-normal px-2 py-1.5 text-left text-xs">{label}</Button>)}
+          </nav>
+        </header>
+        <div key={optionsSection} className="min-h-0 flex-1 space-y-3 overflow-y-auto overflow-x-hidden p-3 text-sm text-foreground [overflow-wrap:anywhere] [&_select]:min-h-9 [&_select]:max-w-full [&_select]:rounded-md [&_select]:border [&_select]:border-input [&_select]:bg-background [&_select]:px-2 [&_select]:py-1 [&_select]:text-sm [&_select]:text-foreground [&_input[type=checkbox]]:h-4 [&_input[type=checkbox]]:w-4 [&_input[type=checkbox]]:shrink-0 [&_input[type=checkbox]]:accent-primary [&_input[type=color]]:h-9 [&_input[type=color]]:w-12 [&_input[type=file]]:block [&_input[type=file]]:max-w-full [&_input[type=file]]:text-xs [&_input[type=range]]:min-w-0 [&_label]:min-w-0 [&_label]:flex-wrap [&_button]:whitespace-normal [&_button]:h-auto [&_button]:min-h-9 [&_button]:py-1.5 [&_p]:text-xs [&_p]:leading-relaxed [&_summary]:cursor-pointer [&_summary]:font-medium">
+        {optionsSection==="display"&&<>
+          <AvatarOptionGroup title="Display settings">
+        <label>3D detail <select aria-label="3D model detail" className="bg-background text-foreground border border-border rounded px-2 py-1" value={modelQuality} onChange={e=>{setAutoHighFailed(false);updateSettings({avatarModelQuality:e.target.value as "auto"|"low"|"high"});}}><option value="auto">Auto ({autoQuality})</option><option value="low">Low resolution</option><option value="high">High resolution</option></select></label>
+        <span title={avatar3DSpec.modelUrl}>{evolutionAsset&&evolutionCanUse?"Selected model: Defusior candidate":bodyAsset.asset?"Selected model: Local preview":(avatar3DSpec.modelUrl?.includes("/low/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapLOW.glb"))?"Selected model: Low":(avatar3DSpec.modelUrl?.includes("/high/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapHI.glb"))?"Selected model: High":"Legacy/default model"}</span>
+        <label>Background <select aria-label="Avatar background" className="bg-background text-foreground border border-border rounded px-2 py-1" value={backgroundMode} onChange={e=>{const value=e.target.value as ThemeSceneId|"none"|"custom"|"media";updateSettings({avatarBackgroundMode:value});if(value!=="custom"){setCustomImage(null);setAvatarImageError("");}}}>{[ ["light","Light ecosystem"],["dark","Voyager"],["matrix","Matrix"],["tron","TRON"],["skynet","SKYNET"],["hal2000","HAL2000"],["vibrant","Vibrant"],["wargames","WarGames"],["hacktheplanet","Hack the Planet"],["none","Plain"],["media","Existing media"],["custom","Local image"] ].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
+        {backgroundMode==="custom"&&<><input aria-label="Choose local avatar background" type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{const file=e.target.files?.[0];if(!file)return;if(file.size>8*1024*1024||!/^image\/(png|jpeg|webp)$/.test(file.type)){setAvatarImageError("Choose a PNG, JPEG or WebP up to 8 MB.");return;}setAvatarImageError("");setCustomImage(file);}}/><span>{avatarImageError||"Image stays in this session."}</span></>}
+          </AvatarOptionGroup>
+        </>}
+        {optionsSection==="appearance"&&<>
+          <AvatarOptionGroup title="Hair & skin">
+        <div className="space-y-2"><div className="flex flex-wrap items-center gap-2 py-2"><label>Hair <input aria-label="Hair color" type="color" value={hairColor} onChange={e=>setHairColor(e.target.value)}/></label><label>Skin <input aria-label="Skin tone" type="color" value={skinColor} onChange={e=>setSkinColor(e.target.value)}/></label>{(['hair','skin'] as const).map(part=><Button key={part} size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>{if(!avatar3DSpec.qualityVariants?.high?.modelUrl){setSelfInspection({status:'Install the marked compatible High body first.'});return;}setAutoHighFailed(false);updateSettings({avatarModelQuality:'high'});applyAppearance({...readAvatarAppearancePreference(),[part]:part==='hair'?hairColor:skinColor});}}>Apply {part}</Button>)}<Button size="sm" variant="outline" onClick={()=>applyAppearance({figureWidth:appearance.figureWidth,figureDepth:appearance.figureDepth})}>Reset hair &amp; skin</Button><Button size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset||!avatar3DSpec.qualityVariants?.high?.modelUrl} onClick={()=>{setAutoHighFailed(false);updateSettings({avatarModelQuality:'high'});applyAppearance({...appearance,hair:hairColor,skin:skinColor});}}>Apply both</Button></div><p role="status">{appearanceStatus}{modelQuality==='low'&&(appearance.hair||appearance.skin)?' Saved colors are suspended on Low detail; choose High or Auto to restore.':''}</p><p className="text-muted-foreground">High R32 body only. Conservative color-derived atlas masks preserve mapped garment pixels; boundaries may be imperfect. Eye color requires a validated iris mask. Local presentation preferences only.</p></div>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Figure proportions">
+        <div className="space-y-2">
+          <p>Adjust the compatible rig's rendered width and depth in portrait, home and World. The source GLB stays unchanged; this is a proportional preview, not anatomical reconstruction.</p>
+          {(["figureWidth","figureDepth"] as const).map(k=><label key={k} className="flex items-center gap-2">{k==="figureWidth"?"Width":"Depth"} <select className="bg-background border rounded p-1" aria-label={k==="figureWidth"?"Figure width":"Figure depth"} disabled={!!bodyAsset.asset||!!atlasAsset.asset||!selfInspection.body} value={appearance[k]??1} onChange={e=>applyAppearance({...appearanceRef.current,[k]:Number(e.target.value)})}>{[.88,.90,.92,.94,.96,.98,1,1.02,1.04,1.06,1.08,1.10,1.12].map(v=><option key={v} value={v}>{Math.round(v*100)}%</option>)}</select></label>)}
+          <Button size="sm" variant="outline" onClick={()=>applyAppearance({hair:appearance.hair,skin:appearance.skin})}>Restore authored proportions</Button>
         </div>
-      <details open className="border-b border-border p-3 text-xs space-y-2">
-        <summary className="cursor-pointer font-semibold">Body awareness &amp; wardrobe closet</summary>
+          {personalInspection?.dimensions&&<div>Authored bind bounds {personalInspection.dimensions.height.toFixed(2)} m × {personalInspection.dimensions.width.toFixed(2)} m × {personalInspection.dimensions.depth.toFixed(2)} m; {personalInspection.dimensions.vertices.toLocaleString()} vertices.</div>}
+        <p role="status">{selfInspection.status}</p><p>{selfInspection.reason}</p>
+        {selfInspection.image&&<img src={selfInspection.image} alt="Avatar's isolated self-view, not webcam footage" className="max-h-48 w-auto rounded border border-border"/>}
+          </AvatarOptionGroup>
+        </>}
+        {optionsSection==="wardrobe"&&<>
+          <AvatarOptionGroup title="Clothing & accessories">
+<p>Choose High for fitted previews. Nano styles recolor the authored material; the underlying body remains unchanged. Enable newly added styles in Allowed clothes.</p>
+          <label className="flex items-center gap-2">Outfit <select aria-label="Personal outfit" value={personal.outfit} className="bg-background border border-border rounded" onChange={e=>savePersonal({...personal,outfit:e.target.value as PersonalPreferences["outfit"]})}>{PERSONAL_OUTFITS.filter(o=>personal.allowed.includes(o)).map(o=><option key={o} value={o}>{({default:"Original suit",dress:"Dress overlay",business:"Business jacket",beach:"Beach wrap",bikini:"Two-piece nano swimwear",swimsuit:"One-piece nano swimwear",undergarments:"Nano undergarment preview"})[o]}</option>)}</select></label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={personal.glasses} onChange={e=>savePersonal({...personal,glasses:e.target.checked})}/> Reading glasses</label>
+          <label className="flex items-center gap-2">Footwear <select aria-label="Footwear" value={personal.shoes??"default"} onChange={e=>savePersonal({...personal,shoes:e.target.value as "default"|"contrast"})} className="bg-background border rounded"><option value="default">Original boots</option><option value="contrast">Contrasting boot trim</option></select></label>
+          <div>Allowed clothes {PERSONAL_OUTFITS.filter(o=>o!=="default").map(o=><label key={o} className="flex items-center gap-2"><input type="checkbox" checked={personal.allowed.includes(o)} onChange={e=>savePersonal({...personal,allowed:e.target.checked?[...personal.allowed,o]:personal.allowed.filter(v=>v!==o),outfit:!e.target.checked&&personal.outfit===o?"default":personal.outfit})}/>{o}</label>)}</div>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={personal.auto} onChange={e=>savePersonal({...personal,auto:e.target.checked})}/> Allow Sarah to apply suggestions for allowed clothing and rooms</label>
+          {personalProposal&&personalProposal!=="world_build"&&<div className="flex flex-wrap items-center gap-2">Suggested: {personalProposal}<Button size="sm" onClick={()=>{const next=choosePersonalPresentation(personalProposal,personalRef.current);if(next)savePersonal(next);else setPersonalNote("Outfit is not allowed.");setPersonalProposal(undefined);}}>Wear / visit</Button><Button size="sm" variant="outline" onClick={()=>{setPersonalProposal(undefined);setPersonalNote("Suggestion declined; current appearance retained.");}}>Decline</Button></div>}
+          <div role="status">{personalNote} {personalInspection?.status}</div>
+          <p className="text-muted-foreground">Original body stays intact. Nano-material previews recolor the existing atlas reversibly; garment shells remain procedural. The furnished home connects to the World Matrix through the front door. No body geometry is removed. No software or network action is initiated by clothing selection.</p>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Textile design & saved closet">
         <label className="flex items-center gap-2"><input type="checkbox" checked={selfStyleEnabled} onChange={e=>setSelfStyleEnabled(e.target.checked)}/> Autonomous contextual textile design</label>
         <label className="flex items-center gap-2">Style context <select className="bg-background text-foreground border border-border rounded" value={styleOverride} onChange={e=>setStyleOverride(e.target.value as StyleContext|"auto")}><option value="auto">Automatic ({styleContext})</option><option value="work">Work / research</option><option value="social">Social</option><option value="rest">Rest</option><option value="exploration">Exploration</option></select></label>
         <label className="flex items-center gap-2">Wardrobe collection <select className="bg-background text-foreground border border-border rounded" value={wardrobeProfile} onChange={e=>{setSavedRecipe(undefined);setWardrobeProfile(e.target.value as WardrobeProfile|"auto");setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}><option value="auto">Automatic ({WARDROBE_PROFILES[selectedProfile].label})</option>{Object.entries(WARDROBE_PROFILES).map(([id,p])=><option key={id} value={id}>{p.label}</option>)}</select></label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={persistCloset} onChange={e=>setPersistCloset(e.target.checked)}/> Remember approved outfit recipes on this browser</label>
         <p>{closetStatus} {closet.length}/30 saved designs. Each design is re-evaluated before wearing; manual colors retain the validated garment mask.</p>
-        <div className="flex flex-wrap gap-1"><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(undefined);setWardrobeProfile("auto");setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Resume automatic selection</Button><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(undefined);setCloset([]);setSelfStyleEnabled(false);applyAppearance({});}}>Clear closet and restore original</Button></div>
+        <div className="flex flex-wrap gap-1"><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(undefined);setWardrobeProfile("auto");setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Resume automatic selection</Button><Button size="sm" variant="destructive" onClick={()=>{if(!window.confirm("Clear all saved outfit recipes and restore the original appearance?"))return;setSavedRecipe(undefined);setCloset([]);setSelfStyleEnabled(false);applyAppearance({});}}>Clear closet and restore original</Button></div>
         <div className="max-h-40 overflow-y-auto">{closet.map(r=><div key={r.id} className="flex items-center gap-2 py-1"><span style={{backgroundColor:`rgb(${r.rgb.join(",")})`}} className="h-5 w-5 rounded border border-border"/><span>{r.id}</span><Button size="sm" variant="outline" onClick={()=>{setSavedRecipe(r);setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Wear</Button><Button size="sm" variant="ghost" onClick={()=>{if(savedRecipe?.id===r.id)setSavedRecipe(undefined);setCloset(old=>old.filter(x=>x.id!==r.id));}}>Remove</Button></div>)}</div>
         <div className="flex flex-wrap items-center gap-2"><label className="flex items-center gap-2">Garment <input aria-label="Garment color" type="color" className="h-10 w-12" value={garmentColor} onChange={e=>setGarmentColor(e.target.value)}/></label><label className="flex items-center gap-2">Line glow <input aria-label="Garment trim color" type="color" className="h-10 w-12" value={trimColor} onChange={e=>setTrimColor(e.target.value)}/></label><Button size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>{if(!avatar3DSpec.qualityVariants?.high?.modelUrl){setSelfInspection({status:"Compatible installed High body not found. Install the supplied marked SarahMemory_AvatarBootstrap.glb in resources/avatars/3D/high and reload."});return;}setAutoHighFailed(false);updateSettings({avatarModelQuality:"high"});setSavedRecipe(customWardrobeColor(garmentColor,trimColor,styleContext));setSelfStyleEnabled(true);setSelfReview(n=>n+1);}}>Apply colors</Button></div><p>Uses the same masked garment recipe in portrait and World. Apply colors selects the compatible installed High body. The suit and emissive line mask are independent of hair and skin controls. An incompatible body is reported instead of recolored.</p>
-        <details className="rounded border border-border p-2" open><summary className="cursor-pointer">Hair, eyes &amp; skin appearance</summary><div className="flex flex-wrap items-center gap-2 py-2"><label>Hair <input aria-label="Hair color" type="color" value={hairColor} onChange={e=>setHairColor(e.target.value)}/></label><label>Skin <input aria-label="Skin tone" type="color" value={skinColor} onChange={e=>setSkinColor(e.target.value)}/></label>{(['hair','skin'] as const).map(part=><Button key={part} size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>{if(!avatar3DSpec.qualityVariants?.high?.modelUrl){setSelfInspection({status:'Install the marked compatible High body first.'});return;}setAutoHighFailed(false);updateSettings({avatarModelQuality:'high'});applyAppearance({...readAvatarAppearancePreference(),[part]:part==='hair'?hairColor:skinColor});}}>Apply {part}</Button>)}<Button size="sm" variant="outline" onClick={()=>applyAppearance({})}>Reset hair &amp; skin</Button><Button size="sm" variant="outline" disabled={!!bodyAsset.asset||!!atlasAsset.asset||!avatar3DSpec.qualityVariants?.high?.modelUrl} onClick={()=>{setAutoHighFailed(false);updateSettings({avatarModelQuality:'high'});applyAppearance({hair:hairColor,skin:skinColor});}}>Apply both</Button></div><p role="status">{appearanceStatus}{modelQuality==='low'&&(appearance.hair||appearance.skin)?' Saved colors are suspended on Low detail; choose High or Auto to restore.':''}</p><p className="text-muted-foreground">High R32 body only. Conservative color-derived atlas masks preserve mapped garment pixels; boundaries may be imperfect. Eye color requires a validated iris mask. Local presentation preferences only.</p></details>
         <label className="flex items-center gap-2">Style preference <input aria-label="Textile brightness preference" type="range" min="-1" max="1" step="0.25" value={stylePreference} onChange={e=>setStylePreference(Number(e.target.value))}/></label>
         <div className="flex flex-wrap gap-1"><Button size="sm" variant="outline" disabled={!selfStyleEnabled||!!bodyAsset.asset||!!atlasAsset.asset} onClick={()=>setSelfReview(n=>n+1)}>Review my appearance</Button><Button size="sm" variant="outline" onClick={()=>{setSelfStyleEnabled(false);applyAppearance({});}}>Restore authored appearance</Button></div>
         <p role="status">{selfInspection.status}</p><p>{selfInspection.reason}</p>
         {selfInspection.image&&<img src={selfInspection.image} alt="Avatar's isolated self-view, not webcam footage" className="max-h-48 w-auto rounded border border-border"/>}
-        {selfInspection.body&&<details><summary>Recognized body: {selfInspection.body.vertices.toLocaleString()} vertices · {selfInspection.body.joints} joints · {selfInspection.body.clips.length} clips · {selfInspection.body.morphs.length} facial controls</summary><p>Mesh height: {selfInspection.body.height} m (authored scale)</p><p>Facial controls: {selfInspection.body.morphs.join(", ")}</p><p className="max-h-32 overflow-y-auto">Joint inventory: {selfInspection.body.parts.join(", ")}</p></details>}
         {typeof selfInspection.learnedPreference==="number"&&<p>Session-learned style bias: {selfInspection.learnedPreference.toFixed(2)} (bounded per context)</p>}
         {selfInspection.atlasUrl&&selfStyleEnabled&&<a className="underline text-primary" href={selfInspection.atlasUrl} download="SarahMemory_GeneratedWardrobe.png">Save generated 2048 × 2048 outfit atlas</a>}
         {selfInspection.candidates?.map(c=><div key={c.id}>{c.id}: {c.score<0?"rejected":`${c.score.toFixed(1)} score`} · {(c.visibleChange*100).toFixed(1)}% changed pixels</div>)}
+        <p className="text-muted-foreground">Local presentation only. Generates and retains mapped outfit recipes, not new garment geometry. Self-views are isolated 3D renders, not camera images; decisions use measurable visual criteria. Original face, mesh and source files are not rewritten. No physical motor or system authority.</p>
+          </AvatarOptionGroup>
+        </>}
+        {optionsSection==="environment"&&<>
+          <AvatarOptionGroup title="Personal environment">
+          <label className="flex items-center gap-2">Room <select aria-label="Personal room" value={personal.scene} className="bg-background border border-border rounded" onChange={e=>savePersonal({...personal,scene:e.target.value as PersonalPreferences["scene"],activity:"idle"})}>{PERSONAL_SCENES.map(o=><option key={o} value={o}>{o}</option>)}</select></label>
+          <label className="flex items-center gap-2">Activity <select aria-label="Personal activity" value={personal.activity??"idle"} onChange={e=>{const activity=e.target.value as NonNullable<PersonalPreferences["activity"]>;const scene=activity==="cook"?"kitchen":activity==="work"?"office":activity==="watch"?"cinema":activity==="sit"||activity==="read"?"home":personal.scene==="portrait"&&activity==="walk"?"home":personal.scene;savePersonal({...personal,activity,scene,motionRequest:(personal.motionRequest??0)+1});}} className="bg-background border rounded">{PERSONAL_ACTIVITIES.map(a=><option key={a} value={a}>{a}</option>)}</select></label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={personal.ambient===true} onChange={e=>savePersonal({...personal,ambient:e.target.checked})}/> Allow autonomous virtual room activities</label>
+          <label className="flex items-center gap-2">Virtual wake hour <select className="bg-background border rounded p-1" value={personal.wakeHour??6} onChange={e=>savePersonal({...personal,wakeHour:Number(e.target.value)})}>{[5,6,7,8,9].map(h=><option key={h} value={h}>{h}:00 AM</option>)}</select></label><p className="text-muted-foreground">Local home routine; no physical alarm or unattended host wake-up.</p>
+          <div role="status">{personalNote} {personalInspection?.status}</div>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Body exercise">
         <label className="flex items-center gap-2">Body exercise <select className="bg-background text-foreground border border-border rounded" value={exercise} onChange={e=>{setExercise(e.target.value);setExerciseRequest(n=>n+1);}}><option value="">Automatic motion</option>{["R32_Breathe","R32_Nod","R32_LookAround","R32_HandFlex","R32_Stretch","Walking","Running","Big_Wave_Hello","Formal_Bow","Cheer_with_Both_Hands","open_door"].map(x=><option key={x} value={x}>{x.replace(/^R32_/,"").replace(/_/g," ")}</option>)}</select></label>
         <Button size="sm" variant="outline" disabled={!exercise} onClick={()=>setExerciseRequest(n=>n+1)}>Repeat body exercise</Button>
-        <p className="text-muted-foreground">Local presentation only. Generates and retains mapped outfit recipes, not new garment geometry. Self-views are isolated 3D renders, not camera images; decisions use measurable visual criteria. Original face, mesh and source files are not rewritten. No physical motor or system authority.</p>
-      </details>
-      <details className="border-b border-border p-3 text-xs">
-        <summary className="cursor-pointer font-semibold">Civilization &amp; citizen academy</summary>
+          </AvatarOptionGroup>
+        </>}
+        {optionsSection==="world"&&<>
+          <AvatarOptionGroup title="World Matrix">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={settlementWorld} onChange={e=>{if(e.target.checked)enterWorld();else exitWorld();}}/> Shared 3D world (walk, explore and interact)</label>
+          {personalProposal==="world_build"&&<div className="rounded border border-cyan-500/30 p-2 space-y-2"><p>Original 3D botanical conservatory based on the saved design prompt. A removable architectural preview fits the existing World guest plot; permanent city construction is separate.</p><Button size="sm" disabled={worldBuildBusy} onClick={()=>void buildWorldPavilion()}>Generate conservatory blueprint</Button><Button size="sm" variant="outline" onClick={()=>setPersonalProposal(undefined)}>Decline</Button></div>}
+          {worldBuildJob&&<div className="flex flex-wrap items-center gap-2"><Button size="sm" disabled={worldBuildBusy||Boolean(guestAsset.asset)} onClick={()=>void previewWorldPavilion()}>Preview on World plot</Button>{guestAsset.asset&&<span>Remove the current guest before placing another preview.</span>}</div>}
+          <div role="status">{personalNote} {personalInspection?.status}</div>
+          {settlementWorld&&<><div className="flex flex-wrap items-center gap-2"><label>Guest GLB <input type="file" accept=".glb" onChange={e=>{void guestAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={guestAsset.clear}>Remove guest</Button><span>{guestAsset.asset?.name} {guestAsset.asset?.detail} {guestAsset.error}</span></div><Button size="sm" variant="outline" onClick={()=>void inspectAgents()}>Read existing agent status</Button><select aria-label="Guest observed agent" value={agentId} onChange={e=>setAgentId(e.target.value)} className="bg-background text-foreground border border-border rounded"><option value="">Unassigned guest</option>{agentRows.map(r=><option key={r.id} value={r.id}>{r.id} ({r.status})</option>)}</select><span role="status">{agentStatus}</span><p>Visual guest association only. No agent launch, conversation, identity transfer, or execution grant.</p><div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={quarantineBusy||!isLocalAvatarService()} onClick={()=>void inspectQuarantine()}>Inspect quarantine worker records</Button><Button size="sm" variant="outline" onClick={clearQuarantine}>Clear worker proxies</Button><span role="status">{quarantineStatus}</span></div><p>Read-only sampled artifact records. Yard workers are isolated visual stand-ins; no captured code, agent release, labor execution or economy mutation.</p></>}
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Civilization & citizen academy">
         <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={themeLearningEnabled} onChange={e=>updateSettings({themeSceneLearning:e.target.checked})}/> Run local ecosystem curriculum</label>
         <label className="mt-2 flex items-center gap-2"><input type="checkbox" checked={rememberLanguage} onChange={e=>updateSettings({themeSceneRememberLearning:e.target.checked})}/> Persist ecosystem checkpoint on this browser</label>
         <p className="my-2">{citizenRoster.citizens.length} citizens · {CITIZEN_COURSES.length} individual courses + Lightcycles · {citizenRoster.births} births · {citizenRoster.retirements} retired · {themeLearningStatus.citizenXP} XP · {themeLearningStatus.citizenRounds} exercises</p>
         {citizenRoster.economy.map((f,i)=><div key={i} className="my-1 rounded border border-border p-2">District {i+1}: food {f.food}, timber {f.wood}, ore {f.ore}, tools {f.tools}, goods {f.goods}, treasury {f.wealth}, health {f.health}%, security {f.security}%</div>)}
         <div className="flex flex-wrap items-center gap-2 mb-1"><Button size="sm" variant="outline" disabled={safeCitizenPage===0} onClick={()=>setCitizenPage(Math.max(0,safeCitizenPage-1))}>Previous</Button><span>Citizens page {safeCitizenPage+1} / {citizenPageCount}</span><Button size="sm" variant="outline" disabled={safeCitizenPage+1>=citizenPageCount} onClick={()=>setCitizenPage(safeCitizenPage+1)}>Next</Button></div><div className="max-h-72 overflow-auto"><table className="w-full text-left"><thead><tr><th>Citizen</th><th>Profession</th><th>Level / XP</th><th>Credits</th></tr></thead><tbody>{citizenRoster.citizens.slice(safeCitizenPage*40,(safeCitizenPage+1)*40).map(a=><tr key={`${a.id}:${a.generation}`} className="border-t border-border"><td>C{a.id+1}.G{a.generation}</td><td>{CIVILIZATION_ROLES[a.work]} ({a.skill})</td><td>{a.level} / {a.xp}</td><td>{a.wallet}</td></tr>)}</tbody></table></div>
         <p className="mt-2 text-muted-foreground">Virtual citizens only. Game results cannot revoke real agent access. Existing SMAGENTX handles observed security events separately.</p>
-      </details>
+          </AvatarOptionGroup>
+        </>}
+        {optionsSection==="learning"&&<>
+          <AvatarOptionGroup title="Automatic learning">
+          <label className="flex items-start gap-2"><input type="checkbox" checked={autoRetain} onChange={e=>saveAutoRetain(e.target.checked)}/> Automatically review and retain eligible learning</label>
+          <p>Avatar-only self-evaluation runs without per-candidate approval. Synapes persistence uses the existing authenticated local bridge; vocabulary requires theme practice. One candidate per 90 seconds.</p><p role="status">{autoStatus}</p>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Curriculum status">
       <div className="shrink-0 px-3 py-1 text-xs text-muted-foreground border-b border-border" title="Simulation learning only; no avatar motor or core weights have been promoted.">Theme practice: {themeLearningStatus.total.toLocaleString()} policy updates · {themeLearningStatus.games.toLocaleString()} Tic-Tac-Toe games · {themeLearningStatus.expansionRounds.toLocaleString()} new-curriculum rounds · {themeLearningStatus.civilizationPopulation} simulated inhabitants · {verifiedSimulationCount()} verified game positions loaded · {themeLearningStatus.languageRounds} language rounds · {themeLearningStatus.vocabularyWords} practiced words · OCR {themeLearningStatus.ocrCorrect}/{themeLearningStatus.ocrTrials} · avatar motor transfer not yet validated</div>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Vocabulary practice">
       <div className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-1 border-b border-border text-xs"><Button size="sm" variant="outline" disabled={practiceSpeaking||avatarSpeaking||avatarListening} onClick={rehearseWord}>Rehearse learned word (local voice)</Button><Button size="sm" variant="outline" disabled={autoRetain||wordBusy||!isLocalAvatarService()} onClick={()=>void syncVocabulary(true)}>Validate and retain vocabulary</Button><Button size="sm" variant="outline" disabled={wordBusy||!isLocalAvatarService()} onClick={()=>void syncVocabulary(false)}>Load AdvCU vocabulary</Button><span role="status">{practiceMessage||"Pronunciation rehearsal; no speech-model training."}</span></div>
-      <div className="shrink-0 flex flex-wrap gap-2 px-3 py-2 border-b border-border text-xs items-center">
-        <div className="space-y-1 rounded border border-border p-2"><strong>Viewing device graphics</strong><p>{clientGraphics?`${clientGraphics.reason} · CPU threads ${clientGraphics.threads??"not disclosed"} · RAM hint ${clientGraphics.memoryGB??"not disclosed"} GiB · texture limit ${clientGraphics.maxTextureSize??"not observed"}`:"Not scanned yet. Open 3D or scan this browser."}</p><Button size="sm" variant="outline" onClick={()=>{if(is3DMode)retryClient();else setClientGraphics(probeWorldClient());}}>Scan viewing device</Button><p>Client only; no server GPU requirement. Hints do not establish performance.</p></div>
-        <label>3D detail <select aria-label="3D model detail" className="bg-background text-foreground border border-border rounded px-2 py-1" value={modelQuality} onChange={e=>{setAutoHighFailed(false);updateSettings({avatarModelQuality:e.target.value as "auto"|"low"|"high"});}}><option value="auto">Auto ({autoQuality})</option><option value="low">Low resolution</option><option value="high">High resolution</option></select></label>
-        <span title={avatar3DSpec.modelUrl}>{bodyAsset.asset?"Selected model: Local preview":(avatar3DSpec.modelUrl?.includes("/low/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapLOW.glb"))?"Selected model: Low":(avatar3DSpec.modelUrl?.includes("/high/") || avatar3DSpec.modelUrl?.endsWith("SarahMemory_RigBootstrapHI.glb"))?"Selected model: High":"Legacy/default model"}</span>
-        <label>Background <select aria-label="Avatar background" className="bg-background text-foreground border border-border rounded px-2 py-1" value={backgroundMode} onChange={e=>{const value=e.target.value as ThemeSceneId|"none"|"custom"|"media";updateSettings({avatarBackgroundMode:value});if(value!=="custom"){setCustomImage(null);setAvatarImageError("");}}}>{[ ["light","Light ecosystem"],["dark","Voyager"],["matrix","Matrix"],["tron","TRON"],["skynet","SKYNET"],["hal2000","HAL2000"],["vibrant","Vibrant"],["wargames","WarGames"],["hacktheplanet","Hack the Planet"],["none","Plain"],["media","Existing media"],["custom","Local image"] ].map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
-        {backgroundMode==="custom"&&<><input aria-label="Choose local avatar background" type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>{const file=e.target.files?.[0];if(!file)return;if(file.size>8*1024*1024||!/^image\/(png|jpeg|webp)$/.test(file.type)){setAvatarImageError("Choose a PNG, JPEG or WebP up to 8 MB.");return;}setAvatarImageError("");setCustomImage(file);}}/><span>{avatarImageError||"Image stays in this session."}</span></>}
-      </div>
-      {is3DMode&&<details className="border-b border-border px-3 py-1 text-xs">
-        <summary className="cursor-pointer">Avatar Studio / Settlement / Motor Lab</summary>
-        <div className="space-y-2 py-2">
+          </AvatarOptionGroup>
+        </>}
+        {optionsSection==="studio"&&<>
+          {!is3DMode&&<p role="status" className="rounded-md border border-border bg-muted/50 p-3">Select Avatar 3D in the viewport to access the studio tools.</p>}
+          {is3DMode&&<>
+          <AvatarOptionGroup title="Defusior · 3D Avatar Realism">
+          <p>Refine the installed high-detail avatar using the neutral 2D Sarah portrait. The original rig, facial morphs and animation clips are kept. This changes materials, not mesh anatomy.</p>
+          <p role="status">{!isLocalAvatarService()?"Requires the same-origin local Bridge.":!evolutionStatus?"Checking local availability…":evolutionStatus.source_available?"Installed reference and high-body files found (calibration checked when building).":"Installed high body or neutral reference missing."}</p>
+          {evolutionStatus?.active_job&&<p role="status">Active job: {evolutionStatus.candidates?.find(c=>c.job_id===evolutionStatus.active_job)?.phase?.replace(/_/g," ")||"starting"} {(()=>{const p=evolutionStatus.candidates?.find(c=>c.job_id===evolutionStatus.active_job)?.progress;return p?.total?("· "+p.steps+"/"+p.total):"";})()}</p>}
+          {isLocalAvatarService()&&<><label className="flex items-center gap-2"><input type="checkbox" checked={evolutionConsent} onChange={e=>setEvolutionConsent(e.target.checked)} disabled={evolutionBusy||!!evolutionStatus?.active_job}/> Approve local image inference and saving a separate avatar candidate.</label>
+          <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={evolutionBusy||!evolutionConsent||!evolutionStatus?.source_available||!!evolutionStatus?.active_job||((evolutionStatus?.candidates?.length??0)>=(evolutionStatus?.capacity??12))} onClick={()=>void evolutionAction("start")}>Build realism candidate</Button><Button size="sm" variant="outline" disabled={evolutionBusy||!evolutionStatus?.active_job} onClick={()=>void evolutionAction("cancel")}>Cancel build</Button><Button size="sm" variant="outline" onClick={restoreEvolution}>Restore original avatar</Button></div>
+          <p>{evolutionAsset&&evolutionCanUse?"Selected candidate: "+evolutionAsset.id:"Original / manually selected avatar active."} · {evolutionStatus?.candidates?.length??0}/{evolutionStatus?.capacity??12} saved jobs</p>
+          {!!evolutionStatus?.candidates?.length&&<label className="block">Review candidate <select className="mt-1 block w-full rounded border border-border bg-background p-1" aria-label="Review avatar candidate" value={evolutionSelected} onChange={e=>setEvolutionSelected(e.target.value)}><option value="">Select job</option>{evolutionStatus.candidates.map(c=><option key={c.job_id} value={c.job_id}>{c.created_at} · {c.status} · {c.job_id.slice(-8)}</option>)}</select></label>}
+          {evolutionRecord&&<div className="space-y-2 rounded border border-border p-2"><p>{evolutionRecord.phase.replace(/_/g," ")}{evolutionRecord.error?" · "+evolutionRecord.error:""}</p>
+            {evolutionRecord.status==="completed"&&<><div className="grid grid-cols-2 gap-2"><div><img className="w-full rounded" loading="lazy" src={api.media.avatarEvolutionArtifactUrl(evolutionRecord.job_id,"comparison.png")} alt="Original avatar atlas on the top row; candidate on the bottom row, front, oblique and rear projections"/><p>Top: original · bottom: candidate (albedo)</p></div><div><img className="w-full max-h-48 object-contain rounded" loading="lazy" src={api.media.avatarEvolutionArtifactUrl(evolutionRecord.job_id,"reference_detail.png")} alt="Locally refined portrait reference"/><p>Refined portrait reference</p></div></div><p>{evolutionRecord.evidence?.rig_preserved?"Original rig and animation structure verified.":"Structure not verified."} Review the live lighting and likeness before retaining.</p><div className="flex flex-wrap items-center gap-2"><Button size="sm" disabled={evolutionBusy||!!bodyAsset.asset||!!atlasAsset.asset||evolutionRecord.evidence?.rig_preserved!==true} onClick={()=>void activateEvolution(evolutionRecord)}>Use candidate in avatar and World</Button><a className="underline" href={api.media.avatarEvolutionArtifactUrl(evolutionRecord.job_id,"avatar.glb")} download>Download GLB</a></div></>}
+          </div>}
+          {evolutionError&&<p role="alert" className="text-destructive">{evolutionError}</p>}</>}
+          <p>Selection is retained on this browser; choosing Low, importing another body or atlas, or restoring the original takes precedence. Saved candidates remain in the local canvas export directory. No model weights are retrained.</p>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Local model & textures">
           <div className="flex flex-wrap items-center gap-2"><label>Local body or outfit GLB <input type="file" accept=".glb" onChange={e=>{void bodyAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={bodyAsset.clear}>Restore installed body</Button><span>{bodyAsset.asset?.name} {bodyAsset.asset?.detail} {bodyAsset.error}</span></div>
           <div className="flex flex-wrap items-center gap-2"><label>Compatible base-color atlas (PNG) <input type="file" accept="image/png" onChange={e=>{void atlasAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={atlasAsset.clear}>Restore authored textures</Button><span>{atlasAsset.asset?.name} {atlasAsset.asset?.detail} {atlasAsset.error}</span></div>
           <p>Session-only local previews. UVs must match; replacing a full atlas changes all textured surfaces, not individual clothes or skin. No source assets are modified.</p>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={settlementWorld} onChange={e=>{if(e.target.checked)enterWorld();else exitWorld();}}/> Shared 3D world (walk, explore and interact)</label>
-          {settlementWorld&&<><div className="flex flex-wrap items-center gap-2"><label>Guest GLB <input type="file" accept=".glb" onChange={e=>{void guestAsset.choose(e.target.files?.[0]);e.currentTarget.value="";}}/></label><Button size="sm" variant="outline" onClick={guestAsset.clear}>Remove guest</Button><span>{guestAsset.asset?.name} {guestAsset.asset?.detail} {guestAsset.error}</span></div><Button size="sm" variant="outline" onClick={()=>void inspectAgents()}>Read existing agent status</Button><select aria-label="Guest observed agent" value={agentId} onChange={e=>setAgentId(e.target.value)} className="bg-background text-foreground border border-border rounded"><option value="">Unassigned guest</option>{agentRows.map(r=><option key={r.id} value={r.id}>{r.id} ({r.status})</option>)}</select><span role="status">{agentStatus}</span><p>Visual guest association only. No agent launch, conversation, identity transfer, or execution grant.</p><div className="flex flex-wrap items-center gap-2"><Button size="sm" variant="outline" disabled={quarantineBusy||!isLocalAvatarService()} onClick={()=>void inspectQuarantine()}>Inspect quarantine worker records</Button><Button size="sm" variant="outline" onClick={clearQuarantine}>Clear worker proxies</Button><span role="status">{quarantineStatus}</span></div><p>Read-only sampled artifact records. Yard workers are isolated visual stand-ins; no captured code, agent release, labor execution or economy mutation.</p></>}
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Motor lab">
           <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={motorBusy} onClick={practiceMotor}>Train synthetic tracking</Button><Button size="sm" variant="outline" disabled={autoRetain||motorBusy||!motorCandidate||!isLocalAvatarService()} onClick={()=>void retainMotor()}>Evaluate and retain tracking</Button><Button size="sm" variant="outline" disabled={motorBusy||!isLocalAvatarService()} onClick={()=>void loadMotor()}>Load verified tracking</Button></div><p role="status">{motorStatus}</p>
-        </div>
-      </details>}
+          </AvatarOptionGroup>
+          </>}
+        </>}
+        {optionsSection==="diagnostics"&&<>
+          <AvatarOptionGroup title="Viewing device graphics">
+        <div className="space-y-2"><p>{clientGraphics?`${clientGraphics.reason} · CPU threads ${clientGraphics.threads??"not disclosed"} · RAM hint ${clientGraphics.memoryGB??"not disclosed"} GiB · texture limit ${clientGraphics.maxTextureSize??"not observed"}`:"Not scanned yet. Open 3D or scan this browser."}</p><Button size="sm" variant="outline" onClick={()=>{if(is3DMode)retryClient();else setClientGraphics(probeWorldClient());}}>Scan viewing device</Button><p>Client only; no server GPU requirement. Hints do not establish performance.</p></div>
+          </AvatarOptionGroup>
+          <AvatarOptionGroup title="Body inspection">
+        {selfInspection.body&&<details><summary>Recognized body: {selfInspection.body.vertices.toLocaleString()} vertices · {selfInspection.body.joints} joints · {selfInspection.body.clips.length} clips · {selfInspection.body.morphs.length} facial controls</summary><p>Mesh height: {selfInspection.body.height} m (authored scale)</p><p>Facial controls: {selfInspection.body.morphs.join(", ")}</p><p className="max-h-32 overflow-y-auto">Joint inventory: {selfInspection.body.parts.join(", ")}</p></details>}
+          {personalInspection?.dimensions&&<div>Authored bind bounds {personalInspection.dimensions.height.toFixed(2)} m × {personalInspection.dimensions.width.toFixed(2)} m × {personalInspection.dimensions.depth.toFixed(2)} m; {personalInspection.dimensions.vertices.toLocaleString()} vertices.</div>}
+        <p role="status">{selfInspection.status}</p><p>{selfInspection.reason}</p>
+        {typeof selfInspection.learnedPreference==="number"&&<p>Session-learned style bias: {selfInspection.learnedPreference.toFixed(2)} (bounded per context)</p>}
+          </AvatarOptionGroup>
+        </>}
         </div>
       </aside>}
       {/* TOP SCREEN: Avatar / Desktop Mirror / Remote Conference Surface */}
@@ -1251,7 +1566,7 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
       <section ref={viewportRef} className={cn("relative min-h-0 flex-1 overflow-hidden border-b border-cyan-500/15 bg-slate-950",worldChrome&&"flex flex-col",cameraFocus&&mediaState.webcamEnabled&&!viewportPopped&&!viewportFullscreen&&"hidden")}>
         <AvatarBackground enabled={worldFallback||(!isDesktopMirror && !isCallMode && !settlementWorld)} worldRef={worldRef} mode={worldFallback?"light":backgroundMode==="media"?"none":backgroundMode} customImage={customImage} onImageError={setAvatarImageError} />
 
-        {!worldChrome&&<ScreenHeader
+        {!worldChrome&&!(is3DMode&&personal.scene!=="portrait")&&<ScreenHeader
           icon={isDesktopMirror ? <Monitor className="h-3.5 w-3.5" /> : <UserRound className="h-3.5 w-3.5" />}
           title={isCallMode ? "Remote Conference" : isDesktopMirror ? "Desktop Vision" : settlementWorld&&is3DMode ? "SarahMemory World" : "Avatar Surface"}
           right={
@@ -1317,6 +1632,8 @@ export function AvatarPanel({acceptWorldLaunch=false,onWorldViewChange}: {accept
                     clientGraphics={clientGraphics??undefined}
                     onGraphicsLost={graphicsLost}
                     onUse2D={()=>setWorld2D(true)}
+                    onHomeExit={enterWorld}
+                    onHomeEnter={()=>{savePersonal({...personalRef.current,scene:"home",activity:"idle",motionRequest:(personalRef.current.motionRequest??0)+1});exitWorld();}}
                   />
                 </Suspense>
               </AvatarSurfaceBoundary>

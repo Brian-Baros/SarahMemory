@@ -26,6 +26,7 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
   } = useWindowStore();
 
   const windowRef = useRef<HTMLDivElement>(null);
+  const activePointer = useRef<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
@@ -44,7 +45,9 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
   const handleDragStart = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (win.isMaximized) return;
-      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if ((e.pointerType === "mouse" && e.button !== 0) || !e.isPrimary || activePointer.current !== null) return;
+      if ((e.target as HTMLElement).closest("button, input, textarea, select, a")) return;
+      activePointer.current = e.pointerId;
       e.preventDefault();
       setIsDragging(true);
       setDragOffset({
@@ -60,7 +63,8 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
   const handleResizeStart = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       if (win.isMaximized) return;
-      if (e.pointerType === "mouse" && e.button !== 0) return;
+      if ((e.pointerType === "mouse" && e.button !== 0) || !e.isPrimary || activePointer.current !== null) return;
+      activePointer.current = e.pointerId;
       e.preventDefault();
       e.stopPropagation();
       setIsResizing(true);
@@ -80,6 +84,7 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
     if (!isDragging && !isResizing) return;
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (e.pointerId !== activePointer.current) return;
       if (isDragging) {
         const newX = Math.max(0, e.clientX - dragOffset.x);
         const newY = Math.max(0, e.clientY - dragOffset.y);
@@ -92,7 +97,9 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
       }
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (e: PointerEvent) => {
+      if (e.pointerId !== activePointer.current) return;
+      activePointer.current = null;
       setIsDragging(false);
       setIsResizing(false);
     };
@@ -134,8 +141,9 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
     openWindow("chat");
   }, [featureContext, openWindow, win.id, win.title]);
 
-  // Don't render minimized windows
-  if (win.isMinimized) return null;
+  // The Media window owns a live playback session. Minimize is presentation
+  // only: close/unmount and explicit Stop still release all media resources.
+  if (win.isMinimized && win.id !== "media") return null;
 
   /**
    * IMPORTANT:
@@ -169,7 +177,8 @@ export function Window({ window: win, featureContext, children }: WindowProps) {
         isDragging && "cursor-grabbing",
         isResizing && "cursor-se-resize",
       )}
-      style={windowStyle}
+      aria-hidden={win.isMinimized || undefined}
+      style={win.isMinimized ? {...windowStyle, visibility:"hidden", pointerEvents:"none"} : windowStyle}
       onPointerDown={() => focusWindow(win.id)}
     >
       {/* Title Bar */}

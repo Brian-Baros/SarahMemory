@@ -316,7 +316,7 @@ export function ChatComposer({ onSendText, isSending: isSendingProp, onStopSendi
 
   const handleFileSelect = (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    setSelectedFiles((current) => [...current, ...Array.from(files)].slice(0, 20));
+    setSelectedFiles((current) => [...current, ...Array.from(files)]);
   };
 
   const handleAttachClick = () => {

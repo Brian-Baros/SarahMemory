@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiFetch, getApiBase } from '@/lib/config';
-import { setHalSceneSensor, setThemeCognitiveActivity, readMaintenanceWitness, type CognitiveActivity } from '@/lib/themeScenes';
+import { setHalSceneSensor, setThemeCognitiveActivity, readMaintenanceWitness, readThemeWorkloads, readThemeResources, type CognitiveActivity } from '@/lib/themeScenes';
 import type { VisionFrameSubmitResponse, VisionHudTarget } from '@/lib/api';
 
 /** Only the same-origin loopback body may receive wallpaper requests. No remote fallback. */
@@ -44,7 +44,7 @@ export function ThemeActivityBridge({ enabled }: { enabled: boolean }) {
           const diagnostics=data.diagnostics?{stages,mcp,modelDetails}:undefined;
           const coreEntries:NonNullable<CognitiveActivity['coreEntries']>={};
           for(const key of ['SarahMemoryNeuron','SarahMemoryCompare','SarahMemoryDatabase','SarahMemoryResearch','SarahMemoryAdvCU','SarahMemoryCognitiveThinker','SarahMemorySynapes','SarahMemoryAgentFirewall']){const file=key+'.py',v=data.coreEntries?.[file];if(v&&n(v.calls)!==null&&typeof v.lastAt==='number'&&Number.isFinite(v.lastAt)&&v.lastAt>0&&v.lastAt<=Date.now()+60000)coreEntries[file]={calls:v.calls,lastAt:v.lastAt};}
-          setThemeCognitiveActivity({maintenance:readMaintenanceWitness(data.maintenance),coreEntries,diagnostics,activityEpoch:typeof data.activityEpoch==='string'?data.activityEpoch.slice(0,64):undefined,circuits:data.circuits?circuits:undefined,memoryOps:data.memoryOps?memoryOps:undefined,sampleCommits:n(data.sampleCommits),organs,memory,synapesCache:n(data.synapesCache),mathProfile,neuronRunning:b(data.neuronRunning),neuronQueue:n(data.neuronQueue),neuronInFlight:n(data.neuronInFlight),synapesRunning:b(data.synapesRunning),receivedAt:Date.now()});
+          setThemeCognitiveActivity({workloads:readThemeWorkloads(data.workloads),resources:readThemeResources(data.resources),maintenance:readMaintenanceWitness(data.maintenance),coreEntries,diagnostics,activityEpoch:typeof data.activityEpoch==='string'?data.activityEpoch.slice(0,64):undefined,circuits:data.circuits?circuits:undefined,memoryOps:data.memoryOps?memoryOps:undefined,sampleCommits:n(data.sampleCommits),organs,memory,synapesCache:n(data.synapesCache),mathProfile,neuronRunning:b(data.neuronRunning),neuronQueue:n(data.neuronQueue),neuronInFlight:n(data.neuronInFlight),synapesRunning:b(data.synapesRunning),receivedAt:Date.now()});
         } else if(!disposed&&current===generation) setThemeCognitiveActivity();
       } catch { if(!disposed&&current===generation) setThemeCognitiveActivity(); }
       finally { if(!disposed&&current===generation&&!document.hidden) timer=window.setTimeout(refresh,2000); }

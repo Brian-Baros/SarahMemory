@@ -18,6 +18,7 @@ import { useSarahStore } from "@/stores/useSarahStore";
 import { useWindowStore } from "@/stores/useWindowStore";
 import { useNavigationStore } from "@/stores/useNavigationStore";
 import { api, chatFollowUpAction, type ChatResponse, type DynamicChip, type ChatFollowUpReference } from "@/lib/api";
+import { getApiBase } from "@/lib/config";
 
 type Props = {
   message: Message;
@@ -50,52 +51,79 @@ function parseFollowUpSuggestions(content: string): { text: string; suggestions:
   return { text: before.trimEnd(), suggestions: Array.from(new Set(suggestions)).slice(0, 6) };
 }
 
-function parseMedia(content: string): { text: string; images: string[]; videos: string[] } {
+function parseMedia(content: string, message?: Pick<Message,"images"|"task"|"actions"|"meta"|"response_type"|"role">): { text: string; images: string[]; videos: string[] } {
   const images: string[] = [];
   const videos: string[] = [];
-
-  // Markdown images: ![alt](url)
+  const imageKeys = new Set<string>();
+  const base = getApiBase() || window.location.origin;
+  const mediaUrl = (value: string): URL | null => {
+    try {
+      if (!/^https?:\/\//i.test(value) && !value.startsWith("/api/media/job/download?")) return null;
+      const url = new URL(value, base);
+      return ["http:", "https:"].includes(url.protocol) ? url : null;
+    } catch { return null; }
+  };
+  const jobKey = (url: URL): string | null => {
+    if (url.origin !== new URL(base, window.location.origin).origin || url.pathname !== "/api/media/job/download") return null;
+    const job = url.searchParams.get("job_id"), file = url.searchParams.get("filename");
+    return job && file ? JSON.stringify([url.origin,url.pathname,job,file]) : null;
+  };
+  const addImage = (value: string) => {
+    const url = mediaUrl(value);
+    if (!url) {
+      // Preserve existing non-HTTP markdown image handling, e.g. data URLs.
+      if (!value || imageKeys.has(value)) return;
+      imageKeys.add(value);images.push(value);return;
+    }
+    const key = jobKey(url) || url.href;
+    if (imageKeys.has(key)) return;
+    imageKeys.add(key);
+    if (jobKey(url)) {
+      url.searchParams.set("inline","1");
+      images.push(url.href);
+    } else images.push(value);
+  };
+  // Structured artifacts survive the governed text formatter, which may strip
+  // Markdown links. Use only published image descriptors, not an action or
+  // an arbitrary filesystem path. Exact job identity merges both channels.
+  if (message?.role !== "user" && !message?.meta?.blocked && message?.response_type !== "command_error_card") {
+    const localCreative = message?.response_type === "creative_result_card" || message?.task?.capability === "creative_studios.generate_image";
+    for (const item of Array.isArray(message?.images) ? message.images : []) {
+      if (!item || item.type !== "image" || item.status !== "complete") continue;
+      const url = mediaUrl(String(item.preview || item.url || ""));
+      if (url && (!localCreative || (jobKey(url) && (!item.id || String(item.id)===url.searchParams.get("job_id"))))) addImage(url.href);
+    }
+    const task = message?.task;
+    const result = task?.result;
+    if (localCreative && task?.status === "completed" && result?.ok === true &&
+        ["generated_unverified","verified_generated_image"].includes(result.artifact_type) &&
+        result.artifact?.role === "image" && /^[a-f0-9]{64}$/i.test(result.artifact?.sha256 || "")) {
+      const url = mediaUrl(String(result.preview || result.url || ""));
+      if (url && jobKey(url) && url.searchParams.get("job_id") === result.job_id &&
+          url.searchParams.get("filename") === result.artifact.filename) addImage(url.href);
+    }
+  }
+  // Consume markdown tokens FIRST. Raw URL extraction must not inspect their
+  // links a second time or truncate a job download query at filename=.png.
   const mdImageRegex = /!\[[^\]]*?\]\(([^)]+)\)/gi;
-  let m: RegExpExecArray | null;
-
-  while ((m = mdImageRegex.exec(content)) !== null) {
-    const url = (m[1] || "").trim();
-    if (url && !images.includes(url)) images.push(url);
-  }
-
-  // Raw image URLs
-  const rawImageRegex = /https?:\/\/[^\s)]+\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s)]*)?/gi;
-  let im: RegExpExecArray | null;
-
-  while ((im = rawImageRegex.exec(content)) !== null) {
-    const url = (im[0] || "").trim();
-    if (url && !images.includes(url)) images.push(url);
-  }
-
-  // Raw video URLs
-  const rawVideoRegex = /https?:\/\/[^\s)]+\.(?:mp4|webm|mov|avi)(?:\?[^\s)]*)?/gi;
-  let vm: RegExpExecArray | null;
-
-  while ((vm = rawVideoRegex.exec(content)) !== null) {
-    const url = (vm[0] || "").trim();
-    if (url && !videos.includes(url)) videos.push(url);
-  }
-
-  // Clean text
-  let text = content;
-
-  // Remove markdown image tokens
-  text = text.replace(mdImageRegex, "").trim();
-
-  // Remove extracted raw URLs
-  [...images, ...videos].forEach((u) => {
-    const escaped = u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    text = text.replace(new RegExp(escaped, "g"), "").trim();
+  let text = content.replace(mdImageRegex, (_, value: string) => {
+    addImage(value.trim()); return "";
   });
-
-  // Normalize whitespace
+  const rawUrlRegex = /https?:\/\/[^\s<>()]+/gi;
+  text = text.replace(rawUrlRegex, value => {
+    const url = mediaUrl(value);
+    if (!url) return value;
+    const filename = jobKey(url) ? url.searchParams.get("filename") || "" : url.pathname;
+    if (/\.(?:jpg|jpeg|png|gif|webp)$/i.test(filename)) {
+      addImage(value);return "";
+    }
+    if (/\.(?:mp4|webm|mov|avi)$/i.test(filename)) {
+      if (!videos.includes(value)) videos.push(value);
+      return "";
+    }
+    return value;
+  });
   text = text.replace(/\n{3,}/g, "\n\n").replace(/[ \t]{2,}/g, " ").trim();
-
   return { text, images, videos };
 }
 
@@ -182,9 +210,9 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
   const { finalText, bracketSuggestions, images, videos } = useMemo(() => {
     const raw = message.content || "";
     const { text: withoutSuggestions, suggestions } = isUser ? { text: raw, suggestions: [] as string[] } : parseFollowUpSuggestions(raw);
-    const { text: finalText, images, videos } = parseMedia(withoutSuggestions);
+    const { text: finalText, images, videos } = parseMedia(withoutSuggestions, message);
     return { finalText, bracketSuggestions: suggestions, images, videos };
-  }, [message.content, isUser]);
+  }, [message, isUser]);
 
   const operationalChips: DynamicChip[] = !isUser && Array.isArray((message as any).chips)
     ? ((message as any).chips as DynamicChip[]).filter((chip) => chip && chip.label && chip.action)
@@ -193,7 +221,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
   const originalIndex = messages.findIndex(m => m.id === message.id);
   const originalQuestion = message.meta?.reply_to_message_id ? messages.find(m=>m.id===message.meta?.reply_to_message_id && m.role==="user") : originalIndex > 0 ? messages[originalIndex - 1] : undefined;
   const mediaTrace = message.meta?.source_execution_trace;
-  const mediaTopic = !isUser && !worldTurn && !localOnly && operationalChips.length === 0 &&
+  const mediaTopic = !isUser && message.meta?.source!=="media_player_observation" && !worldTurn && !localOnly && operationalChips.length === 0 &&
     message.meta?.media_runtime?.related_video_search_registered === true &&
     ["any", "web"].includes(String(mediaTrace?.requested_source || "")) && !mediaTrace?.preflight_denial &&
     originalQuestion?.role === "user" && !originalQuestion.attachments?.length &&
@@ -214,7 +242,7 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
   const followUps = !isUser && operationalChips.length === 0 && message.meta?.source_execution_trace?.status !== "not_answered" ? ["Explain simpler", "Give steps", "Show example", "Summarize"] : [];
 
   // Prefer bracket suggestions if present, otherwise fall back to static followUps
-  const suggestionsToShow = worldTurn || !onSendFollowUp || isUser || operationalChips.length > 0 ? [] :
+  const suggestionsToShow = worldTurn || message.meta?.source==="media_player_observation" || !onSendFollowUp || isUser || operationalChips.length > 0 ? [] :
     (bracketSuggestions.length > 0 ? bracketSuggestions : followUps).filter(label => (!isControlledRepairFollowUp(label) && !/^(yes|no)$/i.test(label)) || isLatestTurn);
 
   const dispatchReturnedActions = (actions: any[]) => {
@@ -435,7 +463,53 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
         {/* Message Bubble */}
         <div className={cn("px-4 py-2.5 whitespace-pre-wrap", isUser ? "bubble-user" : "bubble-assistant")}>
           {worldTurn&&<p className="mb-1 text-xs font-medium text-muted-foreground">World Avatar · local simulation</p>}
-          <p className="text-sm leading-relaxed break-words">{finalText || message.content}</p>
+          {finalText && <p className="text-sm leading-relaxed break-words">{finalText}</p>}
+        {/* Images */}
+        {images.length > 0 && (
+          <div
+            className={cn(
+              "mt-3 grid gap-2",
+              images.length === 1
+                ? "grid-cols-1"
+                : images.length === 2
+                  ? "grid-cols-2"
+                  : images.length <= 4
+                    ? "grid-cols-2"
+                    : "grid-cols-3"
+            )}
+          >
+            {images.slice(0, 12).map((img, idx) => (
+              <div
+                key={`${img}-${idx}`}
+                className="relative group rounded-lg overflow-hidden cursor-pointer bg-secondary"
+                onClick={() => setSelectedImage(img)}
+              >
+                <img
+                  src={img}
+                  alt={`Generated image ${idx + 1}`}
+                  className="w-full h-auto max-h-[420px] object-contain"
+                  loading="lazy"
+                  onError={(e) => { e.currentTarget.alt = "Image unavailable — use Download or reopen Studio output"; }}
+                />
+                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="h-8 w-8 text-white hover:bg-white/20"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDownload(img, `image-${idx + 1}.png`);
+                    }}
+                  >
+                    <Download className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+
           {!isUser && message.meta?.source_execution_trace?.schema === "SM_CHAT_SOURCE_EXECUTION_V1" && (()=>{
             const t=message.meta.source_execution_trace;
             return <details className="mt-2 rounded border border-border px-2 py-1 text-xs text-muted-foreground">
@@ -577,50 +651,6 @@ export function ChatMessage({ message, onSendFollowUp }: Props) {
             </div>
           )}
         </div>
-
-        {/* Images */}
-        {images.length > 0 && (
-          <div
-            className={cn(
-              "grid gap-2",
-              images.length === 1
-                ? "grid-cols-1"
-                : images.length === 2
-                  ? "grid-cols-2"
-                  : images.length <= 4
-                    ? "grid-cols-2"
-                    : "grid-cols-3"
-            )}
-          >
-            {images.slice(0, 4).map((img, idx) => (
-              <div
-                key={`${img}-${idx}`}
-                className="relative group rounded-lg overflow-hidden cursor-pointer bg-secondary"
-                onClick={() => setSelectedImage(img)}
-              >
-                <img
-                  src={img}
-                  alt={`Generated image ${idx + 1}`}
-                  className="w-full h-auto max-h-48 object-cover"
-                  loading="lazy"
-                />
-                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                  <Button
-                    size="icon"
-                    variant="ghost"
-                    className="h-8 w-8 text-white hover:bg-white/20"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDownload(img, `image-${idx + 1}.png`);
-                    }}
-                  >
-                    <Download className="h-4 w-4" />
-                  </Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
 
         {/* Videos */}
         {videos.length > 0 && (
