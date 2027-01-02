@@ -1,0 +1,79 @@
+/* SarahMemory Unified Theme - WarGames */
+:root {
+  color-scheme: dark;
+
+  --background: 220 30% 5%;
+  --foreground: 215 24% 91%;
+  --card: 218 28% 9%;
+  --card-foreground: 215 24% 91%;
+  --popover: 218 30% 7%;
+  --popover-foreground: 215 24% 91%;
+  --primary: 39 82% 70%;
+  --primary-foreground: 220 30% 5%;
+  --primary-rgb: 242, 192, 116;
+  --accent: 42 83% 69%;
+  --accent-foreground: 220 30% 5%;
+  --secondary: 218 20% 14%;
+  --secondary-foreground: 215 20% 85%;
+  --muted: 218 20% 15%;
+  --muted-foreground: 215 18% 65%;
+  --destructive: 0 72% 52%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 217 19% 29%;
+  --input: 218 22% 15%;
+  --ring: 39 82% 70%;
+  --bubble-user: 220 28% 17%;
+  --bubble-assistant: 220 24% 12%;
+  --status-online: 39 82% 70%;
+  --status-warning: 65 100% 46%;
+  --status-error: 0 85% 58%;
+  --status-info: 42 83% 69%;
+  --glow-primary: 39 82% 70%;
+  --glow-accent: 42 83% 69%;
+  --sidebar-background: 220 30% 5%;
+  --sidebar-foreground: 215 20% 85%;
+  --sidebar-primary: 39 82% 70%;
+  --sidebar-primary-foreground: 220 30% 5%;
+  --sidebar-accent: 218 20% 14%;
+  --sidebar-accent-foreground: 215 24% 91%;
+  --sidebar-border: 217 19% 29%;
+  --sidebar-ring: 39 82% 70%;
+  --sarah-material-alpha: 0.88;
+  --sarah-material-blur: 14px;
+  --sarah-material-border: 0.9;
+  --sarah-material-depth: 0 18px 42px rgb(0 0 0 / 0.38);
+  --sarah-glow-strength: 0.28;
+  --sarah-rail-halo: 39 82% 70%;
+
+  --bg: #000000;
+  --panel: #10151d;
+  --text: #e9eef6;
+  --muted-legacy: #a5b2c4;
+  --accent-legacy: #f4c779;
+  --border-legacy: #596473;
+  --btn: #202633;
+  --btnText: #e9eef6;
+  --bubble-user-legacy: #202d40;
+  --bubble-sarah: #151d27;
+  --chip: #171e29;
+}
+
+html,
+body {
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace;
+}
+
+.bubble.user { background: var(--bubble-user-legacy); border: 1px solid var(--border-legacy); }
+.bubble.sarah { background: var(--bubble-sarah); border: 1px solid var(--border-legacy); }
+.btn { background: var(--btn); color: var(--btnText); border: 1px solid var(--border-legacy); }
+.small,.muted { color: hsl(var(--muted-foreground)); }
+
+.TFrame { background-color: #10151d; }
+.TLabel { background-color: transparent; color: #f4c779; foreground: #f4c779; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 11pt; }
+.TButton { background-color: #202633; color: #f4c779; foreground: #f4c779; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 10pt; bordercolor: #596473; }
+.ChatText { background-color: #000000; color: #f4c779; font-family: ui-monospace, "Noto Sans Mono", "Courier New", monospace; font-size: 11pt; }
+
+/* Local static fallback for the optional GCAIOS theme scene. */
+:root { --sarah-theme-scene-fallback: repeating-linear-gradient(90deg, #080b11 0 3px, #151d27 4px 5px); }
